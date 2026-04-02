@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>边缘传感监控看板</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <div class="bg-shape bg-shape-a"></div>
+    <div class="bg-shape bg-shape-b"></div>
+
+    <main class="page">
+      <section class="alert-bar reveal" id="alertBar">系统状态：启动中</section>
+
+      <header class="hero reveal">
+        <div>
+          <p class="eyebrow">第三阶段可视化</p>
+          <h1>Root 数据流监控台</h1>
+          <p class="hero-sub">
+            实时展示 Root UDP 遥测数据，支持 JSON 与传统载荷双解析。
+          </p>
+        </div>
+        <div class="status-wrap">
+          <div class="pill" id="wsStatus">WS：连接中</div>
+          <div class="pill" id="udpStatus">UDP：等待数据</div>
+          <div class="clock" id="clockText">--:--:--</div>
+        </div>
+      </header>
+
+      <section class="kpi-grid">
+        <article class="kpi-card reveal">
+          <p class="kpi-label">UDP 报文数</p>
+          <p class="kpi-value" id="kpiUdpPackets">0</p>
+        </article>
+        <article class="kpi-card reveal">
+          <p class="kpi-label">解析错误数</p>
+          <p class="kpi-value" id="kpiParseErrors">0</p>
+        </article>
+        <article class="kpi-card reveal">
+          <p class="kpi-label">WS 客户端</p>
+          <p class="kpi-value" id="kpiWsClients">0</p>
+        </article>
+        <article class="kpi-card reveal">
+          <p class="kpi-label">缓存事件数</p>
+          <p class="kpi-value" id="kpiCached">0</p>
+        </article>
+        <article class="kpi-card reveal">
+          <p class="kpi-label">JSON 载荷数</p>
+          <p class="kpi-value" id="kpiJson">0</p>
+        </article>
+        <article class="kpi-card reveal">
+          <p class="kpi-label">传统载荷数</p>
+          <p class="kpi-value" id="kpiLegacy">0</p>
+        </article>
+        <article class="kpi-card reveal">
+          <p class="kpi-label">未知载荷数</p>
+          <p class="kpi-value" id="kpiUnknown">0</p>
+        </article>
+      </section>
+
+      <section class="content-grid">
+        <article class="panel reveal panel-span-2">
+          <div class="panel-head">
+            <h2>实时趋势</h2>
+            <div class="panel-actions">
+              <label class="muted" for="chartNodeSelect">节点</label>
+              <select id="chartNodeSelect" class="select"></select>
+              <span class="muted" id="chartNodeHint">未选择节点</span>
+              <button class="btn" id="clearHistoryBtn" type="button">清空缓存</button>
+            </div>
+          </div>
+          <div class="chart-grid">
+            <div class="chart-card">
+              <h3>温度</h3>
+              <canvas id="chartTemp"></canvas>
+            </div>
+            <div class="chart-card">
+              <h3>湿度</h3>
+              <canvas id="chartHumi"></canvas>
+            </div>
+            <div class="chart-card">
+              <h3>光照</h3>
+              <canvas id="chartLight"></canvas>
+            </div>
+          </div>
+          <div id="chartTooltip" class="chart-tooltip"></div>
+        </article>
+
+        <article class="panel reveal">
+          <div class="panel-head">
+            <h2>节点快照</h2>
+            <div class="panel-actions">
+              <span class="muted" id="nodeCountText">0 个节点</span>
+              <button class="btn" id="exportCsvBtn" type="button">导出 CSV</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>节点</th>
+                  <th>状态</th>
+                  <th>传感器</th>
+                  <th>温度</th>
+                  <th>湿度</th>
+                  <th>光照</th>
+                  <th>来源</th>
+                </tr>
+              </thead>
+              <tbody id="nodeTableBody"></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="panel reveal">
+          <div class="panel-head">
+            <h2>最近事件</h2>
+            <span class="muted">最新在前</span>
+          </div>
+          <ul class="event-list" id="eventList"></ul>
+        </article>
+      </section>
+    </main>
+
+    <script type="module" src="/assets/app.js"></script>
+  </body>
+</html>
