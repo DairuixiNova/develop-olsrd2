@@ -28,13 +28,11 @@ const stats: BackendStats = {
   lastPacketAt: 0
 };
 
-type WsClient = {
-  socket: {
-    OPEN: number;
-    readyState: number;
-    send: (data: string) => void;
-    on: (event: "close", cb: () => void) => void;
-  };
+type WsSocket = {
+  OPEN?: number;
+  readyState: number;
+  send: (data: string) => void;
+  on: (event: "close" | "error", cb: () => void) => void;
 };
 
 const app = Fastify({ logger: true });
@@ -80,9 +78,9 @@ app.get("/assets/app.js", async (_request, reply) => {
   }
 });
 
-app.get(config.wsPath, { websocket: true }, (connection: WsClient) => {
-  hub.addClient(connection);
-  connection.socket.send(
+app.get(config.wsPath, { websocket: true }, (socket: WsSocket) => {
+  hub.addClient(socket);
+  socket.send(
     JSON.stringify({
       type: "snapshot",
       data: store.snapshot(100)
