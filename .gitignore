@@ -2,6 +2,7 @@
 # Dependencies
 # ===========================================
 node_modules/
+package-lock.json
 
 # ===========================================
 # Build outputs
@@ -43,3 +44,15 @@ Thumbs.db
 *.tmp
 *.bak
 *.backup
+
+# ===========================================
+# ZLMediaKit (Linux) - Large downloadable SDK
+# ===========================================
+broadband-webview/zlmediakit/linux/
+broadband-webview/zlmediakit/src/
+
+# ===========================================
+# vcpkg - C/C++ package manager (downloadable)
+# ===========================================
+scripts/vcpkg/
+

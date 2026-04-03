@@ -2,12 +2,32 @@ const { spawn, execSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
-const ZLM_PATH = path.join(__dirname, 'zlmediakit', 'windows', 'Release', 'MediaServer.exe');
 const LOG_DIR = path.join(__dirname, 'log');
 
 let zlmProcess = null;
 let serverProcess = null;
 let webProcess = null;
+
+// 跨平台检测
+const isWin = process.platform === 'win32';
+
+// 获取 ZLMediaKit 路径
+function getZlMediaKitPath() {
+  if (isWin) {
+    return path.join(__dirname, 'zlmediakit', 'windows', 'Release', 'MediaServer.exe');
+  }
+
+  // Linux: 检测架构
+  const arch = execSync('uname -m').toString().trim();
+  const archMap = {
+    'x86_64': 'x64',
+    'aarch64': 'arm64',
+    'armv7l': 'arm',
+    'armhf': 'arm'
+  };
+  const linuxArch = archMap[arch] || 'x64';
+  return path.join(__dirname, 'zlmediakit', 'linux', linuxArch, 'MediaServer');
+}
 
 // 确保 log 目录存在
 if (!fs.existsSync(LOG_DIR)) {
@@ -33,22 +53,40 @@ function log(msg, type) {
 
 // 清理端口上的进程
 function killPort(port) {
-  try {
-    const output = execSync('netstat -ano | findstr :' + port + ' | findstr LISTENING', { encoding: 'utf-8' });
-    const lines = output.trim().split('\n');
-    for (var i = 0; i < lines.length; i++) {
-      var parts = lines[i].trim().split(/\s+/);
-      var pid = parts[parts.length - 1];
-      if (pid && pid !== '0' && pid !== '4') {
-        try {
-          execSync('taskkill /F /PID ' + pid, { stdio: 'ignore' });
-        } catch (e) {
-          log(`   关闭端口 ${port} 进程失败: ${e.message}`, 'WARN');
+  if (isWin) {
+    // Windows: netstat + taskkill
+    try {
+      const output = execSync('netstat -ano | findstr :' + port + ' | findstr LISTENING', { encoding: 'utf-8' });
+      const lines = output.trim().split('\n');
+      for (var i = 0; i < lines.length; i++) {
+        var parts = lines[i].trim().split(/\s+/);
+        var pid = parts[parts.length - 1];
+        if (pid && pid !== '0' && pid !== '4') {
+          try {
+            execSync('taskkill /F /PID ' + pid, { stdio: 'ignore' });
+          } catch (e) {
+            log('   关闭端口 ' + port + ' 进程失败: ' + e.message, 'WARN');
+          }
         }
       }
+    } catch (e) {
+      // 端口未被占用是正常的
     }
-  } catch (e) {
-    // 端口未被占用是正常的
+  } else {
+    // Linux/macOS: lsof + kill
+    try {
+      const pid = execSync('lsof -ti:' + port).toString().trim();
+      if (pid) {
+        try {
+          process.kill(parseInt(pid), 'SIGTERM');
+          log('   端口 ' + port + ' 进程已关闭 (PID: ' + pid + ')', 'INFO');
+        } catch (e) {
+          log('   关闭端口 ' + port + ' 进程失败: ' + e.message, 'WARN');
+        }
+      }
+    } catch (e) {
+      // 端口未被占用是正常的
+    }
   }
 }
 
@@ -61,22 +99,40 @@ function cleanupPorts() {
   killPort(3000);
 }
 
-// 启动 ZLMediaKit（静默模式，使用 PowerShell 隐藏窗口）
+// 启动 ZLMediaKit
 function startZLMediaKit() {
+  const zlmPath = getZlMediaKitPath();
+
   log('[1/3] 启动 ZLMediaKit...');
+
+  if (!fs.existsSync(zlmPath)) {
+    log('   ZLMediaKit 不存在: ' + zlmPath, 'ERROR');
+    log('   请运行: bash scripts/install_zlmediakit_linux.sh', 'ERROR');
+    return;
+  }
+
   try {
-    // 使用 PowerShell 启动进程，窗口隐藏
-    const ps = spawn('powershell.exe', [
-      '-NoProfile',
-      '-Command',
-      'Start-Process -FilePath "' + ZLM_PATH + '" -WindowStyle Hidden'
-    ], {
-      detached: true,
-      stdio: 'ignore',
-      shell: true
-    });
-    ps.unref();
-    log('   ZLMediaKit 已启动（静默模式）');
+    if (isWin) {
+      // Windows: PowerShell 隐藏窗口启动
+      spawn('powershell.exe', [
+        '-NoProfile',
+        '-Command',
+        'Start-Process -FilePath "' + zlmPath + '" -WindowStyle Hidden'
+      ], {
+        detached: true,
+        stdio: 'ignore',
+        shell: true
+      }).unref();
+    } else {
+      // Linux: 直接后台启动
+      const proc = spawn(zlmPath, [], {
+        detached: true,
+        stdio: 'ignore',
+        shell: false
+      });
+      proc.unref();
+    }
+    log('   ZLMediaKit 已启动');
   } catch (e) {
     log('   ZLMediaKit 启动失败: ' + e.message, 'ERROR');
   }
@@ -86,15 +142,27 @@ function startZLMediaKit() {
 function startServer() {
   log('[2/3] 启动后端服务...');
   try {
-    serverProcess = spawn(
-      process.env.ComSpec || 'cmd.exe',
-      ['/c', 'npm.cmd', 'run', 'dev'],
-      {
-        cwd: path.join(__dirname, 'server'),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        shell: true
-      }
-    );
+    if (isWin) {
+      serverProcess = spawn(
+        process.env.ComSpec || 'cmd.exe',
+        ['/c', 'npm.cmd', 'run', 'dev'],
+        {
+          cwd: path.join(__dirname, 'server'),
+          stdio: ['pipe', 'pipe', 'pipe'],
+          shell: true
+        }
+      );
+    } else {
+      serverProcess = spawn(
+        'npm',
+        ['run', 'dev'],
+        {
+          cwd: path.join(__dirname, 'server'),
+          stdio: ['pipe', 'pipe', 'pipe'],
+          shell: false
+        }
+      );
+    }
 
     serverProcess.stdout.on('data', function(data) {
       var text = data.toString().trim();
@@ -116,15 +184,27 @@ function startServer() {
 function startWeb() {
   log('[3/3] 启动前端服务...');
   try {
-    webProcess = spawn(
-      process.env.ComSpec || 'cmd.exe',
-      ['/c', 'npm.cmd', 'run', 'dev'],
-      {
-        cwd: path.join(__dirname, 'web'),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        shell: true
-      }
-    );
+    if (isWin) {
+      webProcess = spawn(
+        process.env.ComSpec || 'cmd.exe',
+        ['/c', 'npm.cmd', 'run', 'dev'],
+        {
+          cwd: path.join(__dirname, 'web'),
+          stdio: ['pipe', 'pipe', 'pipe'],
+          shell: true
+        }
+      );
+    } else {
+      webProcess = spawn(
+        'npm',
+        ['run', 'dev'],
+        {
+          cwd: path.join(__dirname, 'web'),
+          stdio: ['pipe', 'pipe', 'pipe'],
+          shell: false
+        }
+      );
+    }
 
     webProcess.stdout.on('data', function(data) {
       var text = data.toString().trim();
@@ -150,14 +230,22 @@ function killAll() {
   [serverProcess, webProcess].forEach(function(p) {
     if (p && !p.killed) {
       try {
-        execSync('taskkill /F /PID ' + p.pid, { stdio: 'ignore' });
+        if (isWin) {
+          execSync('taskkill /F /PID ' + p.pid, { stdio: 'ignore' });
+        } else {
+          p.kill('SIGTERM');
+        }
       } catch (e) {}
     }
   });
 
   // 关闭 ZLMediaKit
   try {
-    execSync('taskkill /F /IM MediaServer.exe', { stdio: 'ignore' });
+    if (isWin) {
+      execSync('taskkill /F /IM MediaServer.exe', { stdio: 'ignore' });
+    } else {
+      execSync('pkill -f MediaServer', { stdio: 'ignore' });
+    }
   } catch (e) {}
 
   // 清理端口
@@ -192,7 +280,7 @@ setTimeout(function() {
       log('   启动完成!');
       log('   前端界面: http://localhost:5173');
       log('   后端API:  http://localhost:8080');
-      log('   日志文件: ' + logFile);
+      log('   ZLMediaKit: http://localhost:8082');
       log('==========================================');
       log('');
       log('按 Ctrl+C 可安全退出所有服务');
