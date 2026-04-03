@@ -46,12 +46,21 @@ zlmediakit/windows/Release/*.rtmp*
 zlmediakit/windows/Release/*.rtsp*
 
 # ===========================================
-# Windows 可执行文件和库文件
+# ZLMediaKit 测试工具（不需要上传）
 # ===========================================
-zlmediakit/windows/Release/*.exe
-zlmediakit/windows/Release/*.dll
+zlmediakit/windows/Release/api_tester_*.exe
+zlmediakit/windows/Release/test_*.exe
+zlmediakit/windows/Release/bom.exe
+zlmediakit/windows/Release/tab.exe
 zlmediakit/windows/Release/*.exp
-zlmediakit/windows/Release/*.lib
+zlmediakit/windows/Release/ext-codec.lib
+zlmediakit/windows/Release/flv.lib
+zlmediakit/windows/Release/jsoncpp.lib
+zlmediakit/windows/Release/mov.lib
+zlmediakit/windows/Release/mpeg.lib
+zlmediakit/windows/Release/srt.lib
+zlmediakit/windows/Release/webrtc.lib
+zlmediakit/windows/Release/zlmediakit.lib
 
 # ===========================================
 # 服务器运行时数据
