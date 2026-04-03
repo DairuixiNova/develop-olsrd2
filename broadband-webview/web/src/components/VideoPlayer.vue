@@ -44,6 +44,7 @@ const maxRetries = 3;
 let hls = null;
 let flvPlayer = null;
 let retryTimeout = null;
+let loadedMetadataHandler = null;
 
 function initPlayer() {
   if (!videoRef.value || !props.url) return;
@@ -69,10 +70,17 @@ function initPlayer() {
     // 直接播放
     console.log('[VideoPlayer] Using direct play');
     videoRef.value.src = props.url;
-    videoRef.value.addEventListener('loadedmetadata', () => {
+    loadedMetadataHandler = () => {
       status.value = 'online';
       emit('status-change', 'online');
-    });
+      if (props.autoplay) {
+        playing.value = true;
+        videoRef.value.play().catch(() => {
+          playing.value = false;
+        });
+      }
+    };
+    videoRef.value.addEventListener('loadedmetadata', loadedMetadataHandler);
   }
 }
 
@@ -85,7 +93,10 @@ function initFlvPlayer() {
   }, {
     enableWorker: false,
     enableStashBuffer: false,
-    stashInitialSize: 128
+    stashInitialSize: 128,
+    autoCleanupSourceBuffer: true,
+    autoCleanupMaxBackwardDuration: 2,
+    autoCleanupMinBackwardDuration: 1
   });
 
   flvPlayer.attachMediaElement(videoRef.value);
@@ -119,8 +130,17 @@ function initFlvPlayer() {
     console.log('[VideoPlayer] FLV metadata arrived');
     status.value = 'online';
     emit('status-change', 'online');
+    // FLV 模式下 autoplay 需要手动触发
+    // StreamCard 传 autoplay=true 意味着外部 playing=true，应该播放
     if (props.autoplay) {
-      videoRef.value.play().catch(() => {});
+      // 先设置 playing.value，避免 UI 状态不一致
+      playing.value = true;
+      videoRef.value.play().catch((e) => {
+        console.log('[VideoPlayer] FLV autoplay failed:', e);
+        playing.value = false;
+        // autoplay 失败，可能是流有问题，尝试重新初始化
+        initPlayer();
+      });
     }
   });
 
@@ -139,20 +159,26 @@ function initHlsPlayer() {
   if (videoRef.value.canPlayType('application/vnd.apple.mpegurl')) {
     console.log('[VideoPlayer] Using Safari native HLS');
     videoRef.value.src = props.url;
-    videoRef.value.addEventListener('loadedmetadata', () => {
+    loadedMetadataHandler = () => {
       status.value = 'online';
       emit('status-change', 'online');
       if (props.autoplay) {
-        videoRef.value.play().catch(() => {});
+        playing.value = true;
+        videoRef.value.play().catch(() => {
+          playing.value = false;
+        });
       }
-    });
+    };
+    videoRef.value.addEventListener('loadedmetadata', loadedMetadataHandler);
   } else if (Hls.isSupported()) {
     console.log('[VideoPlayer] Using HLS.js');
     // Chrome/Edge 使用 HLS.js 低延迟模式
     hls = new Hls({
       enableWorker: true,
       lowLatencyMode: true,
-      backBufferLength: 10
+      backBufferLength: 3,
+      maxBufferLength: 5,
+      maxMaxBufferLength: 10
     });
     hls.loadSource(props.url);
     hls.attachMedia(videoRef.value);
@@ -161,7 +187,10 @@ function initHlsPlayer() {
       status.value = 'online';
       emit('status-change', 'online');
       if (props.autoplay) {
-        videoRef.value.play().catch(() => {});
+        playing.value = true;
+        videoRef.value.play().catch(() => {
+          playing.value = false;
+        });
       }
     });
     hls.on(Hls.Events.ERROR, (event, data) => {
@@ -214,6 +243,10 @@ function destroyPlayer() {
     flvPlayer = null;
   }
   if (videoRef.value) {
+    if (loadedMetadataHandler) {
+      videoRef.value.removeEventListener('loadedmetadata', loadedMetadataHandler);
+      loadedMetadataHandler = null;
+    }
     videoRef.value.src = '';
   }
 }
@@ -300,15 +333,14 @@ onUnmounted(() => {
 onActivated(() => {
   // KeepAlive 缓存后重新激活时，尝试恢复播放
   if (props.url) {
-    // 如果播放器已存在且状态正常，尝试直接恢复播放
+    // 如果播放器已存在且之前在播放，直接重新初始化以避免累积缓冲导致的延时
     if (flvPlayer || hls) {
-      console.log('[VideoPlayer] onActivated: player exists, trying to resume');
-      if (videoRef.value) {
-        videoRef.value.play().catch(() => {
-          // 如果恢复失败，重新初始化
-          console.log('[VideoPlayer] onActivated: resume failed, reinit');
-          initPlayer();
-        });
+      console.log('[VideoPlayer] onActivated: player exists, checking if need reinit');
+      if (videoRef.value && playing.value) {
+        // 原本在播放时，切换回来直接重新初始化，从最新内容开始
+        console.log('[VideoPlayer] onActivated: was playing, reinitializing for low latency');
+        destroyPlayer();
+        initPlayer();
       }
     } else {
       // 没有播放器实例，重新初始化

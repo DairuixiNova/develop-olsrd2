@@ -24,12 +24,12 @@ function getUtc8Time() {
 function log(msg, type) {
   if (type === undefined) type = 'INFO';
   const line = '[' + getUtc8Time() + '] [' + type + '] ' + msg;
-  fs.appendFileSync(logFile, line + '\n');
+  // 每次写日志前检查日期是否变化
+  const currentDate = new Date().toISOString().slice(0, 10);
+  const currentLogFile = path.join(LOG_DIR, currentDate + '.log');
+  fs.appendFileSync(currentLogFile, line + '\n');
   console.log(line);
 }
-
-const today = new Date().toISOString().slice(0, 10);
-const logFile = path.join(LOG_DIR, today + '.log');
 
 // 清理端口上的进程
 function killPort(port) {
@@ -42,10 +42,14 @@ function killPort(port) {
       if (pid && pid !== '0' && pid !== '4') {
         try {
           execSync('taskkill /F /PID ' + pid, { stdio: 'ignore' });
-        } catch (e) {}
+        } catch (e) {
+          log(`   关闭端口 ${port} 进程失败: ${e.message}`, 'WARN');
+        }
       }
     }
-  } catch (e) {}
+  } catch (e) {
+    // 端口未被占用是正常的
+  }
 }
 
 function cleanupPorts() {
