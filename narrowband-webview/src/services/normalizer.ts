@@ -1,7 +1,16 @@
 import { formatAddr } from "../protocol/rootFrame.js";
-import type { LegacyPayloadParsed } from "../protocol/payloadLegacy.js";
 import type { RootJsonPayload } from "../protocol/payloadJson.js";
 import type { MetricMap, NormalizedEvent, RootUdpFrame } from "../types.js";
+
+function decodeUtf8StrictOrUndefined(payload: Buffer): string | undefined {
+  //20260403新增：unknown路径禁用宽松utf8，防止二进制数据被替换字符静默污染
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(payload).trim();
+    return text.length > 0 ? text : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function numberOrUndefined(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -64,24 +73,6 @@ export function normalizeFromJson(frame: RootUdpFrame, parsed: { obj: RootJsonPa
   };
 }
 
-export function normalizeFromLegacy(frame: RootUdpFrame, legacy: LegacyPayloadParsed): NormalizedEvent {
-  return {
-    recvTs: Date.now(),
-    source: "legacy",
-    functionCode: frame.functionCode,
-    root: formatAddr(frame.rootAddr),
-    node: formatAddr(frame.nodeAddr),
-    sensorId: legacy.sensorId,
-    sensorIdChar: legacy.sensorIdChar,
-    metrics: legacy.metrics,
-    rawText: legacy.rawText,
-    payloadHex: frame.payload.toString("hex"),
-    declaredPayloadLen: frame.declaredPayloadLen,
-    payloadLen: frame.payload.length,
-    tailValid: frame.tailValid
-  };
-}
-
 export function normalizeUnknown(frame: RootUdpFrame): NormalizedEvent {
   return {
     recvTs: Date.now(),
@@ -90,7 +81,7 @@ export function normalizeUnknown(frame: RootUdpFrame): NormalizedEvent {
     root: formatAddr(frame.rootAddr),
     node: formatAddr(frame.nodeAddr),
     metrics: {},
-    rawText: frame.payload.toString("utf8"),
+    rawText: decodeUtf8StrictOrUndefined(frame.payload),
     payloadHex: frame.payload.toString("hex"),
     declaredPayloadLen: frame.declaredPayloadLen,
     payloadLen: frame.payload.length,

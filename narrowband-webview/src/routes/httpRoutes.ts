@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { BackendStats } from "../types.js";
 import type { NormalizedEvent } from "../types.js";
 import { EventStore } from "../services/stateStore.js";
+import { config } from "../config.js";
 
 export interface HttpDeps {
   store: EventStore;
@@ -16,48 +17,48 @@ const INACTIVE_ERROR_FACTOR = 5;
 const NO_PACKET_WARN_FACTOR = 3;
 
 function csvEscape(value: unknown): string {
-  const text = String(value ?? "");
+  const text = String(value ?? "")
+    //20260403新增：CSV字段中的换行和回车统一转义，避免破坏记录边界
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n");
   return `"${text.replace(/"/g, '""')}"`;
+}
+
+function formatUtc8DateTime(value: unknown): string {
+  const ts = Number(value);
+  if (!Number.isFinite(ts) || ts <= 0) {
+    return "";
+  }
+
+  //20260403新增：CSV导出时间统一按UTC+8展示
+  const utc8Ms = ts + 8 * 60 * 60 * 1000;
+  return new Date(utc8Ms).toISOString().replace("T", " ").slice(0, 19);
 }
 
 function buildHistoryCsv(events: NormalizedEvent[]): string {
   const header = [
-    "recvTs",
-    "source",
-    "functionCode",
-    "root",
-    "node",
-    "sensorId",
-    "sensorIdChar",
-    "temp",
-    "humi",
-    "light",
-    "rawText",
-    "payloadHex",
-    "declaredPayloadLen",
-    "payloadLen",
-    "tailValid"
+    "时间",
+    "格式类型",
+    "功能码",
+    "节点地址",
+    "传感器序号",
+    "温度/℃",
+    "湿度/%RH",
+    "光强/%"
   ];
 
   const lines = [header.join(",")];
   for (const event of events) {
     const metrics = event.metrics ?? {};
     const row = [
-      csvEscape(event.recvTs),
+      csvEscape(formatUtc8DateTime(event.recvTs)),
       csvEscape(event.source),
       csvEscape(event.functionCode),
-      csvEscape(event.root),
       csvEscape(event.node),
-      csvEscape(event.sensorId),
       csvEscape(event.sensorIdChar),
       csvEscape(metrics.temp),
       csvEscape(metrics.humi),
-      csvEscape(metrics.light),
-      csvEscape(event.rawText),
-      csvEscape(event.payloadHex),
-      csvEscape(event.declaredPayloadLen),
-      csvEscape(event.payloadLen),
-      csvEscape(event.tailValid)
+      csvEscape(metrics.light)
     ];
     lines.push(row.join(","));
   }
@@ -68,14 +69,27 @@ function buildHistoryCsv(events: NormalizedEvent[]): string {
 export async function registerHttpRoutes(app: FastifyInstance, deps: HttpDeps): Promise<void> {
 
   //20260401新增：清空历史事件缓存API（同时重置统计KPI）
-  app.post("/clear-history", async () => {
+  app.post("/clear-history", async (request, reply) => {
+    const expectedToken = config.clearHistoryToken.trim();
+    if (expectedToken.length > 0) {
+      const providedToken = String(request.headers["x-admin-token"] ?? "").trim();
+      if (providedToken !== expectedToken) {
+        return reply.code(401).send({ ok: false, error: "unauthorized" });
+      }
+    }
+
     deps.store.clear();
     //20260401新增：清空缓存后同步重置累计统计，避免前端KPI残留旧值
     deps.stats.udpPackets = 0;
     deps.stats.frameParseErrors = 0;
+    deps.stats.jsonParseFailures = 0;
     deps.stats.jsonPayloads = 0;
-    deps.stats.legacyPayloads = 0;
     deps.stats.unknownPayloads = 0;
+    deps.stats.droppedPackets = 0;
+    deps.stats.oversizedPackets = 0;
+    deps.stats.rateLimitedPackets = 0;
+    deps.stats.udpRestartCount = 0;
+    deps.stats.counterSaturated = false;
     deps.stats.lastPacketAt = 0;
 
     return {
@@ -107,7 +121,8 @@ export async function registerHttpRoutes(app: FastifyInstance, deps: HttpDeps): 
     const now = Date.now();
     const uptimeSec = Math.floor((now - deps.startedAt) / 1000);
     const packetAgeSec = deps.stats.lastPacketAt > 0 ? Math.floor((now - deps.stats.lastPacketAt) / 1000) : -1;
-    const errorRate = deps.stats.udpPackets > 0 ? deps.stats.frameParseErrors / deps.stats.udpPackets : 0;
+    const parseErrorsTotal = deps.stats.frameParseErrors + deps.stats.jsonParseFailures;
+    const errorRate = deps.stats.udpPackets > 0 ? parseErrorsTotal / deps.stats.udpPackets : 0;
     const inactiveWarnSec = EXPECTED_STREAM_INTERVAL_SEC * INACTIVE_WARN_FACTOR;
     const inactiveErrorSec = EXPECTED_STREAM_INTERVAL_SEC * INACTIVE_ERROR_FACTOR;
     const noPacketWarnSec = EXPECTED_STREAM_INTERVAL_SEC * NO_PACKET_WARN_FACTOR;

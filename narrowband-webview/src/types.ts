@@ -4,7 +4,7 @@ export interface RootUdpFrame {
   nodeAddr: [number, number];
   declaredPayloadLen: number;
   payload: Buffer;
-  tailValid: boolean;
+  tailValid: boolean | null;
   packetLength: number;
 }
 
@@ -20,7 +20,7 @@ export interface MetricMap {
 
 export interface NormalizedEvent {
   recvTs: number;
-  source: "json" | "legacy" | "unknown";
+  source: "json" | "unknown";
   functionCode: number;
   root: string;
   node: string;
@@ -31,14 +31,19 @@ export interface NormalizedEvent {
   payloadHex: string;
   declaredPayloadLen: number;
   payloadLen: number;
-  tailValid: boolean;
+  tailValid: boolean | null;
 }
 
 export interface BackendStats {
   udpPackets: number;
   frameParseErrors: number;
+  jsonParseFailures: number;
   jsonPayloads: number;
-  legacyPayloads: number;
   unknownPayloads: number;
+  droppedPackets: number;
+  oversizedPackets: number;
+  rateLimitedPackets: number;
+  udpRestartCount: number;
+  counterSaturated: boolean;
   lastPacketAt: number;
 }
