@@ -1,5 +1,6 @@
 const API_BASE = window.location.origin;
 const WS_URL = `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/ws/live`;
+const ADMIN_TOKEN = window.localStorage.getItem("NB_ADMIN_TOKEN") || "";
 
 const MAX_EVENTS = 120;
 //20260401新增：节点状态按实际收包间隔动态计算，避免固定阈值导致频繁抖动
@@ -10,9 +11,10 @@ const STALE_FACTOR = 2.6;
 const OFFLINE_FACTOR = 6.0;
 const STALE_FLOOR_MS = 30000;
 const OFFLINE_FLOOR_MS = 90000;
-//20260401调整：tooltip贴着鼠标右上角显示
-const TOOLTIP_OFFSET_X = 3;
-const TOOLTIP_OFFSET_Y = 2;
+//20260403调整：tooltip避让悬停点位，减少遮挡图形
+const TOOLTIP_GAP_X = 20;
+const TOOLTIP_GAP_Y = 16;
+const TOOLTIP_EDGE_PADDING = 10;
 //20260401新增：传感器基准量程，图表纵轴优先采用固定范围显示
 const METRIC_BASE_RANGES = {
   temp: { min: -20, max: 60 },
@@ -43,7 +45,6 @@ const els = {
   kpiWsClients: document.getElementById("kpiWsClients"),
   kpiCached: document.getElementById("kpiCached"),
   kpiJson: document.getElementById("kpiJson"),
-  kpiLegacy: document.getElementById("kpiLegacy"),
   kpiUnknown: document.getElementById("kpiUnknown"),
   nodeCountText: document.getElementById("nodeCountText"),
   nodeTableBody: document.getElementById("nodeTableBody"),
@@ -73,6 +74,13 @@ function pushLimited(list, item, max) {
 function pushMetricPoint(series, point) {
   if (typeof point !== "number" || Number.isNaN(point)) return;
   pushLimited(series, { t: Date.now(), v: point }, MAX_EVENTS);
+}
+
+function clearChildren(element) {
+  if (!element) return;
+  while (element.firstChild) {
+    element.removeChild(element.firstChild);
+  }
 }
 
 function getOrCreateNodeSeries(nodeKey) {
@@ -153,8 +161,13 @@ function renderNodeSelect() {
   if (!els.chartNodeSelect) return;
 
   const nodeKeys = Array.from(state.nodeSeries.keys()).sort();
+  clearChildren(els.chartNodeSelect);
+
   if (nodeKeys.length === 0) {
-    els.chartNodeSelect.innerHTML = "<option value=''>暂无节点</option>";
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "暂无节点";
+    els.chartNodeSelect.append(option);
     els.chartNodeSelect.disabled = true;
     state.selectedNodeKey = null;
     if (els.chartNodeHint) {
@@ -168,9 +181,12 @@ function renderNodeSelect() {
     state.selectedNodeKey = latestNode || nodeKeys[0];
   }
 
-  els.chartNodeSelect.innerHTML = nodeKeys
-    .map((nodeKey) => `<option value="${nodeKey}">${nodeKey}</option>`)
-    .join("");
+  for (const nodeKey of nodeKeys) {
+    const option = document.createElement("option");
+    option.value = nodeKey;
+    option.textContent = nodeKey;
+    els.chartNodeSelect.append(option);
+  }
   els.chartNodeSelect.value = state.selectedNodeKey;
   els.chartNodeSelect.disabled = false;
 
@@ -187,21 +203,31 @@ function hideChartTooltip() {
 function showChartTooltip(text, clientX, clientY) {
   if (!els.chartTooltip) return;
   els.chartTooltip.textContent = text;
-  //20260401修正：默认显示在鼠标右上方，并限制在可视区域内
+  //20260403调整：优先左右避让，再上下翻转，避免提示框压住当前数据点
   const tooltip = els.chartTooltip;
   tooltip.style.display = "block";
   tooltip.classList.add("visible");
-  setTimeout(() => {
-    const rect = tooltip.getBoundingClientRect();
-    let left = clientX + TOOLTIP_OFFSET_X;
-    let top = clientY - rect.height - TOOLTIP_OFFSET_Y;
-    if (top < 8) top = clientY + TOOLTIP_OFFSET_Y;
-    if (left < 8) left = 8;
-    if (left + rect.width > window.innerWidth - 8) left = window.innerWidth - rect.width - 8;
-    if (top + rect.height > window.innerHeight - 8) top = window.innerHeight - rect.height - 8;
-    tooltip.style.left = `${left}px`;
-    tooltip.style.top = `${top}px`;
-  }, 0);
+  const rect = tooltip.getBoundingClientRect();
+  const preferRight = clientX < window.innerWidth / 2;
+
+  let left = preferRight
+    ? clientX + TOOLTIP_GAP_X
+    : clientX - rect.width - TOOLTIP_GAP_X;
+  if (left < TOOLTIP_EDGE_PADDING) left = TOOLTIP_EDGE_PADDING;
+  if (left + rect.width > window.innerWidth - TOOLTIP_EDGE_PADDING) {
+    left = window.innerWidth - rect.width - TOOLTIP_EDGE_PADDING;
+  }
+
+  let top = clientY - rect.height - TOOLTIP_GAP_Y;
+  if (top < TOOLTIP_EDGE_PADDING) {
+    top = clientY + TOOLTIP_GAP_Y;
+  }
+  if (top + rect.height > window.innerHeight - TOOLTIP_EDGE_PADDING) {
+    top = window.innerHeight - rect.height - TOOLTIP_EDGE_PADDING;
+  }
+
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${top}px`;
 }
 
 function bindChartHover(canvas, modelKey) {
@@ -232,8 +258,9 @@ function bindChartHover(canvas, modelKey) {
       return;
     }
 
+    //20260403调整：tooltip仅显示时间和数据值，去除指标名称与文案前缀
     const t = new Date(nearest.t).toLocaleTimeString();
-    showChartTooltip(`${model.metric}：${nearest.v}（${t}）`, event.clientX, event.clientY);
+    showChartTooltip(`${t}\n${nearest.v}`, event.clientX, event.clientY);
   });
 
   canvas.addEventListener("mouseleave", hideChartTooltip);
@@ -343,48 +370,95 @@ function renderCharts() {
 
 function renderNodeTable() {
   const now = Date.now();
+  clearChildren(els.nodeTableBody);
 
-  const rows = Array.from(state.nodes.values())
+  const events = Array.from(state.nodes.values())
     .sort((a, b) => b.recvTs - a.recvTs)
-    .slice(0, 80)
-    .map((event) => {
-      const status = getNodeStatus(event.node, now);
+    .slice(0, 80);
 
-      return `<tr>
-        <td>${event.node}</td>
-        <td><span class="status-badge ${status.statusClass}">${status.statusText}</span></td>
-        <td>${event.sensorIdChar ?? "-"}</td>
-        <td>${fmtNum(event.metrics.temp)}</td>
-        <td>${fmtNum(event.metrics.humi)}</td>
-        <td>${fmtNum(event.metrics.light)}</td>
-        <td>${event.source}</td>
-      </tr>`;
-    })
-    .join("");
+  if (events.length === 0) {
+    const emptyRow = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 7;
+    cell.textContent = "暂无数据";
+    emptyRow.append(cell);
+    els.nodeTableBody.append(emptyRow);
+    els.nodeCountText.textContent = `${state.nodes.size} 个节点`;
+    return;
+  }
 
-  els.nodeTableBody.innerHTML = rows || `<tr><td colspan="7">暂无数据</td></tr>`;
+  for (const event of events) {
+    const status = getNodeStatus(event.node, now);
+    const row = document.createElement("tr");
+
+    const nodeCell = document.createElement("td");
+    nodeCell.textContent = String(event.node ?? "-");
+    row.append(nodeCell);
+
+    const statusCell = document.createElement("td");
+    const statusBadge = document.createElement("span");
+    statusBadge.classList.add("status-badge", status.statusClass);
+    statusBadge.textContent = status.statusText;
+    statusCell.append(statusBadge);
+    row.append(statusCell);
+
+    const sensorCell = document.createElement("td");
+    sensorCell.textContent = String(event.sensorIdChar ?? "-");
+    row.append(sensorCell);
+
+    const tempCell = document.createElement("td");
+    tempCell.textContent = fmtNum(event.metrics.temp);
+    row.append(tempCell);
+
+    const humiCell = document.createElement("td");
+    humiCell.textContent = fmtNum(event.metrics.humi);
+    row.append(humiCell);
+
+    const lightCell = document.createElement("td");
+    lightCell.textContent = fmtNum(event.metrics.light);
+    row.append(lightCell);
+
+    const sourceCell = document.createElement("td");
+    sourceCell.textContent = String(event.source ?? "-");
+    row.append(sourceCell);
+
+    els.nodeTableBody.append(row);
+  }
+
   els.nodeCountText.textContent = `${state.nodes.size} 个节点`;
 }
 
 function renderEventList() {
-  const items = state.events
-    .slice()
-    .reverse()
-    .slice(0, 40)
-    .map((event) => {
-      const time = new Date(event.recvTs).toLocaleTimeString();
-      const metricText = `温:${fmtNum(event.metrics.temp)} 湿:${fmtNum(event.metrics.humi)} 光:${fmtNum(event.metrics.light)}`;
-      return `<li>
-        <div class="event-head">
-          <span>${time}</span>
-          <span>${event.source} | 节点 ${event.node} | 功能码 ${event.functionCode}</span>
-        </div>
-        <div class="event-main">${metricText}</div>
-      </li>`;
-    })
-    .join("");
+  clearChildren(els.eventList);
 
-  els.eventList.innerHTML = items || "<li>暂无事件</li>";
+  const events = state.events.slice().reverse().slice(0, 40);
+  if (events.length === 0) {
+    const item = document.createElement("li");
+    item.textContent = "暂无事件";
+    els.eventList.append(item);
+    return;
+  }
+
+  for (const event of events) {
+    const item = document.createElement("li");
+    const head = document.createElement("div");
+    head.className = "event-head";
+
+    const timeSpan = document.createElement("span");
+    timeSpan.textContent = new Date(event.recvTs).toLocaleTimeString();
+    head.append(timeSpan);
+
+    const metaSpan = document.createElement("span");
+    metaSpan.textContent = `${String(event.source ?? "-")} | 节点 ${String(event.node ?? "-")} | 功能码 ${String(event.functionCode ?? "-")}`;
+    head.append(metaSpan);
+
+    const main = document.createElement("div");
+    main.className = "event-main";
+    main.textContent = `温:${fmtNum(event.metrics.temp)} 湿:${fmtNum(event.metrics.humi)} 光:${fmtNum(event.metrics.light)}`;
+
+    item.append(head, main);
+    els.eventList.append(item);
+  }
 }
 
 function consumeEvent(event) {
@@ -415,12 +489,12 @@ async function refreshMetrics() {
   try {
     const res = await fetch(`${API_BASE}/metrics`);
     const data = await res.json();
+    const parseErrorsTotal = Number(data.frameParseErrors ?? 0) + Number(data.jsonParseFailures ?? 0);
     els.kpiUdpPackets.textContent = fmtNum(data.udpPackets, "0");
-    els.kpiParseErrors.textContent = fmtNum(data.frameParseErrors, "0");
+    els.kpiParseErrors.textContent = fmtNum(parseErrorsTotal, "0");
     els.kpiWsClients.textContent = fmtNum(data.wsClients, "0");
     els.kpiCached.textContent = fmtNum(data.cachedEvents, "0");
     els.kpiJson.textContent = fmtNum(data.jsonPayloads, "0");
-    els.kpiLegacy.textContent = fmtNum(data.legacyPayloads, "0");
     els.kpiUnknown.textContent = fmtNum(data.unknownPayloads, "0");
     els.udpStatus.textContent = data.lastPacketAt ? "UDP：活跃" : "UDP：等待数据";
   } catch {
@@ -511,11 +585,16 @@ async function clearHistory() {
   if (!confirm("确定要清空所有缓存数据吗？")) return;
 
   try {
+    const headers = {
+      "Content-Type": "application/json"
+    };
+    if (ADMIN_TOKEN) {
+      headers["x-admin-token"] = ADMIN_TOKEN;
+    }
+
     const res = await fetch(`${API_BASE}/clear-history`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
+      headers,
       body: "{}"
     });
     if (!res.ok) {

@@ -17,7 +17,7 @@
 
 ## 3. NormalizedEvent Schema
 - recvTs: number (ms)
-- source: "json" | "legacy" | "unknown"
+- source: "json" | "unknown"
 - functionCode: number
 - root: string (A.B)
 - node: string (A.B)
@@ -28,7 +28,7 @@
 - payloadHex: string
 - declaredPayloadLen: number
 - payloadLen: number
-- tailValid: boolean
+- tailValid: boolean | null (direct-json has null)
 
 ## 4. Root Frame Contract (unchanged)
 - byte0: functioncode
@@ -43,8 +43,8 @@
   - npm run dev
 - Send JSON sample packet:
   - npm run sim:json
-- Send legacy sample packet:
-  - npm run sim:legacy
+- Send wrapped JSON sample packet:
+  - node tools/sendSampleUdp.mjs wrapped-json
 - Send invalid sample packet:
   - npm run sim:invalid
 
@@ -55,3 +55,7 @@
 4. Poll GET /metrics for counters and parser mix.
 5. Poll GET /health/detail for alert banner status.
 6. Use GET /history.csv for export action.
+
+## 7. Metrics Additions
+- jsonParseFailures: malformed JSON payload count (direct + wrapped).
+- counterSaturated: whether any counter has been clamped at MAX_SAFE_INTEGER.

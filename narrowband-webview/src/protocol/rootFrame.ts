@@ -25,7 +25,9 @@ export function parseRootUdpFrame(packet: Buffer): FrameParseResult {
   const payloadStart = 7;
   const payloadEnd = payloadStart + declaredPayloadLen;
   const payload = packet.subarray(payloadStart, payloadEnd);
-  const tailValid = packet[payloadEnd] === 0x0a && packet[payloadEnd + 1] === 0x0d;
+  //20260403新增：先校验尾字节可读，再比较0x0a 0x0d，避免payloadEnd+1越界读取
+  const hasTail = payloadEnd + 1 < packet.length;
+  const tailValid = hasTail && packet[payloadEnd] === 0x0a && packet[payloadEnd + 1] === 0x0d;
 
   const frame: RootUdpFrame = {
     functionCode,

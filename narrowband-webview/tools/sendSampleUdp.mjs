@@ -21,12 +21,6 @@ function buildRootFrame({
 }
 
 function buildPayload(currentMode) {
-  if (currentMode === "legacy") {
-    const sid = Buffer.from([0x30]);
-    const text = Buffer.from("temp:25,humi:60%RH", "utf8");
-    return Buffer.concat([sid, text]);
-  }
-
   if (currentMode === "invalid") {
     return Buffer.from([0xff, 0x00, 0x01, 0x02, 0x03]);
   }
@@ -42,6 +36,7 @@ function buildPayload(currentMode) {
 }
 
 const payload = buildPayload(mode);
+//20260403新增：支持wrapped-json样例，验证JSON统一解析在有外层帧时也可工作
 const packet = mode === "json" ? payload : buildRootFrame({ payload });
 
 const client = dgram.createSocket("udp4");

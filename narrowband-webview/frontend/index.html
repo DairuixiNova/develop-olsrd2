@@ -21,7 +21,7 @@
           <p class="eyebrow">第三阶段可视化</p>
           <h1>Root 数据流监控台</h1>
           <p class="hero-sub">
-            实时展示 Root UDP 遥测数据，支持 JSON 与传统载荷双解析。
+            实时展示 Root UDP 遥测数据，统一采用 JSON 解析并保留 unknown 兜底。
           </p>
         </div>
         <div class="status-wrap">
@@ -51,10 +51,6 @@
         <article class="kpi-card reveal">
           <p class="kpi-label">JSON 载荷数</p>
           <p class="kpi-value" id="kpiJson">0</p>
-        </article>
-        <article class="kpi-card reveal">
-          <p class="kpi-label">传统载荷数</p>
-          <p class="kpi-value" id="kpiLegacy">0</p>
         </article>
         <article class="kpi-card reveal">
           <p class="kpi-label">未知载荷数</p>

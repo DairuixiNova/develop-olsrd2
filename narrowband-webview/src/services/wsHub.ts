@@ -52,7 +52,11 @@ export class WsHub {
     const data = JSON.stringify(message);
     for (const socket of this.clients) {
       if (socket.readyState === (socket.OPEN ?? 1)) {
-        socket.send(data);
+        try {
+          socket.send(data);
+        } catch {
+          this.clients.delete(socket);
+        }
       }
     }
   }

@@ -176,8 +176,9 @@ h1 {
 
 .kpi-value {
   margin: 8px 0 0;
-  font-family: "Space Grotesk", sans-serif;
-  font-size: 1.8rem;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.2;
   color: var(--teal);
 }
 
@@ -269,9 +270,11 @@ h1 {
   pointer-events: none;
   background: rgba(20, 34, 45, 0.97);
   color: #f7fbff;
-  border-radius: 8px;
-  padding: 7px 12px;
-  font-size: 0.92rem;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 0.74rem;
+  line-height: 1.35;
+  white-space: pre-line;
   box-shadow: 0 8px 24px rgba(0,0,0,0.28);
   opacity: 0;
   display: none;

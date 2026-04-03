@@ -149,6 +149,10 @@ const OFFLINE_FACTOR = 6.0;
 const STALE_FLOOR_MS = 30000;
 const OFFLINE_FLOOR_MS = 90000;
 const WAITING_TEXT = '等待数据传输';
+//20260403调整：tooltip避让点位，避免悬停信息遮挡曲线
+const CHART_TOOLTIP_GAP_X = 16;
+const CHART_TOOLTIP_GAP_Y = 14;
+const CHART_TOOLTIP_EDGE_PADDING = 8;
 
 const chartTempRef = ref(null);
 const chartHumiRef = ref(null);
@@ -171,12 +175,12 @@ const metrics = ref({
   wsClients: 0,
   cachedEvents: 0,
   jsonPayloads: 0,
-  legacyPayloads: 0,
   unknownPayloads: 0
 });
 
 // API base path injected by unified shell, defaults for standalone
 const apiBase = inject('apiBase', { narrowband: '/api/narrowband' });
+const adminToken = window.localStorage.getItem('NB_ADMIN_TOKEN') || '';
 
 const currentTime = ref('--/--/-- --:--:--');
 const alertText = ref('系统状态：启动中');
@@ -419,13 +423,13 @@ async function refreshMetrics() {
   try {
     const res = await fetch(`${apiBase.narrowband}/metrics`);
     const data = await res.json();
+    const parseErrorsTotal = Number(data.frameParseErrors ?? 0) + Number(data.jsonParseFailures ?? 0);
     metrics.value = {
       udpPackets: data.udpPackets ?? 0,
-      frameParseErrors: data.frameParseErrors ?? 0,
+      frameParseErrors: parseErrorsTotal,
       wsClients: data.wsClients ?? 0,
       cachedEvents: data.cachedEvents ?? 0,
       jsonPayloads: data.jsonPayloads ?? 0,
-      legacyPayloads: data.legacyPayloads ?? 0,
       unknownPayloads: data.unknownPayloads ?? 0
     };
     udpStatusText.value = data.lastPacketAt ? 'UDP：活跃' : 'UDP：等待数据';
@@ -513,9 +517,14 @@ async function clearHistory() {
   if (!confirm('确定要清空所有缓存数据吗？')) return;
 
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (adminToken) {
+      headers['x-admin-token'] = adminToken;
+    }
+
     const res = await fetch(`${apiBase.narrowband}/clear-history`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: '{}'
     });
     if (!res.ok) {
@@ -645,6 +654,39 @@ function getSelectedSeries() {
   return null;
 }
 
+function resolveChartTooltipPosition(point, size) {
+  const contentSize = Array.isArray(size?.contentSize) ? size.contentSize : [0, 0];
+  const viewSize = Array.isArray(size?.viewSize) ? size.viewSize : [0, 0];
+  const contentWidth = Number(contentSize[0]) || 0;
+  const contentHeight = Number(contentSize[1]) || 0;
+  const viewWidth = Number(viewSize[0]) || 0;
+  const viewHeight = Number(viewSize[1]) || 0;
+
+  const pointerX = Array.isArray(point) ? Number(point[0]) || 0 : 0;
+  const pointerY = Array.isArray(point) ? Number(point[1]) || 0 : 0;
+  const preferRight = pointerX < viewWidth / 2;
+
+  let left = preferRight
+    ? pointerX + CHART_TOOLTIP_GAP_X
+    : pointerX - contentWidth - CHART_TOOLTIP_GAP_X;
+  let top = pointerY - contentHeight - CHART_TOOLTIP_GAP_Y;
+
+  if (top < CHART_TOOLTIP_EDGE_PADDING) {
+    top = pointerY + CHART_TOOLTIP_GAP_Y;
+  }
+
+  if (viewWidth > 0) {
+    const maxLeft = Math.max(CHART_TOOLTIP_EDGE_PADDING, viewWidth - contentWidth - CHART_TOOLTIP_EDGE_PADDING);
+    left = Math.min(maxLeft, Math.max(CHART_TOOLTIP_EDGE_PADDING, left));
+  }
+  if (viewHeight > 0) {
+    const maxTop = Math.max(CHART_TOOLTIP_EDGE_PADDING, viewHeight - contentHeight - CHART_TOOLTIP_EDGE_PADDING);
+    top = Math.min(maxTop, Math.max(CHART_TOOLTIP_EDGE_PADDING, top));
+  }
+
+  return [left, top];
+}
+
 function buildChartOption(metricName, unit, points, yMin, yMax, lineColor, areaColor) {
   const canRenderLine = points.length >= 2;
   const renderPoints = canRenderLine ? points : [];
@@ -682,13 +724,21 @@ function buildChartOption(metricName, unit, points, yMin, yMax, lineColor, areaC
     }],
     tooltip: {
       trigger: 'axis',
+      confine: true,
+      position: (point, _params, _dom, _rect, size) => resolveChartTooltipPosition(point, size),
+      //20260403调整：tooltip整体缩小，并仅保留时间与数据
+      padding: [4, 8],
+      textStyle: {
+        fontSize: 11,
+        lineHeight: 16
+      },
       formatter: (params) => {
         if (!Array.isArray(params) || params.length === 0) return '';
         const first = params[0];
         const pointValue = Array.isArray(first?.value) ? first.value : null;
         const timeText = pointValue ? formatDateTime(Number(pointValue[0])) : '--';
         const valueText = pointValue ? fmtNum(Number(pointValue[1]), '--') : '--';
-        return `${metricName}<br/>时间：${timeText}<br/>数据：${valueText}${unit}`;
+        return `${timeText}<br/>${valueText}${unit}`;
       }
     },
     graphic: canRenderLine

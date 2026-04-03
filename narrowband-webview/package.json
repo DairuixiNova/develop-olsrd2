@@ -10,7 +10,6 @@
     "start": "node dist/server.js",
     "check": "tsc -p tsconfig.json --noEmit",
     "sim:json": "node tools/sendSampleUdp.mjs json",
-    "sim:legacy": "node tools/sendSampleUdp.mjs legacy",
     "sim:invalid": "node tools/sendSampleUdp.mjs invalid"
   },
   "dependencies": {
