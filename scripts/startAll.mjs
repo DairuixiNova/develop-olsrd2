@@ -42,10 +42,29 @@ const unifiedWebCwd = resolveExistingPath([
 ]);
 
 // ZLMediaKit 路径
-const zlmPath = resolveExistingPath([
-  path.join(workspaceRoot, "broadband-webview", "zlmediakit", "windows", "Release", "MediaServer.exe"),
-  path.join(workspaceRoot, "datavision-project-clean", "zlmediakit", "windows", "Release", "MediaServer.exe")
-]);
+function getZlMediaKitPath() {
+  const isWin = process.platform === "win32";
+
+  if (isWin) {
+    return resolveExistingPath([
+      path.join(workspaceRoot, "broadband-webview", "zlmediakit", "windows", "Release", "MediaServer.exe"),
+      path.join(workspaceRoot, "datavision-project-clean", "zlmediakit", "windows", "Release", "MediaServer.exe")
+    ]);
+  }
+
+  // Linux: 检测架构
+  const arch = execSync("uname -m").toString().trim();
+  const archMap = {
+    "x86_64": "x64",
+    "aarch64": "arm64",
+    "armv7l": "arm",
+    "armhf": "arm"
+  };
+  const linuxArch = archMap[arch] || "x64";
+  return path.join(workspaceRoot, "broadband-webview", "zlmediakit", "linux", linuxArch, "MediaServer");
+}
+
+const isWin = process.platform === "win32";
 
 const services = [
   {
@@ -144,9 +163,14 @@ function shutdown(code = 0) {
   console.log("\n[unified] stopping all services...");
 
   // Kill ZLMediaKit
-  if (process.platform === "win32") {
+  if (isWin) {
     try {
       execSync("taskkill /F /IM MediaServer.exe", { stdio: "ignore" });
+      console.log("[zlmediakit] stopped");
+    } catch {}
+  } else {
+    try {
+      execSync("pkill -f MediaServer", { stdio: "ignore" });
       console.log("[zlmediakit] stopped");
     } catch {}
   }
@@ -178,44 +202,49 @@ function printBanner() {
 }
 
 function startZLMediaKit() {
+  const zlmPath = getZlMediaKitPath();
+
   if (!existsSync(zlmPath)) {
-    console.error(`[zlmediakit] MediaServer.exe not found at: ${zlmPath}`);
+    console.error(`[zlmediakit] MediaServer not found at: ${zlmPath}`);
     return null;
   }
 
   console.log(`[zlmediakit] Starting ZLMediaKit from: ${zlmPath}`);
 
-  const isWin = process.platform === "win32";
-  if (!isWin) {
-    console.log("[zlmediakit] ZLMediaKit only runs on Windows, skipping...");
-    return null;
-  }
+  if (isWin) {
+    // Windows: Use VBS to run hidden
+    const vbsPath = path.join(os.tmpdir(), `run_hidden_${Date.now()}.vbs`);
+    const vbsContent = `Set shell = CreateObject("WScript.Shell")\nshell.Run """${zlmPath.replace(/\\/g, "\\\\")}""", 0, False\n`;
 
-  // Use a temporary VBS file to run completely hidden (no window at all)
-  const vbsPath = path.join(os.tmpdir(), `run_hidden_${Date.now()}.vbs`);
-  const vbsContent = `Set shell = CreateObject("WScript.Shell")\nshell.Run """${zlmPath.replace(/\\/g, "\\\\")}""", 0, False\n`;
+    writeFileSync(vbsPath, vbsContent, "utf8");
 
-  writeFileSync(vbsPath, vbsContent, "utf8");
+    const child = spawn(
+      "cscript.exe",
+      ["//Nologo", "//B", vbsPath],
+      {
+        detached: true,
+        stdio: "ignore",
+        shell: false
+      }
+    );
 
-  const child = spawn(
-    "cscript.exe",
-    ["//Nologo", "//B", vbsPath],
-    {
+    setTimeout(() => {
+      try { unlinkSync(vbsPath); } catch {}
+    }, 1000);
+    child.unref();
+    console.log("[zlmediakit] MediaServer started (hidden window)");
+  } else {
+    // Linux: Direct spawn detached
+    const child = spawn(zlmPath, [], {
       detached: true,
       stdio: "ignore",
       shell: false
-    }
-  );
+    });
+    child.unref();
+    console.log("[zlmediakit] MediaServer started");
+  }
 
-  // Clean up VBS file after a short delay
-  setTimeout(() => {
-    try {
-      unlinkSync(vbsPath);
-    } catch {}
-  }, 1000);
-  child.unref();
-  console.log("[zlmediakit] ZLMediaKit started (hidden window)");
-  return child;
+  return { pid: 0 }; // dummy for children array
 }
 
 process.on("SIGINT", () => shutdown(0));

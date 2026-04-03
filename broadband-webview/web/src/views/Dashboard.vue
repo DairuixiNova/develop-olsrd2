@@ -265,7 +265,7 @@ function initCharts() {
     flowChart.setOption({
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis' },
-      legend: { textStyle: { color: '#8b8fa3' } },
+      legend: { textStyle: { color: '#8b8fa3' }, bottom: 0 },
       xAxis: {
         type: 'category',
         data: [],
@@ -279,10 +279,10 @@ function initCharts() {
         splitLine: { lineStyle: { color: '#1a1f4e' } }
       },
       grid: {
-        left: 80,
+        left: 10,
         right: 20,
-        top: 10,
-        bottom: 30,
+        top: 20,
+        bottom: 40,
         containLabel: true
       },
       series: [{
@@ -528,7 +528,7 @@ onActivated(() => {
     display: flex;
     flex-direction: column;
     min-width: 0;
-    min-height: 280px;
+    min-height: 300px;
 
     .card-title {
       flex-shrink: 0;
@@ -536,7 +536,7 @@ onActivated(() => {
 
     .chart-container {
       flex: 1;
-      min-height: 200px;
+      min-height: 220px;
       overflow: hidden;
     }
   }
