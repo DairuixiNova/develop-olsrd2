@@ -3,17 +3,15 @@
     <!-- 告警栏 -->
     <div class="alert-bar" :class="alertClass">{{ alertText }}</div>
 
-    <!-- Hero 区域 -->
-    <header class="hero">
-      <div>
-        <p class="eyebrow">第三阶段可视化</p>
-        <h1>Root 数据流监控台</h1>
-        <p class="hero-sub">实时展示 Root UDP 遥测数据，支持 JSON 与传统载荷双解析。</p>
+    <!-- 顶部导航 -->
+    <header class="dashboard-header">
+      <div class="header-left">
+        <h1 class="logo">窄带数据监控平台</h1>
       </div>
-      <div class="status-wrap">
+      <div class="header-right">
         <span class="pill" :class="wsStatusClass">{{ wsStatusText }}</span>
         <span class="pill">{{ udpStatusText }}</span>
-        <span class="clock">{{ currentTime }}</span>
+        <span class="time">{{ currentTime }}</span>
       </div>
     </header>
 
@@ -36,14 +34,6 @@
         <p class="kpi-value">{{ metrics.cachedEvents }}</p>
       </div>
       <div class="kpi-card">
-        <p class="kpi-label">JSON 载荷数</p>
-        <p class="kpi-value">{{ metrics.jsonPayloads }}</p>
-      </div>
-      <div class="kpi-card">
-        <p class="kpi-label">传统载荷数</p>
-        <p class="kpi-value">{{ metrics.legacyPayloads }}</p>
-      </div>
-      <div class="kpi-card">
         <p class="kpi-label">未知载荷数</p>
         <p class="kpi-value">{{ metrics.unknownPayloads }}</p>
       </div>
@@ -61,21 +51,20 @@
               <option v-if="nodeKeys.length === 0" value="">暂无节点</option>
               <option v-for="key in nodeKeys" :key="key" :value="key">{{ key }}</option>
             </select>
-            <span class="muted">{{ chartHint }}</span>
             <button class="btn" @click="clearHistory">清空缓存</button>
           </div>
         </div>
         <div class="chart-grid">
           <div class="chart-card">
-            <h3>温度</h3>
+            <h3>温度 (℃)</h3>
             <div ref="chartTempRef" class="chart-container"></div>
           </div>
           <div class="chart-card">
-            <h3>湿度</h3>
+            <h3>湿度 (%RH)</h3>
             <div ref="chartHumiRef" class="chart-container"></div>
           </div>
           <div class="chart-card">
-            <h3>光照</h3>
+            <h3>光照 (%)</h3>
             <div ref="chartLightRef" class="chart-container"></div>
           </div>
         </div>
@@ -148,7 +137,7 @@
 
 <script setup>
 defineOptions({ name: 'NarrowbandDashboard' });
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick, inject } from 'vue';
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, nextTick, inject } from 'vue';
 import * as echarts from 'echarts';
 
 const MAX_EVENTS = 120;
@@ -159,6 +148,7 @@ const STALE_FACTOR = 2.6;
 const OFFLINE_FACTOR = 6.0;
 const STALE_FLOOR_MS = 30000;
 const OFFLINE_FLOOR_MS = 90000;
+const WAITING_TEXT = '等待数据传输';
 
 const chartTempRef = ref(null);
 const chartHumiRef = ref(null);
@@ -188,7 +178,7 @@ const metrics = ref({
 // API base path injected by unified shell, defaults for standalone
 const apiBase = inject('apiBase', { narrowband: '/api/narrowband' });
 
-const currentTime = ref('--:--:--');
+const currentTime = ref('--/--/-- --:--:--');
 const alertText = ref('系统状态：启动中');
 const alertClass = ref('alert-ok');
 const wsStatusText = ref('WS：连接中');
@@ -196,22 +186,16 @@ const udpStatusText = ref('UDP：等待数据');
 const wsConnected = ref(false);
 
 let ws = null;
-let wsInitialized = false;
 let retryTimer = null;
 let metricsInterval = null;
 let healthInterval = null;
 let clockInterval = null;
 
-const nodeKeys = computed(() => Array.from(state.value.nodeSeries.keys()).sort());
+const nodeKeys = computed(() => listDrawableNodeKeys());
 
 const selectedNodeKey = computed({
   get: () => state.value.selectedNodeKey,
   set: (val) => { state.value.selectedNodeKey = val; }
-});
-
-const chartHint = computed(() => {
-  if (!state.value.selectedNodeKey) return '未选择节点';
-  return `节点 ${state.value.selectedNodeKey} | 最多 ${MAX_EVENTS} 点`;
 });
 
 const nodeCount = computed(() => state.value.nodes.size);
@@ -249,7 +233,26 @@ function fmtNum(value, fallback = '-') {
 }
 
 function formatTime(ts) {
-  return new Date(ts).toLocaleTimeString();
+  return formatDateTime(ts);
+}
+
+function formatDateTime(ts) {
+  const date = new Date(ts);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
+  return `${year}/${month}/${day} ${hours}:${minutes}:${seconds}`;
+}
+
+function formatClockLabel(ts) {
+  const date = new Date(ts);
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const seconds = String(date.getSeconds()).padStart(2, '0');
+  return `${hours}:${minutes}:${seconds}`;
 }
 
 function pushLimited(list, item, max) {
@@ -259,9 +262,28 @@ function pushLimited(list, item, max) {
   }
 }
 
-function pushMetricPoint(series, point) {
+function pushMetricPoint(series, point, recvTs) {
   if (typeof point !== 'number' || Number.isNaN(point)) return;
-  pushLimited(series, { t: Date.now(), v: point }, MAX_EVENTS);
+  const secondTs = Math.floor((Number(recvTs) || Date.now()) / 1000) * 1000;
+  const last = series[series.length - 1];
+  if (last && last.t === secondTs) {
+    // 20260403新增：同一秒内仅保留最后一次有效值，避免横坐标重复
+    last.v = point;
+    return;
+  }
+  pushLimited(series, { t: secondTs, v: point }, MAX_EVENTS);
+}
+
+function hasDrawableSeries(series) {
+  if (!series) return false;
+  return series.temp.length > 0 || series.humi.length > 0 || series.light.length > 0;
+}
+
+function listDrawableNodeKeys() {
+  return Array.from(state.value.nodeSeries.entries())
+    .filter(([, series]) => hasDrawableSeries(series))
+    .map(([key]) => key)
+    .sort();
 }
 
 function getOrCreateNodeSeries(nodeKey) {
@@ -271,6 +293,21 @@ function getOrCreateNodeSeries(nodeKey) {
     state.value.nodeSeries.set(nodeKey, series);
   }
   return series;
+}
+
+function ensureSelectedDrawableNode(preferNodeKey = null) {
+  const selected = state.value.selectedNodeKey;
+  if (selected && hasDrawableSeries(state.value.nodeSeries.get(selected))) {
+    return;
+  }
+
+  if (preferNodeKey && hasDrawableSeries(state.value.nodeSeries.get(preferNodeKey))) {
+    state.value.selectedNodeKey = preferNodeKey;
+    return;
+  }
+
+  const firstDrawableNode = listDrawableNodeKeys()[0] ?? null;
+  state.value.selectedNodeKey = firstDrawableNode;
 }
 
 function updateNodeHealth(event) {
@@ -330,13 +367,13 @@ function consumeEvent(event) {
   updateNodeHealth(event);
 
   const nodeSeries = getOrCreateNodeSeries(event.node);
-  pushMetricPoint(nodeSeries.temp, event.metrics?.temp);
-  pushMetricPoint(nodeSeries.humi, event.metrics?.humi);
-  pushMetricPoint(nodeSeries.light, event.metrics?.light);
+  const recvTs = Number(event.recvTs) || Date.now();
+  pushMetricPoint(nodeSeries.temp, event.metrics?.temp, recvTs);
+  pushMetricPoint(nodeSeries.humi, event.metrics?.humi, recvTs);
+  pushMetricPoint(nodeSeries.light, event.metrics?.light, recvTs);
 
-  if (!state.value.selectedNodeKey) {
-    state.value.selectedNodeKey = event.node;
-  }
+  // 20260403新增：仅在节点有可成图数据时才允许成为当前选中节点
+  ensureSelectedDrawableNode(event.node);
 }
 
 async function refreshMetrics() {
@@ -468,6 +505,7 @@ async function loadSnapshot() {
     const data = await res.json();
     const events = Array.isArray(data.events) ? data.events : [];
     events.forEach((event) => consumeEvent(event));
+    ensureSelectedDrawableNode();
     updateCharts();
   } catch {
     // ignore init errors
@@ -475,8 +513,7 @@ async function loadSnapshot() {
 }
 
 function connectWs() {
-  // Skip if already connected, connecting, or already initialized
-  if (wsInitialized && ws && ws.readyState < WebSocket.CLOSING) return;
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
   const host = window.location.host;
@@ -484,11 +521,15 @@ function connectWs() {
   const wsBase = apiBase.narrowband.replace('/api', '/ws');
   const wsUrl = `${protocol}://${host}${wsBase}`;
 
-  ws = new WebSocket(wsUrl);
+  const socket = new WebSocket(wsUrl);
+  ws = socket;
   wsStatusText.value = 'WS：连接中';
 
-  ws.onopen = () => {
-    wsInitialized = true;
+  socket.onopen = () => {
+    if (ws !== socket) {
+      socket.close();
+      return;
+    }
     wsStatusText.value = 'WS：已连接';
     wsConnected.value = true;
     if (retryTimer) {
@@ -497,7 +538,8 @@ function connectWs() {
     }
   };
 
-  ws.onmessage = (message) => {
+  socket.onmessage = (message) => {
+    if (ws !== socket) return;
     try {
       const data = JSON.parse(message.data);
       if (data.type === 'snapshot' && Array.isArray(data.data)) {
@@ -511,28 +553,119 @@ function connectWs() {
     }
   };
 
-  ws.onclose = () => {
-    wsInitialized = false;
+  socket.onclose = () => {
+    if (ws !== socket) return;
+    ws = null;
     wsStatusText.value = 'WS：重连中';
     wsConnected.value = false;
-    retryTimer = setTimeout(connectWs, 1200);
+    if (!retryTimer) {
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        connectWs();
+      }, 1200);
+    }
   };
 
-  ws.onerror = () => {
-    ws.close();
+  socket.onerror = () => {
+    if (ws !== socket) return;
+    socket.close();
   };
 }
 
+function closeWsConnection() {
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  if (!ws) return;
+  const socket = ws;
+  ws = null;
+  socket.onopen = null;
+  socket.onmessage = null;
+  socket.onclose = null;
+  socket.onerror = null;
+  if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+    socket.close();
+  }
+  wsConnected.value = false;
+  wsStatusText.value = 'WS：已断开';
+}
+
 function tickClock() {
-  currentTime.value = new Date().toLocaleTimeString();
+  currentTime.value = formatDateTime(Date.now());
 }
 
 function getSelectedSeries() {
   const selected = state.value.selectedNodeKey;
   if (selected && state.value.nodeSeries.has(selected)) {
-    return state.value.nodeSeries.get(selected);
+    const series = state.value.nodeSeries.get(selected);
+    if (hasDrawableSeries(series)) {
+      return series;
+    }
   }
-  return { temp: [], humi: [], light: [] };
+  return null;
+}
+
+function buildChartOption(metricName, unit, points, yMin, yMax, lineColor, areaColor) {
+  const canRenderLine = points.length >= 2;
+  const renderPoints = canRenderLine ? points : [];
+  return {
+    backgroundColor: 'transparent',
+    grid: { top: 14, right: 12, bottom: 28, left: 48 },
+    xAxis: {
+      type: 'time',
+      axisLine: { lineStyle: { color: '#2a2f5a' } },
+      axisLabel: {
+        color: '#8b8fa3',
+        show: false
+      }
+    },
+    yAxis: {
+      type: 'value',
+      min: yMin,
+      max: yMax,
+      name: `${metricName}(${unit})`,
+      nameTextStyle: { color: '#8b8fa3', fontSize: 12 },
+      axisLine: { lineStyle: { color: '#2a2f5a' } },
+      axisLabel: {
+        color: '#8b8fa3'
+      },
+      splitLine: { lineStyle: { color: '#1a1f4e' } }
+    },
+    series: [{
+      name: metricName,
+      type: 'line',
+      data: renderPoints.map((p) => [p.t, p.v]),
+      smooth: true,
+      lineStyle: { color: lineColor, width: 2 },
+      areaStyle: { color: areaColor },
+      showSymbol: false
+    }],
+    tooltip: {
+      trigger: 'axis',
+      formatter: (params) => {
+        if (!Array.isArray(params) || params.length === 0) return '';
+        const first = params[0];
+        const pointValue = Array.isArray(first?.value) ? first.value : null;
+        const timeText = pointValue ? formatDateTime(Number(pointValue[0])) : '--';
+        const valueText = pointValue ? fmtNum(Number(pointValue[1]), '--') : '--';
+        return `${metricName}<br/>时间：${timeText}<br/>数据：${valueText}${unit}`;
+      }
+    },
+    graphic: canRenderLine
+      ? []
+      : [{
+          type: 'text',
+          left: 'center',
+          top: 'middle',
+          style: {
+            text: WAITING_TEXT,
+            fill: '#8b8fa3',
+            fontSize: 14,
+            fontWeight: 500
+          }
+        }]
+  };
 }
 
 function initCharts() {
@@ -549,100 +682,27 @@ function initCharts() {
 }
 
 function updateCharts() {
+  ensureSelectedDrawableNode();
   const series = getSelectedSeries();
+  const tempPoints = series?.temp ?? [];
+  const humiPoints = series?.humi ?? [];
+  const lightPoints = series?.light ?? [];
 
   if (chartTemp) {
-    chartTemp.setOption({
-      backgroundColor: 'transparent',
-      grid: { top: 10, right: 10, bottom: 25, left: 40 },
-      xAxis: {
-        type: 'category',
-        data: series.temp.map((_, i) => i),
-        axisLine: { lineStyle: { color: '#2a2f5a' } },
-        axisLabel: { show: false }
-      },
-      yAxis: {
-        type: 'value',
-        min: -20,
-        max: 60,
-        axisLine: { lineStyle: { color: '#2a2f5a' } },
-        axisLabel: { color: '#8b8fa3' },
-        splitLine: { lineStyle: { color: '#1a1f4e' } }
-      },
-      series: [{
-        type: 'line',
-        data: series.temp.map(p => p?.v),
-        smooth: true,
-        lineStyle: { color: '#0f766e', width: 2 },
-        areaStyle: { color: 'rgba(15, 118, 110, 0.2)' },
-        showSymbol: false
-      }],
-      tooltip: { trigger: 'axis' }
-    });
+    chartTemp.setOption(buildChartOption('温度', '℃', tempPoints, -20, 60, '#0f766e', 'rgba(15, 118, 110, 0.2)'), true);
   }
 
   if (chartHumi) {
-    chartHumi.setOption({
-      backgroundColor: 'transparent',
-      grid: { top: 10, right: 10, bottom: 25, left: 40 },
-      xAxis: {
-        type: 'category',
-        data: series.humi.map((_, i) => i),
-        axisLine: { lineStyle: { color: '#2a2f5a' } },
-        axisLabel: { show: false }
-      },
-      yAxis: {
-        type: 'value',
-        min: 5,
-        max: 95,
-        axisLine: { lineStyle: { color: '#2a2f5a' } },
-        axisLabel: { color: '#8b8fa3' },
-        splitLine: { lineStyle: { color: '#1a1f4e' } }
-      },
-      series: [{
-        type: 'line',
-        data: series.humi.map(p => p?.v),
-        smooth: true,
-        lineStyle: { color: '#0369a1', width: 2 },
-        areaStyle: { color: 'rgba(3, 105, 161, 0.2)' },
-        showSymbol: false
-      }],
-      tooltip: { trigger: 'axis' }
-    });
+    chartHumi.setOption(buildChartOption('湿度', '%RH', humiPoints, 5, 95, '#0369a1', 'rgba(3, 105, 161, 0.2)'), true);
   }
 
   if (chartLight) {
-    chartLight.setOption({
-      backgroundColor: 'transparent',
-      grid: { top: 10, right: 10, bottom: 25, left: 40 },
-      xAxis: {
-        type: 'category',
-        data: series.light.map((_, i) => i),
-        axisLine: { lineStyle: { color: '#2a2f5a' } },
-        axisLabel: { show: false }
-      },
-      yAxis: {
-        type: 'value',
-        min: 0,
-        max: 100,
-        axisLine: { lineStyle: { color: '#2a2f5a' } },
-        axisLabel: { color: '#8b8fa3' },
-        splitLine: { lineStyle: { color: '#1a1f4e' } }
-      },
-      series: [{
-        type: 'line',
-        data: series.light.map(p => p?.v),
-        smooth: true,
-        lineStyle: { color: '#b45309', width: 2 },
-        areaStyle: { color: 'rgba(180, 83, 9, 0.2)' },
-        showSymbol: false
-      }],
-      tooltip: { trigger: 'axis' }
-    });
+    chartLight.setOption(buildChartOption('光照', '%', lightPoints, 0, 100, '#b45309', 'rgba(180, 83, 9, 0.2)'), true);
   }
 }
 
 function onNodeChange() {
+  ensureSelectedDrawableNode(state.value.selectedNodeKey);
   updateCharts();
 }
 
@@ -696,18 +756,18 @@ onActivated(() => {
   window.addEventListener('resize', resizeHandler);
 });
 
-// KeepAlive deactivation: pause timers but keep WebSocket/charts alive
+// KeepAlive deactivation: pause timers and release WebSocket to avoid hidden-page accumulation
 onDeactivated(() => {
   if (clockInterval) { clearInterval(clockInterval); clockInterval = null; }
   if (metricsInterval) { clearInterval(metricsInterval); metricsInterval = null; }
   if (healthInterval) { clearInterval(healthInterval); healthInterval = null; }
-  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  closeWsConnection();
   window.removeEventListener('resize', resizeHandler);
 });
 
 // True unmount: only called when component is removed from DOM entirely
 onUnmounted(() => {
-  if (ws) ws.close();
+  closeWsConnection();
   if (chartTemp) chartTemp.dispose();
   if (chartHumi) chartHumi.dispose();
   if (chartLight) chartLight.dispose();
@@ -724,7 +784,7 @@ onUnmounted(() => {
 
 .chart-container {
   width: 100%;
-  height: 150px;
+  height: 170px;
 }
 
 .ws-connected {
