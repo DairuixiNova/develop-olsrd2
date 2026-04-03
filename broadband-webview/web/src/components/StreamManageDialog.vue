@@ -117,6 +117,7 @@ const addDialogVisible = ref(false);
 const streams = ref([]);
 const submitting = ref(false);
 let pollInterval = null;
+let isFetching = false;
 
 watch(() => props.modelValue, (val) => {
   dialogVisible.value = val;
@@ -145,6 +146,8 @@ function openAddDialog() {
 }
 
 async function fetchStreams() {
+  if (isFetching) return;
+  isFetching = true;
   try {
     const res = await axios.get(`${apiPrefix}/stream`);
     if (res.data.success) {
@@ -155,6 +158,8 @@ async function fetchStreams() {
   } catch (e) {
     const errMsg = e.response?.data?.error || e.message;
     setError({ title: '获取摄像头列表失败', message: errMsg });
+  } finally {
+    isFetching = false;
   }
 }
 

@@ -110,7 +110,8 @@ async function handleRefresh() {
 <style scoped lang="scss">
 .stream-card {
   cursor: pointer;
-  transition: all 0.3s ease;
+  will-change: transform;
+  transition: transform 0.2s ease;
 
   &:hover {
     transform: translateY(-4px);
@@ -210,7 +211,7 @@ async function handleRefresh() {
   color: #fff;
   font-size: 12px;
   cursor: pointer;
-  transition: all 0.3s ease;
+  transition: transform 0.15s ease;
 
   &:hover {
     transform: scale(1.1);
@@ -260,7 +261,7 @@ async function handleRefresh() {
     color: #fff;
     font-size: 12px;
     cursor: pointer;
-    transition: all 0.3s ease;
+    transition: background 0.15s ease;
 
     &:hover {
       background: #00b8e6;
@@ -277,7 +278,7 @@ async function handleRefresh() {
   color: #fff;
   font-size: 16px;
   cursor: pointer;
-  transition: all 0.3s ease;
+  transition: transform 0.15s ease;
   display: flex;
   align-items: center;
   justify-content: center;
