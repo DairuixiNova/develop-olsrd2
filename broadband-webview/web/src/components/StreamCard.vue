@@ -25,7 +25,7 @@
     </div>
     <div class="stream-footer">
       <div class="stream-info">
-        <span class="status-indicator" :class="stream.online ? 'online' : 'offline'"></span>
+        <span class="status-indicator" :class="{ online: stream.online && !hasError, offline: !stream.online || hasError }"></span>
         <span class="stream-name">{{ stream.name }}</span>
       </div>
       <div class="stream-actions">
@@ -57,7 +57,7 @@ const props = defineProps({
   playing: { type: Boolean, default: false }
 });
 
-defineEmits(['toggle-play']);
+const emit = defineEmits(['toggle-play', 'play-started', 'play-stopped']);
 
 const apiBase = inject('apiBase', { broadband: '/api' });
 const apiPrefix = apiBase.broadband;
@@ -70,9 +70,15 @@ const refreshing = ref(false);
 function onStatusChange(status) {
   if (status === 'error') {
     hasError.value = true;
-  } else {
+    errorMessage.value = '视频播放错误';
+    emit('play-stopped', props.stream.id);
+  } else if (status === 'online') {
     hasError.value = false;
     errorMessage.value = '';
+    // 视频实际开始播放，通知父组件
+    if (props.playing) {
+      emit('play-started', props.stream.id);
+    }
   }
 }
 

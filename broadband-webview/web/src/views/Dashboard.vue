@@ -62,6 +62,8 @@
             :stream="stream"
             :playing="playingStreams.includes(stream.id)"
             @toggle-play="togglePlay(stream)"
+            @play-started="onPlayStarted"
+            @play-stopped="onPlayStopped"
           />
         </div>
         <div v-if="streams.length === 0" class="empty-state">
@@ -93,7 +95,7 @@
 <script setup>
 defineOptions({ name: 'BroadbandDashboard' });
 
-import { ref, computed, onMounted, onUnmounted, inject } from 'vue';
+import { ref, computed, onMounted, onUnmounted, onActivated, inject } from 'vue';
 import axios from 'axios';
 import * as echarts from 'echarts';
 import { ElMessage } from 'element-plus';
@@ -186,6 +188,16 @@ function togglePlay(stream) {
   } else {
     playingStreams.value.push(stream.id);
   }
+}
+
+function onPlayStarted(streamId) {
+  if (!playingStreams.value.includes(streamId)) {
+    playingStreams.value.push(streamId);
+  }
+}
+
+function onPlayStopped(streamId) {
+  playingStreams.value = playingStreams.value.filter(id => id !== streamId);
 }
 
 async function refreshAllOffline() {
@@ -326,6 +338,20 @@ onUnmounted(() => {
   if (healthInterval) clearInterval(healthInterval);
   if (flowChart) flowChart.dispose();
   if (onlineChart) onlineChart.dispose();
+});
+
+onActivated(() => {
+  // 先获取最新流数据，再恢复播放状态
+  fetchStreams().then(() => {
+    // 恢复播放状态：保留之前正在播放的流ID，但过滤掉已经离线的
+    playingStreams.value = playingStreams.value.filter(id =>
+      streams.value.find(s => s.id === id && s.online)
+    );
+    // 如果之前没有正在播放的，但有在线的流，自动播放所有在线流
+    if (playingStreams.value.length === 0) {
+      playingStreams.value = streams.value.filter(s => s.online).map(s => s.id);
+    }
+  });
 });
 </script>
 
