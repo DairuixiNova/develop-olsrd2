@@ -95,7 +95,7 @@
 <script setup>
 defineOptions({ name: 'BroadbandDashboard' });
 
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, inject } from 'vue';
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, onErrorCaptured, inject } from 'vue';
 import axios from 'axios';
 import * as echarts from 'echarts';
 import { ElMessage } from 'element-plus';
@@ -123,6 +123,13 @@ let pollInterval = null;
 let healthInterval = null;
 let resizeObserver = null;
 
+// 错误边界：捕获子组件错误
+onErrorCaptured((err, instance, info) => {
+  console.error('[Dashboard] Error captured:', err, 'Info:', info);
+  setError({ title: '组件错误', message: err.message || '渲染错误' });
+  return false; // 阻止错误继续传播
+});
+
 // 带宽历史数据（最近 20 个数据点）
 const bandwidthHistory = ref([]);
 const maxHistoryPoints = 20;
@@ -135,14 +142,10 @@ const totalBandwidth = computed(() => {
   return mbps.toFixed(2);
 });
 
-const onlineStats = computed(() => {
-  const online = streams.value.filter(s => s.online).length;
-  const offline = streams.value.filter(s => !s.online).length;
-  return [
-    { value: online, name: '在线', itemStyle: { color: '#00c853' } },
-    { value: offline, name: '离线', itemStyle: { color: '#ff5252' } }
-  ];
-});
+const onlineStats = computed(() => [
+  { value: onlineCount.value, name: '在线', itemStyle: { color: '#00c853' } },
+  { value: offlineCount.value, name: '离线', itemStyle: { color: '#ff5252' } }
+]);
 
 const videoGridCols = computed(() => {
   const count = streams.value.length;
@@ -159,8 +162,7 @@ async function fetchStreams() {
     if (res.data.success) {
       streams.value = res.data.data;
       serverOnline.value = true;
-      // 自动播放所有在线的摄像头
-      playingStreams.value = streams.value.filter(s => s.online).map(s => s.id);
+      // 不再自动播放，等待用户点击
       updateCharts();
     } else {
       setError({ title: '获取摄像头列表失败', message: res.data.error || '未知错误' });
@@ -235,15 +237,8 @@ function updateTime() {
 function updateCharts() {
   if (onlineChart) {
     onlineChart.setOption({
-      series: [{
-        type: 'pie',
-        radius: ['40%', '70%'],
-        avoidLabelOverlap: false,
-        itemStyle: { borderRadius: 10, borderColor: '#0a0e27', borderWidth: 2 },
-        label: { color: '#8b8fa3' },
-        data: onlineStats.value
-      }]
-    });
+      series: [{ data: onlineStats.value }]
+    }, { notMerge: false });
   }
 
   // 更新流量趋势图
@@ -256,29 +251,11 @@ function updateCharts() {
     if (bandwidthHistory.value.length > maxHistoryPoints) {
       bandwidthHistory.value.shift();
     }
+    // 增量更新：只更新 series 和 xAxis data，使用 notMerge: false 合并到现有配置
     flowChart.setOption({
-      series: [{
-        name: '带宽',
-        type: 'line',
-        smooth: true,
-        data: bandwidthHistory.value.map(h => h.value),
-        lineStyle: { color: '#00d4ff' },
-        areaStyle: { color: 'rgba(0, 212, 255, 0.2)' }
-      }],
-      xAxis: {
-        type: 'category',
-        data: bandwidthHistory.value.map(h => h.time),
-        axisLine: { lineStyle: { color: '#2a2f5a' } },
-        axisLabel: { color: '#8b8fa3', interval: Math.floor(maxHistoryPoints / 5) }
-      },
-      grid: {
-        left: 10,
-        right: 20,
-        top: 10,
-        bottom: 30,
-        containLabel: true
-      }
-    });
+      series: [{ data: bandwidthHistory.value.map(h => h.value) }],
+      xAxis: { data: bandwidthHistory.value.map(h => h.time) }
+    }, { notMerge: false });
   }
 }
 
@@ -370,11 +347,8 @@ onUnmounted(() => {
 });
 
 onDeactivated(() => {
-  // 切换到窄带时，停止所有视频播放，销毁播放器
-  // 这样可以避免 flv.js/hls.js 在后台继续缓冲导致延时累积
-  playingStreams.value = [];
-
   // 暂停轮询定时器（组件被缓存时不必要地持续请求）
+  // 保持 playingStreams 状态，这样切换回来时能恢复播放
   if (pollInterval) {
     clearInterval(pollInterval);
     pollInterval = null;
@@ -386,17 +360,10 @@ onDeactivated(() => {
 });
 
 onActivated(() => {
-  // 先获取最新流数据，再恢复播放状态
-  fetchStreams().then(() => {
-    // 恢复播放状态：保留之前正在播放的流ID，但过滤掉已经离线的
-    playingStreams.value = playingStreams.value.filter(id =>
-      streams.value.find(s => s.id === id && s.online)
-    );
-    // 如果之前没有正在播放的，但有在线的流，自动播放所有在线流
-    if (playingStreams.value.length === 0) {
-      playingStreams.value = streams.value.filter(s => s.online).map(s => s.id);
-    }
-  });
+  // 先获取最新流数据
+  fetchStreams();
+
+  // playingStreams 状态保持不变，VideoPlayer 会自动检测缓冲并决定是否重新初始化
 
   // 恢复轮询定时器
   if (!pollInterval) {
@@ -499,7 +466,8 @@ onActivated(() => {
   color: #fff;
   font-size: 13px;
   cursor: pointer;
-  transition: all 0.3s ease;
+  will-change: transform;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
 
   &:hover:not(:disabled) {
     transform: translateY(-2px);

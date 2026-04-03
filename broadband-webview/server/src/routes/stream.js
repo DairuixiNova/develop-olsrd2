@@ -7,6 +7,8 @@ const config = require('../config');
 
 const STREAMS_FILE = path.join(__dirname, '../data/streams.json');
 
+let writeLock = false;
+
 /**
  * 读取流配置
  */
@@ -26,16 +28,25 @@ async function readStreams() {
  * 保存流配置
  */
 async function saveStreams(streams) {
-  const dir = path.dirname(STREAMS_FILE);
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(STREAMS_FILE, JSON.stringify(streams, null, 2));
+  if (writeLock) {
+    throw new Error('文件正在被写入，请稍后重试');
+  }
+  writeLock = true;
+  try {
+    const dir = path.dirname(STREAMS_FILE);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(STREAMS_FILE, JSON.stringify(streams, null, 2));
+  } finally {
+    writeLock = false;
+  }
 }
 
 /**
  * 生成唯一ID
  */
 function generateId() {
-  return 'cam_' + Date.now().toString(36) + Math.random().toString(36).substr(2, 5);
+  const uuid = crypto.randomUUID();
+  return 'cam_' + uuid.split('-')[0];
 }
 
 /**
