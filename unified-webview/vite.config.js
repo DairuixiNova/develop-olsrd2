@@ -1,0 +1,74 @@
+import { defineConfig } from "vite";
+import vue from "@vitejs/plugin-vue";
+
+const BACKEND_PORTS = [8080, 8081, 8082];
+
+async function waitForBackends(maxWaitMs = 30000) {
+  const start = Date.now();
+  while (Date.now() - start < maxWaitMs) {
+    const results = await Promise.all(
+      BACKEND_PORTS.map(async (port) => {
+        try {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 1000);
+          await fetch(`http://127.0.0.1:${port}/health`, { signal: controller.signal });
+          clearTimeout(timeout);
+          return true;
+        } catch {
+          return false;
+        }
+      })
+    );
+    if (results.every(Boolean)) return;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  console.warn("[vite] backends not ready, starting anyway");
+}
+
+export default defineConfig({
+  plugins: [
+    vue(),
+    {
+      name: "wait-for-backends",
+      async configureServer(server) {
+        await waitForBackends();
+      }
+    }
+  ],
+  server: {
+    host: "0.0.0.0",
+    port: 5174,
+    proxy: {
+      "/api/broadband": {
+        target: "http://127.0.0.1:8080",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/broadband/, "/api")
+      },
+      "/api/narrowband": {
+        target: "http://127.0.0.1:8081",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/narrowband/, "")
+      },
+      "/ws/broadband": {
+        target: "ws://127.0.0.1:8082",
+        changeOrigin: true,
+        ws: true,
+        rewrite: (path) => path.replace(/^\/ws\/broadband/, "/live")
+      },
+      "/ws/narrowband": {
+        target: "ws://127.0.0.1:8081",
+        changeOrigin: true,
+        ws: true,
+        rewrite: (path) => path.replace(/^\/ws\/narrowband/, "/ws/live")
+      },
+      "/live": {
+        target: "http://127.0.0.1:8082",
+        changeOrigin: true
+      },
+      "/hls": {
+        target: "http://127.0.0.1:8082",
+        changeOrigin: true
+      }
+    }
+  }
+});

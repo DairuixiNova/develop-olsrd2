@@ -1,0 +1,342 @@
+@use "sass:color";
+
+// 深色主题样式
+$bg-primary: #0a0e27;
+$bg-secondary: #1a1f4e;
+$bg-card: #14183e;
+$text-primary: #ffffff;
+$text-secondary: #8b8fa3;
+$accent: #00d4ff;
+$accent-secondary: #7b61ff;
+$success: #00c853;
+$warning: #ffc107;
+$danger: #ff5252;
+
+// 全局重置
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  background-color: $bg-primary;
+  color: $text-primary;
+  overflow-x: hidden;
+}
+
+// 滚动条样式
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: $bg-secondary;
+}
+
+::-webkit-scrollbar-thumb {
+  background: $accent;
+  border-radius: 3px;
+}
+
+// 卡片样式
+.dashboard-card {
+  background: $bg-card;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  padding: 20px;
+  transition: all 0.3s ease;
+
+  &:hover {
+    border-color: rgba($accent, 0.3);
+    box-shadow: 0 0 20px rgba($accent, 0.1);
+  }
+}
+
+// 标题样式
+.card-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: $text-primary;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  &::before {
+    content: '';
+    width: 4px;
+    height: 16px;
+    background: linear-gradient(180deg, $accent, $accent-secondary);
+    border-radius: 2px;
+  }
+}
+
+// 按钮样式
+.btn-primary {
+  background: linear-gradient(135deg, $accent, $accent-secondary);
+  border: none;
+  color: white;
+  padding: 10px 20px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+
+  &:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 15px rgba($accent, 0.4);
+  }
+}
+
+// 状态指示器
+.status-indicator {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+
+  &.online {
+    background: $success;
+    box-shadow: 0 0 8px $success;
+  }
+
+  &.offline {
+    background: $danger;
+    box-shadow: 0 0 8px $danger;
+  }
+
+  &.warning {
+    background: $warning;
+    box-shadow: 0 0 8px $warning;
+  }
+}
+
+// 视频容器
+.video-container {
+  position: relative;
+  background: #000;
+  border-radius: 8px;
+  overflow: hidden;
+
+  video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+}
+
+// 网格布局
+.grid-container {
+  display: grid;
+  gap: 20px;
+
+  &.grid-2 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  &.grid-3 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  &.grid-4 {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  @media (max-width: 1200px) {
+    &.grid-4 {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+
+  @media (max-width: 768px) {
+    &.grid-2,
+    &.grid-3,
+    &.grid-4 {
+      grid-template-columns: 1fr;
+    }
+  }
+}
+
+// Element Plus 弹窗深色主题覆盖
+.el-dialog {
+  background: $bg-card !important;
+  border-radius: 12px;
+
+  .el-dialog__header {
+    background: $bg-card;
+    border-bottom: 1px solid $bg-secondary;
+    padding: 16px 20px;
+    margin-right: 0;
+  }
+
+  .el-dialog__title {
+    color: $text-primary;
+    font-size: 18px;
+  }
+
+  .el-dialog__headerbtn {
+    top: 16px;
+    right: 20px;
+
+    .el-dialog__close {
+      color: $text-secondary;
+    }
+  }
+
+  .el-dialog__body {
+    background: $bg-card;
+    color: $text-primary;
+    padding: 20px;
+  }
+
+  .el-dialog__footer {
+    background: $bg-card;
+    border-top: 1px solid $bg-secondary;
+    padding: 16px 20px;
+  }
+}
+
+.el-overlay {
+  background: rgba(0, 0, 0, 0.7);
+}
+
+.el-table {
+  background: transparent !important;
+  color: $text-primary;
+
+  th.el-table__cell {
+    background: $bg-secondary !important;
+    color: $text-primary !important;
+  }
+
+  td.el-table__cell {
+    background: transparent !important;
+    border-bottom: 1px solid $bg-secondary !important;
+    color: $text-primary !important;
+  }
+
+  tr.el-table__row {
+    background: transparent !important;
+    color: $text-primary !important;
+
+    &:hover > td.el-table__cell {
+      background: rgba(0, 212, 255, 0.05) !important;
+    }
+
+    &:hover {
+      background: rgba(0, 212, 255, 0.05) !important;
+    }
+  }
+
+  &__body-wrapper {
+    background: transparent !important;
+  }
+
+  &::before {
+    display: none;
+  }
+}
+
+.el-table__empty-block {
+  background: transparent !important;
+}
+
+.el-input__wrapper {
+  background: $bg-secondary !important;
+  box-shadow: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+
+  .el-input__inner {
+    color: $text-primary;
+  }
+}
+
+.el-input-number {
+  width: 100%;
+
+  .el-input__wrapper {
+    background: $bg-secondary !important;
+  }
+}
+
+.el-form-item__label {
+  color: $text-secondary;
+}
+
+.el-button--primary {
+  background: $accent;
+  border-color: $accent;
+
+  &:hover {
+    background: color.adjust($accent, $lightness: 10%);
+    border-color: color.adjust($accent, $lightness: 10%);
+  }
+}
+
+.el-button--success {
+  background: $success;
+  border-color: $success;
+}
+
+.el-button--warning {
+  background: $warning;
+  border-color: $warning;
+}
+
+.el-button--danger {
+  background: $danger;
+  border-color: $danger;
+}
+
+.el-message-box {
+  background: $bg-card;
+  border: 1px solid $bg-secondary;
+
+  .el-message-box__title {
+    color: $text-primary;
+  }
+
+  .el-message-box__message {
+    color: $text-primary;
+  }
+}
+
+// 修复 dialog 点击/选中时变白的问题
+.el-dialog {
+  outline: none;
+
+  &:focus {
+    outline: none;
+  }
+
+  &__body {
+    user-select: text;
+  }
+}
+
+.el-dialog__wrapper {
+  outline: none !important;
+
+  &:focus {
+    outline: none !important;
+  }
+}
+
+// 防止选中导致变白
+.is-always-shadow,
+.is-hover-shadow,
+.el-dialog:focus-within {
+  outline: none;
+}
+
+// 表格选中行样式
+.el-table__row {
+  outline: none;
+
+  &.current-row,
+  &:hover {
+    outline: none;
+  }
+}

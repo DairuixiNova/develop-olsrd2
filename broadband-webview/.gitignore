@@ -1,0 +1,76 @@
+# ===========================================
+# Dependencies
+# ===========================================
+node_modules/
+*/node_modules/
+web/node_modules/
+
+# ===========================================
+# Build outputs
+# ===========================================
+web/dist/
+web/dist-srv/
+
+# ===========================================
+# Vite dev server cache
+# ===========================================
+web/node_modules/.vite/
+
+# ===========================================
+# Environment files (包含敏感信息)
+# ===========================================
+.env
+.env.local
+.env.*.local
+server/.env
+
+# ===========================================
+# Logs（运行时生成）
+# ===========================================
+log/
+server/log/
+*.log
+npm-debug.log*
+
+# ===========================================
+# ZLMediaKit 运行时数据（不应提交）
+# ===========================================
+zlmediakit/windows/Release/www/live/
+zlmediakit/windows/Release/www/record/
+zlmediakit/windows/Release/www/snap/
+zlmediakit/windows/Release/hls/
+zlmediakit/windows/Release/storage/
+zlmediakit/windows/Release/log/
+zlmediakit/windows/Release/*.log
+zlmediakit/windows/Release/*.rtmp*
+zlmediakit/windows/Release/*.rtsp*
+
+# ===========================================
+# Windows 可执行文件和库文件
+# ===========================================
+zlmediakit/windows/Release/*.exe
+zlmediakit/windows/Release/*.dll
+zlmediakit/windows/Release/*.exp
+zlmediakit/windows/Release/*.lib
+
+# ===========================================
+# 服务器运行时数据
+# ===========================================
+server/src/data/streams.json
+
+# ===========================================
+# 编辑器和 OS 文件
+# ===========================================
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+*.backup
+Windows_master_*/

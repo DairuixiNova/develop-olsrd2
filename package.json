@@ -1,0 +1,17 @@
+{
+  "name": "unified-visualization-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "broadband-webview/server",
+    "broadband-webview/web",
+    "narrowband-webview",
+    "unified-webview"
+  ],
+  "scripts": {
+    "start": "node scripts/startAll.mjs",
+    "dev": "npm run start",
+    "uninstall": "node scripts/uninstall.cjs"
+  }
+}

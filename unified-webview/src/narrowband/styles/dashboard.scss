@@ -1,0 +1,387 @@
+@use 'sass:color';
+
+// 深色主题样式 - 与 broadband 统一
+$bg-primary: #0a0e27;
+$bg-secondary: #1a1f4e;
+$bg-card: #14183e;
+$text-primary: #ffffff;
+$text-secondary: #8b8fa3;
+$accent: #00d4ff;
+$accent-secondary: #7b61ff;
+$success: #00c853;
+$warning: #ffc107;
+$danger: #ff5252;
+$chart-temp: #0f766e;
+$chart-humi: #0369a1;
+$chart-light: #b45309;
+
+// 状态徽章
+.status-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
+
+  &.status-live {
+    background: rgba($success, 0.2);
+    color: $success;
+  }
+
+  &.status-stale {
+    background: rgba($warning, 0.2);
+    color: $warning;
+  }
+
+  &.status-offline {
+    background: rgba($danger, 0.2);
+    color: $danger;
+  }
+}
+
+// 标题样式
+.card-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: $text-primary;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  &::before {
+    content: '';
+    width: 4px;
+    height: 16px;
+    background: linear-gradient(180deg, $accent, $accent-secondary);
+    border-radius: 2px;
+  }
+}
+
+// KPI 网格
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  margin-bottom: 20px;
+
+  @media (max-width: 1200px) {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  @media (max-width: 768px) {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.kpi-card {
+  background: $bg-card;
+  border-radius: 12px;
+  padding: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  transition: all 0.3s ease;
+
+  &:hover {
+    border-color: rgba($accent, 0.3);
+  }
+
+  .kpi-label {
+    font-size: 13px;
+    color: $text-secondary;
+    margin-bottom: 8px;
+  }
+
+  .kpi-value {
+    font-size: 24px;
+    font-weight: 700;
+    color: $text-primary;
+    font-family: 'Space Grotesk', monospace;
+  }
+}
+
+// 内容网格
+.content-grid {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 20px;
+
+  @media (max-width: 1200px) {
+    grid-template-columns: 1fr;
+  }
+}
+
+// 面板
+.panel {
+  background: $bg-card;
+  border-radius: 12px;
+  padding: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+
+  &.panel-span-2 {
+    grid-column: span 2;
+
+    @media (max-width: 1200px) {
+      grid-column: span 1;
+    }
+  }
+}
+
+.panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+// 图表网格
+.chart-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+
+  @media (max-width: 900px) {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  @media (max-width: 600px) {
+    grid-template-columns: 1fr;
+  }
+}
+
+.chart-card {
+  background: $bg-secondary;
+  border-radius: 8px;
+  padding: 12px;
+
+  h3 {
+    font-size: 14px;
+    color: $text-secondary;
+    margin-bottom: 8px;
+  }
+
+  canvas {
+    width: 100% !important;
+    height: 150px !important;
+  }
+}
+
+// 表格
+.table-wrap {
+  max-height: 300px;
+  overflow-y: auto;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: $bg-secondary;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: $accent;
+    border-radius: 3px;
+  }
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+
+  th, td {
+    padding: 10px 12px;
+    text-align: left;
+    border-bottom: 1px solid $bg-secondary;
+  }
+
+  th {
+    background: $bg-secondary;
+    color: $text-secondary;
+    font-weight: 500;
+    font-size: 13px;
+    position: sticky;
+    top: 0;
+  }
+
+  td {
+    color: $text-primary;
+    font-size: 13px;
+  }
+
+  tbody tr:hover {
+    background: rgba($accent, 0.05);
+  }
+}
+
+// 事件列表
+.event-list {
+  list-style: none;
+  max-height: 300px;
+  overflow-y: auto;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: $bg-secondary;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: $accent;
+    border-radius: 3px;
+  }
+
+  li {
+    padding: 10px 0;
+    border-bottom: 1px solid $bg-secondary;
+
+    &:last-child {
+      border-bottom: none;
+    }
+  }
+
+  .event-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: $text-secondary;
+    margin-bottom: 4px;
+  }
+
+  .event-main {
+    font-size: 13px;
+    color: $text-primary;
+  }
+}
+
+// 按钮
+.btn {
+  background: $bg-secondary;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: $text-primary;
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  transition: all 0.2s ease;
+
+  &:hover {
+    background: rgba($accent, 0.2);
+    border-color: $accent;
+  }
+}
+
+// 选择框
+.select {
+  background: $bg-secondary;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: $text-primary;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+
+  &:focus {
+    outline: none;
+    border-color: $accent;
+  }
+
+  option {
+    background: $bg-card;
+    color: $text-primary;
+  }
+}
+
+.muted {
+  color: $text-secondary;
+  font-size: 13px;
+}
+
+// 告警栏
+.alert-bar {
+  padding: 12px 16px;
+  border-radius: 8px;
+  margin-bottom: 20px;
+  font-size: 14px;
+  font-weight: 500;
+
+  &.alert-ok {
+    background: rgba($success, 0.15);
+    color: $success;
+    border: 1px solid rgba($success, 0.3);
+  }
+
+  &.alert-warn {
+    background: rgba($warning, 0.15);
+    color: $warning;
+    border: 1px solid rgba($warning, 0.3);
+  }
+
+  &.alert-error {
+    background: rgba($danger, 0.15);
+    color: $danger;
+    border: 1px solid rgba($danger, 0.3);
+  }
+}
+
+// Hero 区域
+.hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 20px 24px;
+  background: $bg-card;
+  border-radius: 12px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+  gap: 16px;
+
+  .eyebrow {
+    font-size: 12px;
+    color: $accent;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 4px;
+  }
+
+  h1 {
+    font-size: 20px;
+    font-weight: 700;
+    color: $text-primary;
+    margin-bottom: 8px;
+  }
+
+  .hero-sub {
+    font-size: 14px;
+    color: $text-secondary;
+  }
+
+  .status-wrap {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+  }
+
+  .pill {
+    padding: 6px 12px;
+    border-radius: 20px;
+    font-size: 12px;
+    background: $bg-secondary;
+    color: $text-primary;
+  }
+
+  .clock {
+    font-family: 'Space Grotesk', monospace;
+    font-size: 14px;
+    color: $accent;
+  }
+}

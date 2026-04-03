@@ -1,0 +1,24 @@
+{
+  "name": "datavision-web",
+  "version": "1.0.0",
+  "description": "DataVision Video Stream Web Client",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "axios": "^1.6.0",
+    "echarts": "^5.4.3",
+    "element-plus": "^2.4.0",
+    "flv.js": "^1.6.2",
+    "hls.js": "^1.4.0",
+    "vue": "^3.3.0",
+    "vue-router": "^4.2.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^4.4.0",
+    "sass": "^1.69.0",
+    "vite": "^5.0.0"
+  }
+}
