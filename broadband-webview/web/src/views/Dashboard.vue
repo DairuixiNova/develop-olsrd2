@@ -95,7 +95,7 @@
 <script setup>
 defineOptions({ name: 'BroadbandDashboard' });
 
-import { ref, computed, onMounted, onUnmounted, onActivated, inject } from 'vue';
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, inject } from 'vue';
 import axios from 'axios';
 import * as echarts from 'echarts';
 import { ElMessage } from 'element-plus';
@@ -121,6 +121,7 @@ let onlineChart = null;
 let timeInterval = null;
 let pollInterval = null;
 let healthInterval = null;
+let resizeObserver = null;
 
 // 带宽历史数据（最近 20 个数据点）
 const bandwidthHistory = ref([]);
@@ -269,6 +270,13 @@ function updateCharts() {
         data: bandwidthHistory.value.map(h => h.time),
         axisLine: { lineStyle: { color: '#2a2f5a' } },
         axisLabel: { color: '#8b8fa3', interval: Math.floor(maxHistoryPoints / 5) }
+      },
+      grid: {
+        left: 10,
+        right: 20,
+        top: 10,
+        bottom: 30,
+        containLabel: true
       }
     });
   }
@@ -292,6 +300,13 @@ function initCharts() {
         axisLine: { lineStyle: { color: '#2a2f5a' } },
         axisLabel: { color: '#8b8fa3', formatter: '{value} Mbps' },
         splitLine: { lineStyle: { color: '#1a1f4e' } }
+      },
+      grid: {
+        left: 80,
+        right: 20,
+        top: 10,
+        bottom: 30,
+        containLabel: true
       },
       series: [{
         name: '带宽',
@@ -329,15 +344,45 @@ onMounted(() => {
   pollInterval = setInterval(fetchStreams, 5000);
   // 每 5 秒检查服务器健康状态
   healthInterval = setInterval(healthCheck, 5000);
-  setTimeout(initCharts, 100);
+  setTimeout(() => {
+    initCharts();
+    // 监听容器大小变化，自动调整图表
+    resizeObserver = new ResizeObserver(() => {
+      flowChart?.resize();
+      onlineChart?.resize();
+    });
+    if (flowChartRef.value?.parentElement) {
+      resizeObserver.observe(flowChartRef.value.parentElement);
+    }
+    if (onlineChartRef.value?.parentElement) {
+      resizeObserver.observe(onlineChartRef.value.parentElement);
+    }
+  }, 100);
 });
 
 onUnmounted(() => {
   if (timeInterval) clearInterval(timeInterval);
   if (pollInterval) clearInterval(pollInterval);
   if (healthInterval) clearInterval(healthInterval);
+  if (resizeObserver) resizeObserver.disconnect();
   if (flowChart) flowChart.dispose();
   if (onlineChart) onlineChart.dispose();
+});
+
+onDeactivated(() => {
+  // 切换到窄带时，停止所有视频播放，销毁播放器
+  // 这样可以避免 flv.js/hls.js 在后台继续缓冲导致延时累积
+  playingStreams.value = [];
+
+  // 暂停轮询定时器（组件被缓存时不必要地持续请求）
+  if (pollInterval) {
+    clearInterval(pollInterval);
+    pollInterval = null;
+  }
+  if (healthInterval) {
+    clearInterval(healthInterval);
+    healthInterval = null;
+  }
 });
 
 onActivated(() => {
@@ -352,6 +397,14 @@ onActivated(() => {
       playingStreams.value = streams.value.filter(s => s.online).map(s => s.id);
     }
   });
+
+  // 恢复轮询定时器
+  if (!pollInterval) {
+    pollInterval = setInterval(fetchStreams, 5000);
+  }
+  if (!healthInterval) {
+    healthInterval = setInterval(healthCheck, 5000);
+  }
 });
 </script>
 
@@ -502,10 +555,23 @@ onActivated(() => {
 
 .chart-section {
   margin-top: 24px;
-}
 
-.chart-container {
-  height: 250px;
+  .dashboard-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 280px;
+
+    .card-title {
+      flex-shrink: 0;
+    }
+
+    .chart-container {
+      flex: 1;
+      min-height: 200px;
+      overflow: hidden;
+    }
+  }
 }
 
 .empty-state {

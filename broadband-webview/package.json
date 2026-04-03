@@ -3,10 +3,6 @@
   "version": "1.0.0",
   "description": "DataVision 视频流监控平台",
   "private": true,
-  "workspaces": [
-    "server",
-    "web"
-  ],
   "scripts": {
     "start": "node start.js",
     "server": "npm run dev --workspace=server",
