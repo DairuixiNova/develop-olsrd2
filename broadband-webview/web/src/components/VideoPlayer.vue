@@ -22,7 +22,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted, onUnmounted } from 'vue';
+import { ref, watch, onMounted, onUnmounted, onActivated } from 'vue';
 import Hls from 'hls.js';
 import flvjs from 'flv.js';
 
@@ -295,6 +295,26 @@ onMounted(() => {
 
 onUnmounted(() => {
   destroyPlayer();
+});
+
+onActivated(() => {
+  // KeepAlive 缓存后重新激活时，尝试恢复播放
+  if (props.url) {
+    // 如果播放器已存在且状态正常，尝试直接恢复播放
+    if (flvPlayer || hls) {
+      console.log('[VideoPlayer] onActivated: player exists, trying to resume');
+      if (videoRef.value) {
+        videoRef.value.play().catch(() => {
+          // 如果恢复失败，重新初始化
+          console.log('[VideoPlayer] onActivated: resume failed, reinit');
+          initPlayer();
+        });
+      }
+    } else {
+      // 没有播放器实例，重新初始化
+      initPlayer();
+    }
+  }
 });
 
 defineExpose({ play, pause, retry, status });

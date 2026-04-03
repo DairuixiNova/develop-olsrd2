@@ -12,6 +12,8 @@ const STREAMS_FILE = path.join(__dirname, '../data/streams.json');
  */
 async function readStreams() {
   try {
+    const dir = path.dirname(STREAMS_FILE);
+    await fs.mkdir(dir, { recursive: true });
     const data = await fs.readFile(STREAMS_FILE, 'utf-8');
     return JSON.parse(data);
   } catch (error) {
@@ -24,6 +26,8 @@ async function readStreams() {
  * 保存流配置
  */
 async function saveStreams(streams) {
+  const dir = path.dirname(STREAMS_FILE);
+  await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(STREAMS_FILE, JSON.stringify(streams, null, 2));
 }
 

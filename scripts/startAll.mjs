@@ -1,5 +1,5 @@
 import { spawn, execSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync, unlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,15 @@ import { fileURLToPath } from "node:url";
 const currentFile = fileURLToPath(import.meta.url);
 const currentDir = path.dirname(currentFile);
 const workspaceRoot = path.resolve(currentDir, "..");
+
+// Parse CLI argument for log filter mode
+const mode = process.argv[2]?.toLowerCase();
+const logFilter = {
+  'bb': ['broadband-server', 'unified-web'],
+  'nb': ['narrowband-server', 'unified-web'],
+  undefined: ['broadband-server', 'narrowband-server', 'unified-web']
+};
+const allowedLogKeys = logFilter[mode] ?? logFilter[undefined];
 
 function resolveExistingPath(candidates) {
   for (const candidate of candidates) {
@@ -90,11 +99,13 @@ function runNpmScript(cwd, scriptName, key) {
   });
 
   child.stdout.on("data", (chunk) => {
+    if (!allowedLogKeys.includes(key)) return;
     const text = chunk.toString().trim();
     if (text) console.log(formatLine(key, text));
   });
 
   child.stderr.on("data", (chunk) => {
+    if (!allowedLogKeys.includes(key)) return;
     const text = chunk.toString().trim();
     if (text) console.error(formatLine(key, text));
   });
@@ -159,7 +170,11 @@ function printBanner() {
       console.log(`[unified] lan frontend    : http://${ip}:5174/`);
     }
   }
-  console.log("[unified] press Ctrl+C to stop all services\n");
+  console.log("[unified] press Ctrl+C to stop all services");
+  if (mode) {
+    console.log(`[unified] log filter mode: ${mode} (showing: ${allowedLogKeys.join(', ')})`);
+  }
+  console.log();
 }
 
 function startZLMediaKit() {
@@ -176,19 +191,28 @@ function startZLMediaKit() {
     return null;
   }
 
+  // Use a temporary VBS file to run completely hidden (no window at all)
+  const vbsPath = path.join(os.tmpdir(), `run_hidden_${Date.now()}.vbs`);
+  const vbsContent = `Set shell = CreateObject("WScript.Shell")\nshell.Run """${zlmPath.replace(/\\/g, "\\\\")}""", 0, False\n`;
+
+  writeFileSync(vbsPath, vbsContent, "utf8");
+
   const child = spawn(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-Command",
-      `Start-Process -FilePath "${zlmPath}" -WindowStyle Hidden`
-    ],
+    "cscript.exe",
+    ["//Nologo", "//B", vbsPath],
     {
       detached: true,
       stdio: "ignore",
-      shell: true
+      shell: false
     }
   );
+
+  // Clean up VBS file after a short delay
+  setTimeout(() => {
+    try {
+      unlinkSync(vbsPath);
+    } catch {}
+  }, 1000);
   child.unref();
   console.log("[zlmediakit] ZLMediaKit started (hidden window)");
   return child;
