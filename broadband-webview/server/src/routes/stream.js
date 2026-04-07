@@ -4,6 +4,8 @@ const fs = require('fs').promises;
 const path = require('path');
 const zlmediaKit = require('../services/zlmediakit');
 const config = require('../config');
+const recordingConfig = require('../config.recording');
+const recordingService = require('../services/recording');
 
 const STREAMS_FILE = path.join(__dirname, '../data/streams.json');
 
@@ -93,8 +95,8 @@ async function restoreStreams() {
 
     for (const stream of enabledStreams) {
       try {
-        // 先关闭可能存在的旧流
-        await zlmediaKit.closeStream(stream.id);
+        // 先删除可能残留的代理对象
+        await zlmediaKit.delStreamProxy(stream.id);
       } catch (e) {
         // 忽略关闭错误
       }
@@ -105,6 +107,16 @@ async function restoreStreams() {
         const online = await waitForStream(stream.id, 5, 2000);
         if (online) {
           console.log(`[Stream] 摄像头 "${stream.name}" 恢复成功`);
+
+          // 流恢复成功，自动开始录像（如果全局录像功能已启用）
+          const recConfig = recordingConfig.getConfig();
+          if (recConfig.enabled && recConfig.savePath) {
+            try {
+              await recordingService.startRecording(stream.id, stream.name);
+            } catch (e) {
+              console.warn(`[Recording] 自动开始录像失败: ${stream.name} - ${e.message}`);
+            }
+          }
         } else {
           console.warn(`[Stream] 摄像头 "${stream.name}" 恢复超时`);
         }
@@ -343,23 +355,34 @@ router.post('/:id/start', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Stream not found' });
     }
 
-    // 先关闭可能存在的旧流
+    // 先删除可能残留的代理对象（delStreamProxy 能彻底删除即使不在线的代理）
     try {
-      await zlmediaKit.closeStream(id);
+      await zlmediaKit.delStreamProxy(id);
     } catch (e) {
-      // 忽略关闭错误
+      // 忽略删除错误
     }
 
     try {
       await zlmediaKit.openRtpServer(id, stream.rtspUrl);
-      // 等待流在 ZLMediaKit 中建立
-      const streamOnline = await waitForStream(id, 5, 2000);
+      // 等待流在 ZLMediaKit 中建立（2次 × 600ms = 1.2s）
+      const streamOnline = await waitForStream(id, 2, 600);
       if (!streamOnline) {
         return res.status(200).json({
           success: false,
           error: '流启动超时，请检查 RTSP 地址是否正确或摄像头是否可达'
         });
       }
+
+      // 流上线成功，自动开始录像（如果全局录像功能已启用）
+      const recConfig = recordingConfig.getConfig();
+      if (recConfig.enabled && recConfig.savePath) {
+        try {
+          await recordingService.startRecording(id, stream.name);
+        } catch (e) {
+          console.warn(`[Recording] 自动开始录像失败: ${stream.name} - ${e.message}`);
+        }
+      }
+
       res.json({ success: true });
     } catch (e) {
       res.status(200).json({
@@ -379,6 +402,18 @@ router.post('/:id/start', async (req, res) => {
 router.post('/:id/stop', async (req, res) => {
   try {
     const { id } = req.params;
+
+    // 停止录像（如果正在录制）
+    try {
+      const streams = await readStreams();
+      const stream = streams.find(s => s.id === id);
+      if (stream) {
+        await recordingService.stopRecording(id, stream.name);
+      }
+    } catch (e) {
+      console.warn(`[Recording] 停止录像失败: ${e.message}`);
+    }
+
     await zlmediaKit.closeStream(id);
     res.json({ success: true });
   } catch (error) {
@@ -417,8 +452,9 @@ router.post('/refresh-offline', async (req, res) => {
     const results = await Promise.allSettled(
       offlineStreams.map(async (stream) => {
         try {
-          await zlmediaKit.closeStream(stream.id);
-          await sleep(500);
+          // 先彻底删除代理对象（与手动刷新逻辑一致）
+          await zlmediaKit.delStreamProxy(stream.id);
+          await sleep(200);
           await zlmediaKit.openRtpServer(stream.id, stream.rtspUrl);
           await waitForStream(stream.id, 5, 2000);
           return stream.id;

@@ -5,9 +5,16 @@ const path = require('path');
 const fs = require('fs');
 const streamRoutes = require('./routes/stream');
 const serverRoutes = require('./routes/server');
+const recordingRoutes = require('./routes/recording');
+const recordingCleanup = require('./services/recordingCleanup');
 
 const LOG_DIR = path.join(__dirname, '../../log');
-const LOG_FILE = path.join(LOG_DIR, `${new Date().toISOString().slice(0, 10)}.log`);
+function getLogFileName() {
+  const pad = (n) => String(n).padStart(2, '0');
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.log`;
+}
+const LOG_FILE = path.join(LOG_DIR, getLogFileName());
 
 // 确保日志目录存在
 if (!fs.existsSync(LOG_DIR)) {
@@ -15,8 +22,13 @@ if (!fs.existsSync(LOG_DIR)) {
 }
 
 // 日志写入
+function formatLocalTime(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 function log(msg, type = 'INFO') {
-  const time = new Date().toISOString();
+  const time = formatLocalTime();
   const line = `[${time}] [${type}] ${msg}`;
   fs.appendFileSync(LOG_FILE, line + '\n');
   console.log(line);
@@ -58,6 +70,7 @@ app.use((err, req, res, next) => {
 // Routes
 app.use('/api/stream', streamRoutes);
 app.use('/api/server', serverRoutes);
+app.use('/api/recordings', recordingRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -76,4 +89,7 @@ app.listen(PORT, async () => {
     await new Promise(resolve => setTimeout(resolve, 2000));
     await restoreStreams();
   }
+
+  // 启动录像清理守护进程
+  recordingCleanup.startDaemon();
 });
