@@ -10,6 +10,9 @@
         <el-button @click="showStreamManage = true" type="primary">
           流管理
         </el-button>
+        <el-button @click="showRecordingConfig = true" type="warning">
+          录像配置
+        </el-button>
       </div>
     </header>
 
@@ -44,6 +47,22 @@
           <h2 class="card-title">实时监控</h2>
           <div class="header-actions">
             <span class="stream-count">{{ streams.length }} 路摄像头</span>
+            <div class="recording-toggle">
+              <span class="recording-label" :class="{ active: recordingEnabled }">
+                <span class="recording-dot"></span>
+                {{ recordingEnabled ? '录像中' : '未录像' }}
+              </span>
+              <el-switch
+                v-model="recordingEnabled"
+                @change="toggleRecording"
+                :disabled="!recordingConfigured"
+              />
+              <button class="recording-config-btn" @click="showRecordingConfig = true">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                  <path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
+                </svg>
+              </button>
+            </div>
             <button
               class="refresh-all-btn"
               :class="{ refreshing: refreshingAll }"
@@ -89,19 +108,22 @@
 
     <!-- 流管理弹窗 -->
     <StreamManageDialog v-model="showStreamManage" @close="fetchStreams" />
+    <!-- 录像配置弹窗 -->
+    <RecordingConfig v-model="showRecordingConfig" @close="fetchStreams" />
   </div>
 </template>
 
 <script setup>
 defineOptions({ name: 'BroadbandDashboard' });
 
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, onErrorCaptured, inject } from 'vue';
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, onErrorCaptured, inject, provide } from 'vue';
 import axios from 'axios';
 import * as echarts from 'echarts';
 import { ElMessage } from 'element-plus';
 import StatsPanel from '../components/StatsPanel.vue';
 import StreamCard from '../components/StreamCard.vue';
 import StreamManageDialog from '../components/StreamManageDialog.vue';
+import RecordingConfig from '../components/RecordingConfig.vue';
 
 const setError = inject('setError');
 const apiBase = inject('apiBase', { broadband: '/api' });
@@ -110,10 +132,24 @@ const apiPrefix = apiBase.broadband;
 const streams = ref([]);
 const loading = ref(false);
 const playingStreams = ref([]);
+const userPausedStreams = ref(new Map());  // streamId -> true 表示用户主动暂停
 const currentTime = ref('');
 const serverOnline = ref(true);
 const showStreamManage = ref(false);
+const showRecordingConfig = ref(false);
+const recordingEnabled = ref(false);
+const recordingConfigured = ref(false);
+const recordingSavePath = ref('');
 const refreshingAll = ref(false);
+const refreshingStreams = ref(new Set());  // 正在被刷新的流 ID 集合
+const refreshFailures = ref(new Map());  // 流ID -> 错误信息
+
+// 提供给子组件：点击刷新全部时通知开始旋转，API返回后通知停止
+provide('refreshAll', refreshingAll);
+// 提供给子组件：正在被刷新的流 ID 集合，用于显示"正在尝试建立连接..."
+provide('refreshingStreams', refreshingStreams);
+// 提供给子组件：刷新失败的流错误信息
+provide('refreshFailures', refreshFailures);
 const flowChartRef = ref(null);
 const onlineChartRef = ref(null);
 let flowChart = null;
@@ -155,6 +191,41 @@ const videoGridCols = computed(() => {
   return 4;
 });
 
+async function fetchRecordingConfig() {
+  try {
+    const res = await axios.get(`${apiPrefix}/recordings/config`);
+    if (res.data.success) {
+      recordingEnabled.value = res.data.data.enabled;
+      recordingSavePath.value = res.data.data.savePath || '';
+      recordingConfigured.value = res.data.data.enabled || !!res.data.data.savePath;
+    }
+  } catch (e) {
+    console.error('获取录像配置失败:', e);
+  }
+}
+
+async function toggleRecording(val) {
+  try {
+    const res = await axios.put(`${apiPrefix}/recordings/config`, {
+      enabled: val,
+      savePath: recordingSavePath.value
+    });
+    if (res.data.success) {
+      recordingEnabled.value = val;
+      ElMessage({
+        message: val ? '录像功能已开启' : '录像功能已关闭',
+        type: val ? 'success' : 'info'
+      });
+    } else {
+      recordingEnabled.value = !val;
+      ElMessage.error(res.data.error || '保存失败');
+    }
+  } catch (e) {
+    recordingEnabled.value = !val;
+    ElMessage.error(`保存配置失败: ${e.message}`);
+  }
+}
+
 async function fetchStreams() {
   try {
     loading.value = true;
@@ -162,7 +233,14 @@ async function fetchStreams() {
     if (res.data.success) {
       streams.value = res.data.data;
       serverOnline.value = true;
-      // 不再自动播放，等待用户点击
+      // 初始化时：自动播放在线且有播放地址的流（非主动暂停的流）
+      streams.value.forEach(stream => {
+        if (stream.online && (stream.flvUrl || stream.hlsUrl)) {
+          if (!userPausedStreams.value.has(stream.id) && !playingStreams.value.includes(stream.id)) {
+            playingStreams.value.push(stream.id);
+          }
+        }
+      });
       updateCharts();
     } else {
       setError({ title: '获取摄像头列表失败', message: res.data.error || '未知错误' });
@@ -187,19 +265,27 @@ async function healthCheck() {
 
 function togglePlay(stream) {
   if (playingStreams.value.includes(stream.id)) {
+    // 用户主动暂停
+    userPausedStreams.value.set(stream.id, true);
     playingStreams.value = playingStreams.value.filter(id => id !== stream.id);
   } else {
+    // 用户取消暂停
+    userPausedStreams.value.delete(stream.id);
     playingStreams.value.push(stream.id);
   }
 }
 
 function onPlayStarted(streamId) {
+  // 流成功开始播放，取消主动暂停标记
+  userPausedStreams.value.delete(streamId);
   if (!playingStreams.value.includes(streamId)) {
     playingStreams.value.push(streamId);
   }
 }
 
 function onPlayStopped(streamId) {
+  // FLV 重试耗尽等非主动暂停时，从 playingStreams 移除，显示 video-placeholder
+  // 流恢复时 fetchStreams 会自动检测并重新添加到 playingStreams
   playingStreams.value = playingStreams.value.filter(id => id !== streamId);
 }
 
@@ -207,17 +293,71 @@ async function refreshAllOffline() {
   if (offlineCount.value === 0 || refreshingAll.value) return;
 
   try {
-    refreshingAll.value = true;
-    const res = await axios.post(`${apiPrefix}/stream/refresh-offline`);
+    refreshingAll.value = true; // 点击时立即触发所有卡片旋转
+
+    // 获取当前离线的流 ID（只刷新已启用但离线的设备）
+    const offlineStreamIds = streams.value
+      .filter(s => s.enabled && !s.online)
+      .map(s => s.id);
+
+    // 设置正在被刷新的流，移除它们的 playing 状态（显示 video-placeholder）
+    refreshingStreams.value = new Set(offlineStreamIds);
+    refreshFailures.value = new Map(); // 清除之前的失败信息
+    offlineStreamIds.forEach(id => {
+      playingStreams.value = playingStreams.value.filter(sid => sid !== id);
+      userPausedStreams.value.delete(id);
+    });
+
+    const res = await axios.post(`${apiPrefix}/stream/refresh-offline`, null, {
+      timeout: 15000  // 15秒超时
+    });
     if (res.data.success) {
       ElMessage.success(res.data.message);
+      // 解析失败信息，建立流ID到错误信息的映射
+      if (res.data.failures && res.data.failures.length > 0) {
+        const failureMap = new Map();
+        offlineStreamIds.forEach((id, index) => {
+          const failure = res.data.failures[index];
+          if (failure) {
+            // 翻译错误消息：包含 timeout 的错误翻译为中文
+            let errorPart = failure;
+            if (typeof failure === 'string') {
+              // 去掉 "摄像头名: " 前缀，只取错误部分
+              const colonIndex = failure.indexOf(':');
+              if (colonIndex !== -1) {
+                errorPart = failure.substring(colonIndex + 1).trim();
+              }
+              if (errorPart.toLowerCase().includes('timeout')) {
+                errorPart = '连接超时，请检查网络是否可达或摄像头是否正常响应';
+              } else if (errorPart.includes('-10061') || errorPart.toLowerCase().includes('econnrefused')) {
+                errorPart = '连接被拒绝，请检查摄像头是否开启或RTSP地址是否正确';
+              } else if (errorPart.includes('WSAETIMEDOUT') || errorPart.includes('-10060')) {
+                errorPart = '连接超时，请检查网络是否可达或摄像头是否正常响应';
+              } else if (errorPart.toLowerCase().includes('timeout')) {
+                errorPart = '连接超时，请检查网络是否可达或摄像头是否正常响应';
+              }
+            }
+            failureMap.set(id, errorPart);
+          }
+        });
+        refreshFailures.value = failureMap;
+      }
     } else {
       ElMessage.error(res.data.error || '刷新失败');
     }
   } catch (e) {
-    ElMessage.error(`刷新失败: ${e.message}`);
+    if (e.code === 'ECONNABORTED' || e.message.includes('timeout')) {
+      ElMessage.error('刷新超时，请检查网络或设备状态');
+    } else {
+      ElMessage.error(`刷新失败: ${e.message}`);
+    }
   } finally {
-    refreshingAll.value = false;
+    refreshingAll.value = false; // API返回后停止旋转
+    refreshingStreams.value = new Set(); // 清除正在刷新的流
+    // 失败信息保留5秒后清除
+    setTimeout(() => {
+      refreshFailures.value = new Map();
+    }, 5000);
     fetchStreams();
   }
 }
@@ -315,10 +455,11 @@ function initCharts() {
 
 onMounted(() => {
   fetchStreams();
+  fetchRecordingConfig();
   updateTime();
   timeInterval = setInterval(updateTime, 1000);
-  // 每 5 秒轮询更新流状态
-  pollInterval = setInterval(fetchStreams, 5000);
+  // 每 3 秒轮询更新流状态
+  pollInterval = setInterval(fetchStreams, 3000);
   // 每 5 秒检查服务器健康状态
   healthInterval = setInterval(healthCheck, 5000);
   setTimeout(() => {
@@ -416,6 +557,65 @@ onActivated(() => {
       padding: 0 20px;
     }
   }
+}
+
+.recording-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #1a1f4e;
+  border-radius: 20px;
+  border: 1px solid #2a2f5a;
+}
+
+.recording-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #8b8fa3;
+
+  .recording-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #555;
+  }
+
+  &.active {
+    color: #00c853;
+
+    .recording-dot {
+      background: #00c853;
+      box-shadow: 0 0 6px #00c853;
+      animation: pulse-recording 1.5s ease-in-out infinite;
+    }
+  }
+}
+
+.recording-config-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 50%;
+  background: #2a2f5a;
+  color: #8b8fa3;
+  cursor: pointer;
+  transition: all 0.2s ease;
+
+  &:hover {
+    background: #3a3f7a;
+    color: #fff;
+  }
+}
+
+@keyframes pulse-recording {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
 }
 
 .stats-row {

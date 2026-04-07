@@ -63,9 +63,9 @@ zlmediakit/windows/Release/webrtc.lib
 zlmediakit/windows/Release/zlmediakit.lib
 
 # ===========================================
-# 服务器运行时数据
+# 服务器运行时保存的配置数据
 # ===========================================
-server/src/data/streams.json
+server/src/data/
 
 # ===========================================
 # 编辑器和 OS 文件
