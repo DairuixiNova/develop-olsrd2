@@ -21,10 +21,12 @@ VCPKG_DIR="$SCRIPT_DIR/vcpkg"
 VCPKG_URL="https://gitee.com/mirrors/vcpkg"
 ZLMMEDIAKIT_URL="https://gitee.com/xia-chu/ZLMediaKit"
 
-# ZLMediaKit source: placed inside broadband-webview/zlmediakit/src/
-# Only stores minimal config files (config.ini, default.pem, www/)
-# to avoid downloading full source repository
-ZLMSRC_DIR="$PROJECT_ROOT/broadband-webview/zlmediakit/src"
+# ZLMediaKit Windows config source
+ZLMWIN_DIR="$PROJECT_ROOT/broadband-webview/zlmediakit/windows/Release"
+
+# ZLMediaKit Linux config: placed inside broadband-webview/zlmediakit/linux/config/
+# Stores config files copied from Windows and adapted for Linux
+ZLMSRC_DIR="$PROJECT_ROOT/broadband-webview/zlmediakit/linux/config"
 
 # Output directory for ZLMediaKit binaries
 ZLMRTK_OUT_DIR="$PROJECT_ROOT/broadband-webview/zlmediakit/linux"
@@ -148,41 +150,39 @@ install_vcpkg() {
     echo "[*] Bootstrapping vcpkg..."
     cd "$VCPKG_DIR"
 
-    # Try multiple bootstrap sources (GitHub may be blocked in some regions)
-    local bootstrap_success=false
+    # Detect architecture for vcpkg binary
+    local arch=$(uname -m)
+    local vcpkg_bin=""
+    case "$arch" in
+        x86_64|amd64)
+            vcpkg_bin="$SCRIPT_DIR/vcpkg-glibc"
+            ;;
+        aarch64|arm64)
+            vcpkg_bin="$SCRIPT_DIR/vcpkg-glibc-arm64"
+            ;;
+        *)
+            echo "[!] Unsupported architecture: $arch" >&2
+            exit 1
+            ;;
+    esac
 
-    # Method 1: Default bootstrap from GitHub
+    # Use local vcpkg binary if exists
+    if [ -f "$vcpkg_bin" ]; then
+        echo "[*] Using local vcpkg binary: $vcpkg_bin"
+        cp "$vcpkg_bin" ./vcpkg-glibc
+        chmod +x ./vcpkg-glibc
+        echo "[+] vcpkg bootstrapped successfully"
+        return 0
+    fi
+
+    # Try bootstrap script if local binary not found
     if ./bootstrap-vcpkg.sh 2>/dev/null; then
-        bootstrap_success=true
+        echo "[+] vcpkg bootstrapped successfully"
+        return 0
     fi
 
-    # Method 2: Try with VCPKG_BINARY_SOURCE mirror
-    if [ "$bootstrap_success" = false ]; then
-        echo "[*] GitHub bootstrap failed, trying mirror..."
-        export VCPKG_BINARY_SOURCE="https://vcpkg.io/assets"
-        if ./bootstrap-vcpkg.sh 2>/dev/null; then
-            bootstrap_success=true
-        fi
-    fi
-
-    # Method 3: Try downloading bootstrap binary directly from mirrors
-    if [ "$bootstrap_success" = false ]; then
-        echo "[*] Trying direct binary download from mirror..."
-        local bootstrap_version="2024.10.24"
-        local tsinghua_url="https://mirrors.tju.edu.cn/github-release/microsoft/vcpkg/bootstrap-${bootstrap_version}/vcpkg-glibc"
-
-        if curl -L -o ./vcpkg-glibc "$tsinghua_url" 2>/dev/null && chmod +x ./vcpkg-glibc; then
-            bootstrap_success=true
-        fi
-    fi
-
-    if [ "$bootstrap_success" = false ]; then
-        echo "[!] Failed to bootstrap vcpkg. Please check your network connection." >&2
-        echo "[!] You may need to manually download vcpkg or configure a proxy." >&2
-        exit 1
-    fi
-
-    echo "[+] vcpkg bootstrapped successfully"
+    echo "[!] Failed to bootstrap vcpkg. Please ensure vcpkg-glibc or vcpkg-glibc-arm64 exists in scripts/ directory." >&2
+    exit 1
 }
 
 # =============================================================================
@@ -232,58 +232,24 @@ setup_output() {
     cp "$binary_path" "$out_dir/MediaServer"
     chmod +x "$out_dir/MediaServer"
 
-    # Download only the config files needed (not full source)
-    local zlm_src_dir="$ZLMSRC_DIR"
-    mkdir -p "$zlm_src_dir"
+    # Copy config files from Windows and adapt for Linux
+    echo "[*] Copying ZLMediaKit config files from Windows..."
 
-    echo "[*] Downloading ZLMediaKit config files..."
-
-    # Download config.ini (from gitee)
-    echo "[*] Downloading config.ini..."
-    curl -sL "https://gitee.com/xia-chu/ZLMediaKit/raw/master/conf/config.ini" -o "$zlm_src_dir/config.ini"
-    if [ ! -s "$zlm_src_dir/config.ini" ]; then
-        curl -sL "https://raw.githubusercontent.com/ZLMediaKit/ZLMediaKit/master/conf/config.ini" -o "$zlm_src_dir/config.ini"
-    fi
-    if [ -f "$zlm_src_dir/config.ini" ] && [ -s "$zlm_src_dir/config.ini" ]; then
-        cp "$zlm_src_dir/config.ini" "$out_dir/config.ini"
-        # Change ports to non-privileged (no root required)
-        # http.api: 80 -> 8082
-        sed -i 's/^port=80$/port=8082/' "$out_dir/config.ini"
-        # https.api: 443 -> 8443
-        sed -i 's/^sslport=443$/sslport=8443/' "$out_dir/config.ini"
-        # RTSP: 554 -> 8554
-        sed -i 's/^port=554$/port=8554/' "$out_dir/config.ini"
-        # Use same secret as Windows version (for compatibility with broadband-server)
-        sed -i 's/^secret=.*$/secret=BxvPIzwKmAY90pFDssPMyYy50PHEf2h4/' "$out_dir/config.ini"
-        echo "[*] config.ini copied (ports adjusted: http=8082, https=8443, rtsp=8554, secret synced)"
+    # Copy and adapt config.ini
+    if [ -f "$ZLMWIN_DIR/config.ini" ]; then
+        sed 's/^port=80$/port=8082/; s/^sslport=443$/sslport=8443/; s/^port=554$/port=8554/' \
+            "$ZLMWIN_DIR/config.ini" > "$out_dir/config.ini"
+        echo "[*] Copied and adapted config.ini (http=8082, https=8443, rtsp=8554)"
     else
-        echo "[!] Failed to download config.ini"
+        echo "[!] Windows config.ini not found at $ZLMWIN_DIR"
     fi
 
-    # Download default.pem
-    echo "[*] Downloading default.pem..."
-    curl -sL "https://gitee.com/xia-chu/ZLMediaKit/raw/master/default.pem" -o "$zlm_src_dir/default.pem"
-    if [ ! -s "$zlm_src_dir/default.pem" ]; then
-        curl -sL "https://raw.githubusercontent.com/ZLMediaKit/ZLMediaKit/master/default.pem" -o "$zlm_src_dir/default.pem"
-    fi
-    if [ -f "$zlm_src_dir/default.pem" ] && [ -s "$zlm_src_dir/default.pem" ]; then
-        cp "$zlm_src_dir/default.pem" "$out_dir/default.pem"
-        echo "[*] default.pem copied"
+    # Copy default.pem
+    if [ -f "$ZLMWIN_DIR/default.pem" ]; then
+        cp "$ZLMWIN_DIR/default.pem" "$out_dir/default.pem"
+        echo "[*] Copied default.pem"
     else
-        echo "[!] Failed to download default.pem"
-    fi
-
-    # Download www directory (via GitHub tarball - more reliable)
-    echo "[*] Downloading www directory..."
-    local tarball="$zlm_src_dir/zlmediakit-master.tar.gz"
-    curl -sL "https://github.com/ZLMediaKit/ZLMediaKit/archive/refs/heads/master.tar.gz" -o "$tarball"
-    if [ -f "$tarball" ] && [ -s "$tarball" ]; then
-        tar -xzf "$tarball" -C "$zlm_src_dir"
-        cp -r "$zlm_src_dir/ZLMediaKit-master/www" "$out_dir/www"
-        rm -rf "$zlm_src_dir/ZLMediaKit-master" "$tarball"
-        echo "[*] www/ copied"
-    else
-        echo "[!] Failed to download www directory"
+        echo "[!] Windows default.pem not found at $ZLMWIN_DIR"
     fi
 
     echo ""
