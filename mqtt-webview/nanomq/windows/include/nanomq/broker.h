@@ -15,7 +15,6 @@
 #define PROTO_MQTT_BRIDGE 0x01
 #define PROTO_AWS_BRIDGE 0x02
 #define PROTO_HTTP_SERVER 0x03
-#define PROTO_ICEORYX_BRIDGE 0x04
 
 #define STATISTICS
 
@@ -34,24 +33,24 @@ struct work {
 		END,  // Clear state and cache before disconnect
 		CLOSE // sending disconnect packet and err code
 	} state;
-	size_t      work_id;      // index of num of works, to find correct work from global.
-	uint8_t     proto;		  // logic proto
-	uint8_t     proto_ver;   // MQTT version cache
-	uint8_t     flag;        // flag for webhook & rule_engine
+	// 0x00 mqtt_broker
+	// 0x01 mqtt_bridge
+	uint8_t proto;
+	// MQTT version cache
+	uint8_t     proto_ver;
+	uint8_t     flag; // flag for webhook & rule_engine
 	nng_aio *   aio;
 	nng_msg *   msg;
 	nng_msg **  msg_ret;
 	nng_ctx     ctx;        // ctx for mqtt broker
-	nng_ctx     extra_ctx; //  ctx for bridging/http or any other input protocol
+	nng_ctx     extra_ctx; //  ctx for bridging/http post
 	nng_pipe    pid;
 	dbtree *    db;
 	dbtree *    db_ret;
 	conf *      config;
+	reason_code code; // MQTT reason code
 
-	conf_bridge_node *node;	// only works for bridge ctx
-	reason_code 	  code; // MQTT reason code
-
-	nng_socket hook_sock;
+	nng_socket webhook_sock;
 
 	struct pipe_content *     pipe_ct;
 	conn_param *              cparam;
@@ -60,21 +59,6 @@ struct work {
 	packet_unsubscribe *      unsub_pkt;
 
 	void *sqlite_db;
-#if defined(SUPP_POSTGRESQL)
-	void *pgconn;
-#endif
-#if defined(SUPP_TIMESCALEDB)
-	void *tsconn;
-#endif
-
-#if defined(SUPP_PLUGIN)
-	property *user_property;
-#endif
-#if defined(SUPP_ICEORYX)
-	void *iceoryx_suber;
-	void *iceoryx_puber;
-	nng_socket iceoryx_sock;
-#endif
 };
 
 struct client_ctx {

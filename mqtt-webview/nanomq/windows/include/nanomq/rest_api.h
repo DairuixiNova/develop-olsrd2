@@ -19,7 +19,7 @@
 #include <string.h>
 
 #define REST_URI_ROOT "/api/v4"
-#define REST_HOST "http://%s:%u"
+#define REST_HOST "http://0.0.0.0:%u"
 #define REST_URL REST_HOST REST_URI_ROOT
 
 #define getNumberValue(obj, item, key, value, rv)           \
@@ -73,8 +73,6 @@ enum result_code {
 	OLD_PASSWORD_IS_WRONG          = 114,
 	ILLEGAL_SUBJECT                = 115,
 	TOKEN_EXPIRED                  = 116,
-	PARAMS_HOCON_FORMAT_ILLEGAL    = 117,
-	WRITE_CONFIG_FAILED            = 118,
 };
 
 typedef struct http_msg {

@@ -1,5 +1,6 @@
 #ifndef NNG_NANOLIB_LOG_H
 #define NNG_NANOLIB_LOG_H
+#include "nng/nng.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -11,33 +12,9 @@ extern "C" {
 #include <stdint.h>
 #include <time.h>
 
-#include "nng/nng.h"
+#include "conf.h"
 
-#define LOG_VERSION "0.2.1"
-
-/**
- * 2023-12-08 move conf_log to log.h
-*/
-
-// log type
-#define LOG_TO_FILE (1 << 0)
-#define LOG_TO_CONSOLE (1 << 1)
-#define LOG_TO_SYSLOG (1 << 2)
-#define LOG_TO_UDS (1 << 3)
-
-typedef struct conf_log conf_log;
-struct conf_log {
-	uint8_t  type;
-	int      level;
-	char    *dir;
-	char    *file;
-	char    *uds_addr;
-	FILE    *fp;
-	char    *abs_path;        // absolut path of log file
-	char    *rotation_sz_str; // 1000KB, 100MB, 10GB
-	uint64_t rotation_sz;     // unit: byte
-	size_t   rotation_count;  // rotation count
-};
+#define LOG_VERSION "0.2.0"
 
 typedef struct {
 	va_list     ap;
@@ -70,8 +47,6 @@ NNG_DECL int         log_add_callback(
 NNG_DECL void log_add_console(int level, void *mtx);
 NNG_DECL int  log_add_fp(FILE *fp, int level, void *mtx, conf_log *config);
 NNG_DECL void log_add_syslog(const char *log_name, uint8_t level, void *mtx);
-NNG_DECL void log_add_uds(const char *uds_path, const char *log_name, uint8_t level, void *mtx);
-NNG_DECL void uds_closelog(void);
 NNG_DECL void log_log(int level, const char *file, int line, const char *func,
     const char *fmt, ...);
 NNG_DECL void log_clear_callback();
@@ -92,14 +67,12 @@ NNG_DECL void log_clear_callback();
 
 #else
 
-static inline void dummy_log_function(const char *fmt, ...) { (void)fmt;  }
-
-#define log_trace(...) dummy_log_function(__VA_ARGS__)
-#define log_debug(...) dummy_log_function(__VA_ARGS__)
-#define log_info(...) dummy_log_function(__VA_ARGS__)
-#define log_warn(...) dummy_log_function(__VA_ARGS__)
-#define log_error(...) dummy_log_function(__VA_ARGS__)
-#define log_fatal(...) dummy_log_function(__VA_ARGS__)
+#define log_trace(...)
+#define log_debug(...)
+#define log_info(...)
+#define log_warn(...)
+#define log_error(...)
+#define log_fatal(...)
 
 #endif
 

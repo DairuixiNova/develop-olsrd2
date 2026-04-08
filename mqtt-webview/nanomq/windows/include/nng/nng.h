@@ -1,5 +1,5 @@
-// Copyright 2025 Jaylin <neverfail2012@hotmail.com>
-// Copyright 2025 Staysail Systems, Inc. <info@staysail.tech>
+// Copyright 2021 Jaylin <neverfail2012@hotmail.com>
+// Copyright 2020 Staysail Systems, Inc. <info@staysail.tech>
 // Copyright 2018 Capitar IT Group BV <info@capitar.com>
 //
 // This software is supplied under the terms of the MIT License, a
@@ -47,7 +47,7 @@ extern "C" {
 
 #ifndef NNG_DEPRECATED
 #if defined(__GNUC__) || defined(__clang__)
-#define NNG_DEPRECATED __attribute__((deprecated))
+#define NNG_DEPRECATED __attribute__ ((deprecated))
 #else
 #define NNG_DEPRECATED
 #endif
@@ -57,10 +57,9 @@ extern "C" {
 // We use SemVer, and these versions are about the API, and
 // may not necessarily match the ABI versions.
 #define NNG_MAJOR_VERSION 1
-#define NNG_MINOR_VERSION 11
+#define NNG_MINOR_VERSION 6
 #define NNG_PATCH_VERSION 0
-// if non-empty (i.e. "pre"), this is a pre-release
-#define NNG_RELEASE_SUFFIX ""
+#define NNG_RELEASE_SUFFIX "pre" // if non-empty, this is a pre-release
 
 // Maximum length of a socket address. This includes the terminating NUL.
 // This limit is built into other implementations, so do not change it.
@@ -72,7 +71,7 @@ extern "C" {
 // NNG_PROTOCOL_NUMBER is used by protocol headers to calculate their
 // protocol number from a major and minor number.  Applications should
 // probably not need to use this.
-#define NNG_PROTOCOL_NUMBER(maj, min) (((x) * 16) + (y))
+#define NNG_PROTOCOL_NUMBER(maj, min) (((x) *16) + (y))
 
 // Types common to nng.
 
@@ -103,12 +102,7 @@ typedef struct nng_socket_s {
 	void *   data;
 } nng_socket;
 
-typedef int32_t nng_duration; // in milliseconds
-
-// nng_time represents an absolute time since some arbitrary point in the
-// past, measured in milliseconds.  The values are always positive.
-typedef uint64_t nng_time;
-
+typedef int32_t         nng_duration; // in milliseconds
 typedef struct nng_msg  nng_msg;
 typedef struct nng_stat nng_stat;
 typedef struct nng_aio  nng_aio;
@@ -161,7 +155,7 @@ struct nng_sockaddr_abstract {
 	uint8_t  sa_name[107]; // 108 linux/windows, without leading NUL
 };
 
-// nng_sockaddr_storage is the size required to store any nng_sockaddr.
+// nng_sockaddr_storage is the the size required to store any nng_sockaddr.
 // This size must not change, and no individual nng_sockaddr type may grow
 // larger than this without breaking binary compatibility.
 struct nng_sockaddr_storage {
@@ -201,7 +195,7 @@ enum nng_sockaddr_family {
 
 // Scatter/gather I/O.
 typedef struct nng_iov {
-	void  *iov_buf;
+	void * iov_buf;
 	size_t iov_len;
 } nng_iov;
 
@@ -224,13 +218,7 @@ NNG_DECL void nng_fini(void);
 // nng_close closes the socket, terminating all activity and
 // closing any underlying connections and releasing any associated
 // resources.
-// We're not eliding this with NNG_ELIDE_DEPRECATED for now, because
-// it would break far too many applications, as nng_socket_close is brand new.
 NNG_DECL int nng_close(nng_socket);
-
-// nng_socket_close is the *new* name for nng_close.  It should be used
-// in new code, as nng_close will be removed in the next major release.
-NNG_DECL int nng_socket_close(nng_socket);
 
 // nng_socket_id returns the positive socket id for the socket, or -1
 // if the socket is not valid.
@@ -257,25 +245,6 @@ NNG_DECL int nng_socket_get_ptr(nng_socket, const char *, void **);
 NNG_DECL int nng_socket_get_ms(nng_socket, const char *, nng_duration *);
 NNG_DECL int nng_socket_get_addr(nng_socket, const char *, nng_sockaddr *);
 
-// These functions are used on a socket to get information about it's
-// identity, and the identity of the peer.  Few applications need these.
-NNG_DECL int nng_socket_proto_id(nng_socket id, uint16_t *);
-NNG_DECL int nng_socket_peer_id(nng_socket id, uint16_t *);
-NNG_DECL int nng_socket_proto_name(nng_socket id, const char **);
-NNG_DECL int nng_socket_peer_name(nng_socket id, const char **);
-NNG_DECL int nng_socket_raw(nng_socket, bool *);
-
-// Utility function for getting a printable form of the socket address
-// for display in logs, etc.  It is not intended to be parsed, and the
-// display format may change without notice.  Generally you should alow
-// at least NNG_MAXADDRSTRLEN if you want to avoid typical truncations.
-// It is still possible for very long IPC paths to be truncated, but that
-// is an edge case and applications that pass such long paths should
-// expect some truncation (but they may pass larger values).
-#define NNG_MAXADDRSTRLEN (NNG_MAXADDRLEN + 16) // extra bytes for scheme
-NNG_DECL const char *nng_str_sockaddr(
-    const nng_sockaddr *sa, char *buf, size_t bufsz);
-
 // Arguably the pipe callback functions could be handled as an option,
 // but with the need to specify an argument, we find it best to unify
 // this as a separate function to pass in the argument and the callback.
@@ -289,6 +258,7 @@ typedef enum {
 } nng_pipe_ev;
 
 typedef void (*nng_pipe_cb)(nng_pipe, nng_pipe_ev, void *);
+// typedef void (*nng_pipe_cb)(nng_pipe, nng_pipe_ev, void *, int, void *);
 
 // nng_pipe_notify registers a callback to be executed when the
 // given event is triggered.  To watch for different events, register
@@ -386,7 +356,7 @@ NNG_DECL int nng_listener_get_ptr(nng_listener, const char *, void **);
 NNG_DECL int nng_listener_get_ms(nng_listener, const char *, nng_duration *);
 NNG_DECL int nng_listener_get_addr(nng_listener, const char *, nng_sockaddr *);
 
-// nng_strerror returns a human-readable string associated with the error
+// nng_strerror returns a human readable string associated with the error
 // code supplied.
 NNG_DECL const char *nng_strerror(int);
 
@@ -412,7 +382,7 @@ NNG_DECL int nng_recv(nng_socket, void *, size_t *, int);
 // nng_sendmsg is like nng_send, but offers up a message structure, which
 // gives the ability to provide more control over the message, including
 // providing backtrace information.  It also can take a message that was
-// obtained via nn_recvmsg, allowing for zero copy forwarding.
+// obtain via nn_recvmsg, allowing for zero copy forwarding.
 NNG_DECL int nng_sendmsg(nng_socket, nng_msg *, int);
 
 // nng_recvmsg is like nng_recv, but is used to obtain a message structure
@@ -421,24 +391,18 @@ NNG_DECL int nng_sendmsg(nng_socket, nng_msg *, int);
 // can be passed off directly to nng_sendmsg.
 NNG_DECL int nng_recvmsg(nng_socket, nng_msg **, int);
 
-// nng_sock_send sends data on the socket asynchronously.  As with nng_send,
+// nng_send_aio sends data on the socket asynchronously.  As with nng_send,
 // the completion may be executed before the data has actually been delivered,
 // but only when it is accepted for delivery.  The supplied AIO must have
 // been initialized, and have an associated message.  The message will be
-// "owned" by the socket if the operation completes successfully.  Otherwise,
+// "owned" by the socket if the operation completes successfully.  Otherwise
 // the caller is responsible for freeing it.
-NNG_DECL void nng_sock_send(nng_socket, nng_aio *);
-
-// Compatible alias for nng_sock_send.
 NNG_DECL void nng_send_aio(nng_socket, nng_aio *);
 
-// nng_sock_recv receives data on the socket asynchronously.  On a successful
+// nng_recv_aio receives data on the socket asynchronously.  On a successful
 // result, the AIO will have an associated message, that can be obtained
 // with nng_aio_get_msg().  The caller takes ownership of the message at
 // this point.
-NNG_DECL void nng_sock_recv(nng_socket, nng_aio *);
-
-// Compatible alias for nng_sock_recv.
 NNG_DECL void nng_recv_aio(nng_socket, nng_aio *);
 
 // Context support.  User contexts are not supported by all protocols,
@@ -467,16 +431,16 @@ NNG_DECL int nng_ctx_close(nng_ctx);
 // A valid context is not necessarily an *open* context.
 NNG_DECL int nng_ctx_id(nng_ctx);
 
-// nng_ctx_recv receives asynchronously.  It works like nng_sock_recv, but
+// nng_ctx_recv receives asynchronously.  It works like nng_recv_aio, but
 // uses a local context instead of the socket global context.
 NNG_DECL void nng_ctx_recv(nng_ctx, nng_aio *);
 
-// nng_ctx_recvmsg allows for receiving a message synchronously using
+// nng_ctx_recvmsg is allows for receiving a message synchronously using
 // a context.  It has the same semantics as nng_recvmsg, but operates
 // on a context instead of a socket.
 NNG_DECL int nng_ctx_recvmsg(nng_ctx, nng_msg **, int);
 
-// nng_ctx_send sends asynchronously. It works like nng_sock_send, but
+// nng_ctx_send sends asynchronously. It works like nng_send_aio, but
 // uses a local context instead of the socket global context.
 NNG_DECL void nng_ctx_send(nng_ctx, nng_aio *);
 
@@ -493,6 +457,7 @@ NNG_DECL int nng_ctx_get_uint64(nng_ctx, const char *, uint64_t *);
 NNG_DECL int nng_ctx_get_string(nng_ctx, const char *, char **);
 NNG_DECL int nng_ctx_get_ptr(nng_ctx, const char *, void **);
 NNG_DECL int nng_ctx_get_ms(nng_ctx, const char *, nng_duration *);
+NNG_DECL int nng_ctx_get_addr(nng_ctx, const char *, nng_sockaddr *);
 
 NNG_DECL int nng_ctx_set(nng_ctx, const char *, const void *, size_t);
 NNG_DECL int nng_ctx_set_bool(nng_ctx, const char *, bool);
@@ -502,6 +467,7 @@ NNG_DECL int nng_ctx_set_uint64(nng_ctx, const char *, uint64_t);
 NNG_DECL int nng_ctx_set_string(nng_ctx, const char *, const char *);
 NNG_DECL int nng_ctx_set_ptr(nng_ctx, const char *, void *);
 NNG_DECL int nng_ctx_set_ms(nng_ctx, const char *, nng_duration);
+NNG_DECL int nng_ctx_set_addr(nng_ctx, const char *, const nng_sockaddr *);
 
 // nng_alloc is used to allocate memory.  It's intended purpose is for
 // allocating memory suitable for message buffers with nng_send().
@@ -521,9 +487,8 @@ NNG_DECL void  nng_free(void *, size_t);
 // nng_strdup duplicates the source string, using nng_alloc. The result
 // should be freed with nng_strfree (or nng_free(strlen(s)+1)).
 NNG_DECL char *nng_strdup(const char *);
+
 NNG_DECL char *nng_strndup(const char *, size_t);
-NNG_DECL char *nng_strnins(char *, const char *, size_t, size_t);
-NNG_DECL char *nng_strncat(char *, const char *, size_t, size_t);
 
 // nng_strfree is equivalent to nng_free(strlen(s)+1).
 NNG_DECL void nng_strfree(char *);
@@ -564,7 +529,7 @@ NNG_DECL void nng_aio_reap(nng_aio *);
 
 // nng_aio_stop stops any outstanding operation, and waits for the
 // AIO to be free, including for the callback to have completed
-// execution.  Therefore, the caller must NOT hold any locks that
+// execution.  Therefore the caller must NOT hold any locks that
 // are acquired in the callback, or deadlock will occur.
 NNG_DECL void nng_aio_stop(nng_aio *);
 
@@ -630,11 +595,6 @@ NNG_DECL void *nng_aio_get_prov_data(nng_aio *);
 // that any socket specific timeout should be used.
 NNG_DECL void nng_aio_set_timeout(nng_aio *, nng_duration);
 
-// nng_aio_set_expire is like nng_aio_set_timeout, except it sets an absolute
-// expiration time.  This is useful when chaining actions on a single aio
-// as part of a state machine.
-NNG_DECL void nng_aio_set_expire(nng_aio *, nng_time);
-
 // nng_aio_set_iov sets a scatter/gather vector on the aio.  The iov array
 // itself is copied. Data members (the memory regions referenced) *may* be
 // copied as well, depending on the operation.  This operation is guaranteed
@@ -663,7 +623,7 @@ NNG_DECL void nng_aio_finish(nng_aio *, int);
 // final argument is passed to the cancelfn.  The final argument of the
 // cancellation function is the error number (will not be zero) corresponding
 // to the reason for cancellation, e.g. NNG_ETIMEDOUT or NNG_ECANCELED.
-typedef void  (*nng_aio_cancelfn)(nng_aio *, void *, int);
+typedef void (*nng_aio_cancelfn)(nng_aio *, void *, int);
 NNG_DECL void nng_aio_defer(nng_aio *, nng_aio_cancelfn, void *);
 
 // nng_aio_sleep does a "sleeping" operation, basically does nothing
@@ -677,9 +637,9 @@ NNG_DECL void     nng_msg_free(nng_msg *);
 NNG_DECL int      nng_msg_realloc(nng_msg *, size_t);
 NNG_DECL int      nng_msg_reserve(nng_msg *, size_t);
 NNG_DECL size_t   nng_msg_capacity(nng_msg *);
-NNG_DECL void    *nng_msg_header(nng_msg *);
+NNG_DECL void *   nng_msg_header(nng_msg *);
 NNG_DECL size_t   nng_msg_header_len(const nng_msg *);
-NNG_DECL void    *nng_msg_body(nng_msg *);
+NNG_DECL void *   nng_msg_body(nng_msg *);
 NNG_DECL size_t   nng_msg_len(const nng_msg *);
 NNG_DECL int      nng_msg_append(nng_msg *, const void *, size_t);
 NNG_DECL int      nng_msg_insert(nng_msg *, const void *, size_t);
@@ -759,7 +719,6 @@ NNG_DECL nng_listener nng_pipe_listener(nng_pipe);
 #define NNG_OPT_LOCADDR "local-address"
 #define NNG_OPT_REMADDR "remote-address"
 #define NNG_OPT_URL "url"
-#define NNG_OPT_BRIDGE_SET_EP_CLOSED "ep-closed-switch"
 #define NNG_OPT_MAXTTL "ttl-max"
 #define NNG_OPT_RECVMAXSZ "recv-size-max"
 #define NNG_OPT_RECONNMINT "reconnect-time-min"
@@ -767,7 +726,6 @@ NNG_DECL nng_listener nng_pipe_listener(nng_pipe);
 
 // NNG-MQTT
 #define NNG_OPT_MQTT_CONNMSG "mqtt-connect-msg"
-#define NNG_OPT_MQTT_BRIDGE_CONF "mqtt-bridge-config"
 
 // NNG-QUIC
 #define NNG_OPT_QUIC_ENABLE_0RTT "quic-0rtt"
@@ -792,8 +750,8 @@ NNG_DECL nng_listener nng_pipe_listener(nng_pipe);
 
 // TLS options are only used when the underlying transport supports TLS.
 
-// NNG_OPT_TLS_CONFIG is a pointer to a nng_tls_config object.  Generally
-// this can be used with endpoints, although once an endpoint is started, or
+// NNG_OPT_TLS_CONFIG is a pointer to an nng_tls_config object.  Generally
+// this can used with endpoints, although once an endpoint is started, or
 // once a configuration is used, the value becomes read-only. Note that
 // when configuring the object, a hold is placed on the TLS configuration,
 // using a reference count.  When retrieving the object, no such hold is
@@ -813,7 +771,7 @@ NNG_DECL nng_listener nng_pipe_listener(nng_pipe);
 
 // NNG_OPT_TLS_CERT_KEY_FILE names a single file that contains a certificate
 // and key identifying the endpoint.  This is a write-only value.  This can be
-// set multiple times for different keys/certs corresponding to
+// set multiple times for times for different keys/certs corresponding to
 // different algorithms on listeners, whereas dialers only support one.  The
 // file must contain both cert and key as PEM blocks, and the key must
 // not be encrypted.  (If more flexibility is needed, use the TLS configuration
@@ -833,13 +791,13 @@ NNG_DECL nng_listener nng_pipe_listener(nng_pipe);
 #define NNG_OPT_TLS_SERVER_NAME "tls-server-name"
 
 // NNG_OPT_TLS_VERIFIED returns a boolean indicating whether the peer has
-// been verified (true) or not (false). Typically, this is read-only, and
+// been verified (true) or not (false). Typically this is read-only, and
 // only available for pipes. This option may return incorrect results if
 // peer authentication is disabled with `NNG_TLS_AUTH_MODE_NONE`.
 #define NNG_OPT_TLS_VERIFIED "tls-verified"
 
 // NNG_OPT_TLS_PEER_CN returns the string with the common name
-// of the peer certificate. Typically, this is read-only and
+// of the peer certificate. Typically this is read-only and
 // only available for pipes. This option may return incorrect results if
 // peer authentication is disabled with `NNG_TLS_AUTH_MODE_NONE`.
 #define NNG_OPT_TLS_PEER_CN "tls-peer-cn"
@@ -850,12 +808,6 @@ NNG_DECL nng_listener nng_pipe_listener(nng_pipe);
 // incorrect results if peer authentication is disabled with
 // `NNG_TLS_AUTH_MODE_NONE`.
 #define NNG_OPT_TLS_PEER_ALT_NAMES "tls-peer-alt-names"
-
-// NNG_OPT_TLS_PEER_SUBJECT returns the full subject (DN) string of
-// the peer certificate. Typically, this is read-only and only
-// available for pipes. This option may return incorrect results if
-// peer authentication is disabled with `NNG_TLS_AUTH_MODE_NONE`.
-#define NNG_OPT_TLS_PEER_SUBJECT "tls-peer-subject"
 
 // TCP options.  These may be supported on various transports that use
 // TCP underneath such as TLS, or not.
@@ -876,21 +828,6 @@ NNG_DECL nng_listener nng_pipe_listener(nng_pipe);
 // middle boxes thinking the session has gone idle (e.g. keeping NAT
 // state current). This is a boolean.
 #define NNG_OPT_TCP_KEEPALIVE "tcp-keepalive"
-
-// TODO: more notes
-#define NNG_OPT_TCP_QUICKACK "tcp-quickack"
-
-#define NNG_OPT_TCP_KEEPIDLE "tcp-keepidle"
-
-#define NNG_OPT_TCP_KEEPINTVL "tcp-keepintvl"
-
-#define NNG_OPT_TCP_KEEPCNT "tcp-keepcnt"
-
-#define NNG_OPT_TCP_SENDTIMEO "tcp-sendtimeo"
-
-#define NNG_OPT_TCP_RECVTIMEO "tcp-recvtimeo"
-
-#define NNG_OPT_TCP_BINDTODEVICE "tcp-bindtodevice"
 
 // Local TCP port number.  This is used on a listener, and is intended
 // to be used after starting the listener in combination with a wildcard
@@ -915,30 +852,24 @@ NNG_DECL nng_listener nng_pipe_listener(nng_pipe);
 // this for security.
 #define NNG_OPT_IPC_PERMISSIONS "ipc:permissions"
 
-// IPC peer options may also be used in some cases with other socket types.
-
 // Peer UID.  This is only available on POSIX style systems.
-#define NNG_OPT_PEER_UID "ipc:peer-uid"
-#define NNG_OPT_IPC_PEER_UID NNG_OPT_PEER_UID
+#define NNG_OPT_IPC_PEER_UID "ipc:peer-uid"
 
 // Peer GID (primary group).  This is only available on POSIX style systems.
-#define NNG_OPT_PEER_GID "ipc:peer-gid"
-#define NNG_OPT_IPC_PEER_GID NNG_OPT_PEER_GID
+#define NNG_OPT_IPC_PEER_GID "ipc:peer-gid"
 
 // Peer process ID.  Available on Windows, Linux, and SunOS.
-// In theory, we could obtain this with the first message sent,
+// In theory we could obtain this with the first message sent,
 // but we have elected not to do this for now. (Nice RFE for a FreeBSD
 // guru though.)
-#define NNG_OPT_PEER_PID "ipc:peer-pid"
-#define NNG_OPT_IPC_PEER_PID NNG_OPT_PEER_PID
+#define NNG_OPT_IPC_PEER_PID "ipc:peer-pid"
 
 // Peer Zone ID.  Only on SunOS systems.  (Linux containers have no
 // definable kernel identity; they are a user-land fabrication made up
 // from various pieces of different namespaces. FreeBSD does have
 // something called JailIDs, but it isn't obvious how to determine this,
 // or even if processes can use IPC across jail boundaries.)
-#define NNG_OPT_PEER_ZONEID "ipc:peer-zoneid"
-#define NNG_OPT_IPC_PEER_ZONEID NNG_OPT_PEER_ZONEID
+#define NNG_OPT_IPC_PEER_ZONEID "ipc:peer-zoneid"
 
 // WebSocket Options.
 
@@ -1003,16 +934,6 @@ NNG_DECL nng_listener nng_pipe_listener(nng_pipe);
 // peers that cannot be coerced into sending binary frames.
 #define NNG_OPT_WS_RECV_TEXT "ws:recv-text"
 
-// NNG_OPT_SOCKET_FD is a write-only integer property that is used to
-// file descriptors (or FILE HANDLE objects on Windows) to a
-// socket:// based listener.  This file descriptor will be taken
-// over and used as a stream connection.  The protocol is compatible
-// with SP over TCP.  This facility is experimental, and intended to
-// allow use with descriptors created via socketpair() or similar.
-// Note that unidirectional pipes (such as those from pipe(2) or mkfifo)
-// are not supported.
-#define NNG_OPT_SOCKET_FD "socket:fd"
-
 // XXX: TBD: priorities, ipv4only
 
 // Statistics. These are for informational purposes only, and subject
@@ -1047,7 +968,7 @@ NNG_DECL nng_stat *nng_stat_next(nng_stat *);
 NNG_DECL nng_stat *nng_stat_child(nng_stat *);
 
 // nng_stat_name is used to determine the name of the statistic.
-// This is a human-readable name.  Statistic names, as well as the presence
+// This is a human readable name.  Statistic names, as well as the presence
 // or absence or semantic of any particular statistic are not part of any
 // stable API, and may be changed without notice in future updates.
 NNG_DECL const char *nng_stat_name(nng_stat *);
@@ -1068,9 +989,6 @@ NNG_DECL nng_stat *nng_stat_find_socket(nng_stat *, nng_socket);
 
 // nng_stat_find_dialer is used to find the stats for the given dialer.
 NNG_DECL nng_stat *nng_stat_find_dialer(nng_stat *, nng_dialer);
-
-// nng_stat_find_dialer is used to find the stats for the given dialer.
-NNG_DECL nng_stat *nng_stat_find_pipe(nng_stat *, uint64_t pipeid);
 
 // nng_stat_find_listener is used to find the stats for the given listener.
 NNG_DECL nng_stat *nng_stat_find_listener(nng_stat *, nng_listener);
@@ -1097,12 +1015,14 @@ enum nng_unit_enum {
 	NNG_UNIT_EVENTS   = 4  // Some other type of event
 };
 
-// nng_stat_value returns the actual value of the statistic.
+// nng_stat_value returns returns the actual value of the statistic.
 // Statistic values reflect their value at the time that the corresponding
 // snapshot was updated, and are undefined until an update is performed.
 NNG_DECL uint64_t nng_stat_value(nng_stat *);
 
-// nng_stat_bool returns the boolean value of the statistic.
+// nng_stat_value returns returns the actual value of the statistic.
+// Statistic values reflect their value at the time that the corresponding
+// snapshot was updated, and are undefined until an update is performed.
 NNG_DECL bool nng_stat_bool(nng_stat *);
 
 // nng_stat_string returns the string associated with a string statistic,
@@ -1110,7 +1030,7 @@ NNG_DECL bool nng_stat_bool(nng_stat *);
 // is valid until the associated statistic is freed.
 NNG_DECL const char *nng_stat_string(nng_stat *);
 
-// nng_stat_desc returns a human-readable description of the statistic.
+// nng_stat_desc returns a human readable description of the statistic.
 // This may be useful for display in diagnostic interfaces, etc.
 NNG_DECL const char *nng_stat_desc(nng_stat *);
 
@@ -1258,6 +1178,8 @@ NNG_DECL int  nng_stream_set_size(nng_stream *, const char *, size_t);
 NNG_DECL int  nng_stream_set_uint64(nng_stream *, const char *, uint64_t);
 NNG_DECL int  nng_stream_set_string(nng_stream *, const char *, const char *);
 NNG_DECL int  nng_stream_set_ptr(nng_stream *, const char *, void *);
+NNG_DECL int  nng_stream_set_addr(
+     nng_stream *, const char *, const nng_sockaddr *);
 
 NNG_DECL int nng_stream_dialer_alloc(nng_stream_dialer **, const char *);
 NNG_DECL int nng_stream_dialer_alloc_url(
@@ -1358,58 +1280,24 @@ NNG_DECL int nng_lmq_resize(nng_lmq *, size_t );
 NNG_DECL bool nng_lmq_full(nng_lmq *);
 NNG_DECL bool nng_lmq_empty(nng_lmq *);
 
-// typedef struct nng_id_map nng_id_map;
+typedef struct nng_id_map nng_id_map;
 
-// NNG_DECL void nng_id_map_init(
-//     nng_id_map *, uint64_t , uint64_t , bool );
-// NNG_DECL void  nng_id_map_fini(nng_id_map *);
-// NNG_DECL void *nng_id_get(nng_id_map *, uint64_t );
-// NNG_DECL int   nng_id_set(nng_id_map *, uint64_t , void *);
-// NNG_DECL int   nng_id_alloc(nng_id_map *, uint64_t *, void *);
-// NNG_DECL int   nng_id_remove(nng_id_map *, uint64_t );
+NNG_DECL void nng_id_map_init(
+    nng_id_map *, uint32_t , uint32_t , bool );
+NNG_DECL void  nng_id_map_fini(nng_id_map *);
+NNG_DECL void *nng_id_get(nng_id_map *, uint32_t );
+NNG_DECL int   nng_id_set(nng_id_map *, uint32_t , void *);
+NNG_DECL int   nng_id_alloc(nng_id_map *, uint32_t *, void *);
+NNG_DECL int   nng_id_remove(nng_id_map *, uint32_t );
+NNG_DECL void  nng_id_map_foreach(
+     nng_id_map *, void (*)(void *, void *));
+NNG_DECL void nng_id_map_foreach2(nng_id_map *,
+    void (*)(void *, void *, void *), void *);
 
 // NANOMQ MQTT variables & APIs
 typedef struct conn_param        conn_param;
 typedef struct pub_packet_struct pub_packet_struct;
 typedef struct pipe_db           nano_pipe_db;
-
-NNG_DECL void *nng_hocon_parse_str(char *str, size_t len);
-NNG_DECL void *nng_hocon_parse_file(char *str);
-NNG_DECL int nng_access(const char* name, int flag);
-// NANOMQ MQTT API ends
-
-// UDP operations.  These are provided for convenience,
-// and should be considered somewhat experimental.
-
-// nng_udp represents a socket / file descriptor for use with UDP
-typedef struct nng_udp nng_udp;
-
-// nng_udp_open initializes a UDP socket.  The socket is bound
-// to the specified address.
-NNG_DECL int nng_udp_open(nng_udp **udpp, nng_sockaddr *sa);
-
-// nng_udp_close closes the underlying UDP socket.
-NNG_DECL void nng_udp_close(nng_udp *udp);
-
-// nng_udp_sockname determines the locally bound address.
-// This is useful to determine a chosen port after binding to port 0.
-NNG_DECL int nng_udp_sockname(nng_udp *udp, nng_sockaddr *sa);
-
-// nng_udp_send sends the data in the aio to the the
-// destination specified in the nng_aio.  The iovs are the UDP payload.
-// The destination address is the first input (0th) for the aio.
-NNG_DECL void nng_udp_send(nng_udp *udp, nng_aio *aio);
-
-// nng_udp_recv receives a message, storing it in the iovs
-// from the UDP payload.  If the UDP payload will not fit, then
-// NNG_EMSGSIZE results.  The senders address is stored in the
-// socket address (nng_sockaddr), which should have been specified
-// in the aio's first input.
-NNG_DECL void nng_udp_recv(nng_udp *udp, nng_aio *aio);
-
-// nng_udp_membership provides for joining or leaving multicast groups.
-NNG_DECL int nng_udp_multicast_membership(
-    nng_udp *udp, nng_sockaddr *sa, bool join);
 
 #ifndef NNG_ELIDE_DEPRECATED
 // These are legacy APIs that have been deprecated.
@@ -1420,231 +1308,108 @@ NNG_DECL int nng_udp_multicast_membership(
 NNG_DECL int nng_msg_getopt(nng_msg *, int, void *, size_t *) NNG_DEPRECATED;
 
 // Socket options.  Use nng_socket_get and nng_socket_set instead.
-NNG_DECL int nng_getopt(
-    nng_socket, const char *, void *, size_t *) NNG_DEPRECATED;
+NNG_DECL int nng_getopt(nng_socket, const char *, void *, size_t *) NNG_DEPRECATED;
 NNG_DECL int nng_getopt_bool(nng_socket, const char *, bool *) NNG_DEPRECATED;
 NNG_DECL int nng_getopt_int(nng_socket, const char *, int *) NNG_DEPRECATED;
-NNG_DECL int nng_getopt_ms(
-    nng_socket, const char *, nng_duration *) NNG_DEPRECATED;
-NNG_DECL int nng_getopt_size(
-    nng_socket, const char *, size_t *) NNG_DEPRECATED;
-NNG_DECL int nng_getopt_uint64(
-    nng_socket, const char *, uint64_t *) NNG_DEPRECATED;
+NNG_DECL int nng_getopt_ms(nng_socket, const char *, nng_duration *) NNG_DEPRECATED;
+NNG_DECL int nng_getopt_size(nng_socket, const char *, size_t *) NNG_DEPRECATED;
+NNG_DECL int nng_getopt_uint64(nng_socket, const char *, uint64_t *) NNG_DEPRECATED;
 NNG_DECL int nng_getopt_ptr(nng_socket, const char *, void **) NNG_DEPRECATED;
-NNG_DECL int nng_getopt_string(
-    nng_socket, const char *, char **) NNG_DEPRECATED;
-NNG_DECL int nng_setopt(
-    nng_socket, const char *, const void *, size_t) NNG_DEPRECATED;
+NNG_DECL int nng_getopt_string(nng_socket, const char *, char **) NNG_DEPRECATED;
+NNG_DECL int nng_setopt(nng_socket, const char *, const void *, size_t) NNG_DEPRECATED;
 NNG_DECL int nng_setopt_bool(nng_socket, const char *, bool) NNG_DEPRECATED;
 NNG_DECL int nng_setopt_int(nng_socket, const char *, int) NNG_DEPRECATED;
-NNG_DECL int nng_setopt_ms(
-    nng_socket, const char *, nng_duration) NNG_DEPRECATED;
+NNG_DECL int nng_setopt_ms(nng_socket, const char *, nng_duration) NNG_DEPRECATED;
 NNG_DECL int nng_setopt_size(nng_socket, const char *, size_t) NNG_DEPRECATED;
-NNG_DECL int nng_setopt_uint64(
-    nng_socket, const char *, uint64_t) NNG_DEPRECATED;
-NNG_DECL int nng_setopt_string(
-    nng_socket, const char *, const char *) NNG_DEPRECATED;
+NNG_DECL int nng_setopt_uint64(nng_socket, const char *, uint64_t) NNG_DEPRECATED;
+NNG_DECL int nng_setopt_string(nng_socket, const char *, const char *) NNG_DEPRECATED;
 NNG_DECL int nng_setopt_ptr(nng_socket, const char *, void *) NNG_DEPRECATED;
 
 // Context options.  Use nng_ctx_get and nng_ctx_set instead.
-NNG_DECL int nng_ctx_getopt(
-    nng_ctx, const char *, void *, size_t *) NNG_DEPRECATED;
+NNG_DECL int nng_ctx_getopt(nng_ctx, const char *, void *, size_t *) NNG_DEPRECATED;
 NNG_DECL int nng_ctx_getopt_bool(nng_ctx, const char *, bool *) NNG_DEPRECATED;
 NNG_DECL int nng_ctx_getopt_int(nng_ctx, const char *, int *) NNG_DEPRECATED;
-NNG_DECL int nng_ctx_getopt_ms(
-    nng_ctx, const char *, nng_duration *) NNG_DEPRECATED;
-NNG_DECL int nng_ctx_getopt_size(
-    nng_ctx, const char *, size_t *) NNG_DEPRECATED;
-NNG_DECL int nng_ctx_setopt(
-    nng_ctx, const char *, const void *, size_t) NNG_DEPRECATED;
+NNG_DECL int nng_ctx_getopt_ms(nng_ctx, const char *, nng_duration *) NNG_DEPRECATED;
+NNG_DECL int nng_ctx_getopt_size(nng_ctx, const char *, size_t *) NNG_DEPRECATED;
+NNG_DECL int nng_ctx_setopt(nng_ctx, const char *, const void *, size_t) NNG_DEPRECATED;
 NNG_DECL int nng_ctx_setopt_bool(nng_ctx, const char *, bool) NNG_DEPRECATED;
 NNG_DECL int nng_ctx_setopt_int(nng_ctx, const char *, int) NNG_DEPRECATED;
-NNG_DECL int nng_ctx_setopt_ms(
-    nng_ctx, const char *, nng_duration) NNG_DEPRECATED;
+NNG_DECL int nng_ctx_setopt_ms(nng_ctx, const char *, nng_duration) NNG_DEPRECATED;
 NNG_DECL int nng_ctx_setopt_size(nng_ctx, const char *, size_t) NNG_DEPRECATED;
 
 // Dialer options.  Use nng_dialer_get and nng_dialer_set instead.
-NNG_DECL int nng_dialer_getopt(
-    nng_dialer, const char *, void *, size_t *) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_getopt_bool(
-    nng_dialer, const char *, bool *) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_getopt_int(
-    nng_dialer, const char *, int *) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_getopt_ms(
-    nng_dialer, const char *, nng_duration *) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_getopt_size(
-    nng_dialer, const char *, size_t *) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_getopt(nng_dialer, const char *, void *, size_t *) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_getopt_bool(nng_dialer, const char *, bool *) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_getopt_int(nng_dialer, const char *, int *) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_getopt_ms(nng_dialer, const char *, nng_duration *) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_getopt_size(nng_dialer, const char *, size_t *) NNG_DEPRECATED;
 NNG_DECL int nng_dialer_getopt_sockaddr(
     nng_dialer, const char *, nng_sockaddr *) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_getopt_uint64(
-    nng_dialer, const char *, uint64_t *) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_getopt_ptr(
-    nng_dialer, const char *, void **) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_getopt_string(
-    nng_dialer, const char *, char **) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_setopt(
-    nng_dialer, const char *, const void *, size_t) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_setopt_bool(
-    nng_dialer, const char *, bool) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_setopt_int(
-    nng_dialer, const char *, int) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_setopt_ms(
-    nng_dialer, const char *, nng_duration) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_setopt_size(
-    nng_dialer, const char *, size_t) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_setopt_uint64(
-    nng_dialer, const char *, uint64_t) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_setopt_ptr(
-    nng_dialer, const char *, void *) NNG_DEPRECATED;
-NNG_DECL int nng_dialer_setopt_string(
-    nng_dialer, const char *, const char *) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_getopt_uint64(nng_dialer, const char *, uint64_t *) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_getopt_ptr(nng_dialer, const char *, void **) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_getopt_string(nng_dialer, const char *, char **) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_setopt(nng_dialer, const char *, const void *, size_t) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_setopt_bool(nng_dialer, const char *, bool) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_setopt_int(nng_dialer, const char *, int) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_setopt_ms(nng_dialer, const char *, nng_duration) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_setopt_size(nng_dialer, const char *, size_t) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_setopt_uint64(nng_dialer, const char *, uint64_t) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_setopt_ptr(nng_dialer, const char *, void *) NNG_DEPRECATED;
+NNG_DECL int nng_dialer_setopt_string(nng_dialer, const char *, const char *) NNG_DEPRECATED;
 
 // Listener options.  Use nng_listener_get and nng_listener_set instead.
-NNG_DECL int nng_listener_getopt(
-    nng_listener, const char *, void *, size_t *) NNG_DEPRECATED;
-NNG_DECL int nng_listener_getopt_bool(
-    nng_listener, const char *, bool *) NNG_DEPRECATED;
-NNG_DECL int nng_listener_getopt_int(
-    nng_listener, const char *, int *) NNG_DEPRECATED;
+NNG_DECL int nng_listener_getopt(nng_listener, const char *, void *, size_t *) NNG_DEPRECATED;
+NNG_DECL int nng_listener_getopt_bool(nng_listener, const char *, bool *) NNG_DEPRECATED;
+NNG_DECL int nng_listener_getopt_int(nng_listener, const char *, int *) NNG_DEPRECATED;
 NNG_DECL int nng_listener_getopt_ms(
     nng_listener, const char *, nng_duration *) NNG_DEPRECATED;
-NNG_DECL int nng_listener_getopt_size(
-    nng_listener, const char *, size_t *) NNG_DEPRECATED;
+NNG_DECL int nng_listener_getopt_size(nng_listener, const char *, size_t *) NNG_DEPRECATED;
 NNG_DECL int nng_listener_getopt_sockaddr(
     nng_listener, const char *, nng_sockaddr *) NNG_DEPRECATED;
 NNG_DECL int nng_listener_getopt_uint64(
     nng_listener, const char *, uint64_t *) NNG_DEPRECATED;
-NNG_DECL int nng_listener_getopt_ptr(
-    nng_listener, const char *, void **) NNG_DEPRECATED;
-NNG_DECL int nng_listener_getopt_string(
-    nng_listener, const char *, char **) NNG_DEPRECATED;
+NNG_DECL int nng_listener_getopt_ptr(nng_listener, const char *, void **) NNG_DEPRECATED;
+NNG_DECL int nng_listener_getopt_string(nng_listener, const char *, char **) NNG_DEPRECATED;
 NNG_DECL int nng_listener_setopt(
     nng_listener, const char *, const void *, size_t) NNG_DEPRECATED;
-NNG_DECL int nng_listener_setopt_bool(
-    nng_listener, const char *, bool) NNG_DEPRECATED;
-NNG_DECL int nng_listener_setopt_int(
-    nng_listener, const char *, int) NNG_DEPRECATED;
-NNG_DECL int nng_listener_setopt_ms(
-    nng_listener, const char *, nng_duration) NNG_DEPRECATED;
-NNG_DECL int nng_listener_setopt_size(
-    nng_listener, const char *, size_t) NNG_DEPRECATED;
-NNG_DECL int nng_listener_setopt_uint64(
-    nng_listener, const char *, uint64_t) NNG_DEPRECATED;
-NNG_DECL int nng_listener_setopt_ptr(
-    nng_listener, const char *, void *) NNG_DEPRECATED;
+NNG_DECL int nng_listener_setopt_bool(nng_listener, const char *, bool) NNG_DEPRECATED;
+NNG_DECL int nng_listener_setopt_int(nng_listener, const char *, int) NNG_DEPRECATED;
+NNG_DECL int nng_listener_setopt_ms(nng_listener, const char *, nng_duration) NNG_DEPRECATED;
+NNG_DECL int nng_listener_setopt_size(nng_listener, const char *, size_t) NNG_DEPRECATED;
+NNG_DECL int nng_listener_setopt_uint64(nng_listener, const char *, uint64_t) NNG_DEPRECATED;
+NNG_DECL int nng_listener_setopt_ptr(nng_listener, const char *, void *) NNG_DEPRECATED;
 NNG_DECL int nng_listener_setopt_string(
     nng_listener, const char *, const char *) NNG_DEPRECATED;
 
 // Pipe options.  Use nng_pipe_get instead.
-NNG_DECL int nng_pipe_getopt(
-    nng_pipe, const char *, void *, size_t *) NNG_DEPRECATED;
-NNG_DECL int nng_pipe_getopt_bool(
-    nng_pipe, const char *, bool *) NNG_DEPRECATED;
+NNG_DECL int nng_pipe_getopt(nng_pipe, const char *, void *, size_t *) NNG_DEPRECATED;
+NNG_DECL int nng_pipe_getopt_bool(nng_pipe, const char *, bool *) NNG_DEPRECATED;
 NNG_DECL int nng_pipe_getopt_int(nng_pipe, const char *, int *) NNG_DEPRECATED;
-NNG_DECL int nng_pipe_getopt_ms(
-    nng_pipe, const char *, nng_duration *) NNG_DEPRECATED;
-NNG_DECL int nng_pipe_getopt_size(
-    nng_pipe, const char *, size_t *) NNG_DEPRECATED;
-NNG_DECL int nng_pipe_getopt_sockaddr(
-    nng_pipe, const char *, nng_sockaddr *) NNG_DEPRECATED;
-NNG_DECL int nng_pipe_getopt_uint64(
-    nng_pipe, const char *, uint64_t *) NNG_DEPRECATED;
-NNG_DECL int nng_pipe_getopt_ptr(
-    nng_pipe, const char *, void **) NNG_DEPRECATED;
-NNG_DECL int nng_pipe_getopt_string(
-    nng_pipe, const char *, char **) NNG_DEPRECATED;
+NNG_DECL int nng_pipe_getopt_ms(nng_pipe, const char *, nng_duration *) NNG_DEPRECATED;
+NNG_DECL int nng_pipe_getopt_size(nng_pipe, const char *, size_t *) NNG_DEPRECATED;
+NNG_DECL int nng_pipe_getopt_sockaddr(nng_pipe, const char *, nng_sockaddr *) NNG_DEPRECATED;
+NNG_DECL int nng_pipe_getopt_uint64(nng_pipe, const char *, uint64_t *) NNG_DEPRECATED;
+NNG_DECL int nng_pipe_getopt_ptr(nng_pipe, const char *, void **) NNG_DEPRECATED;
+NNG_DECL int nng_pipe_getopt_string(nng_pipe, const char *, char **) NNG_DEPRECATED;
 
 // nng_closeall closes all open sockets. Do not call this from
 // a library; it will affect all sockets.
 NNG_DECL void nng_closeall(void) NNG_DEPRECATED;
 
-// THese functions are deprecated, but they really serve no useful purpose.
-NNG_DECL int nng_stream_set_addr(
-    nng_stream *, const char *, const nng_sockaddr *) NNG_DEPRECATED;
-NNG_DECL int nng_ctx_get_addr(
-    nng_ctx, const char *, nng_sockaddr *) NNG_DEPRECATED;
-NNG_DECL int nng_ctx_set_addr(
-    nng_ctx, const char *, const nng_sockaddr *) NNG_DEPRECATED;
-
-#endif // NNG_ELIDE_DEPRECATED
-
-// nng_init_parameter is used by applications to change a tunable setting.
-// This function must be called before any other NNG function for the setting
-// to have any effect.  This function is also not thread-safe!
-//
-// The list of parameters supported is *not* documented, and subject to change.
-//
-// We try to provide sane defaults, so the use here is intended to provide
-// more control for applications that cannot use compile-time configuration.
-//
-// Applications should not depend on this API for correct operation.
-//
-// This API is intentionally undocumented.
-//
-// Parameter settings are lost after nng_fini() is called.
-typedef int   nng_init_parameter;
-NNG_DECL void nng_init_set_parameter(nng_init_parameter, uint64_t);
-
-// The following list of parameters is not part of our API stability promise.
-// In particular the set of parameters that are supported, the default values,
-// the range of valid values, and semantics associated therein are subject to
-// change at any time.  We won't go out of our way to break these, and we will
-// try to prevent changes here from breaking working applications, but this is
-// on a best effort basis only.
-//
-// NOTE: When removing a value, please leave the enumeration in place and add
-// a suffix _RETIRED ... this will preserve the binary values for binary
-// compatibility.
-enum {
-	NNG_INIT_PARAMETER_NONE = 0, // ensure values start at 1.
-
-	// Fix the number of threads used for tasks (callbacks),
-	// Default is 2 threads per core, capped to NNG_INIT_MAX_TASK_THREADS.
-	// At least 2 threads will be created in any case.
-	NNG_INIT_NUM_TASK_THREADS,
-
-	// Fix the number of threads used for expiration.  Default is one
-	// thread per core, capped to NNG_INIT_MAX_EXPIRE_THREADS.  At least
-	// one thread will be created.
-	NNG_INIT_NUM_EXPIRE_THREADS,
-
-	// Fix the number of poller threads (used for I/O).  Support varies
-	// by platform (many platforms only support a single poller thread.)
-	NNG_INIT_NUM_POLLER_THREADS,
-
-	// Fix the number of threads used for DNS resolution.  At least one
-	// will be used. Default is controlled by NNG_RESOLV_CONCURRENCY
-	// compile time variable.
-	NNG_INIT_NUM_RESOLVER_THREADS,
-
-	// Limit the number of threads of created for tasks.
-	// NNG will always create at least 2 of these in order to prevent
-	// deadlocks. Zero means no limit.  Default is determined by
-	// NNG_MAX_TASKQ_THREADS compile time variable.
-	NNG_INIT_MAX_TASK_THREADS,
-
-	// Limit the number of threads created for expiration.  Zero means no
-	// limit. Default is determined by the NNG_MAX_EXPIRE_THREADS compile
-	// time variable.
-	NNG_INIT_MAX_EXPIRE_THREADS,
-
-	// Limit the number of poller/IO threads created.  Zero means no limit.
-	// Default is determined by NNG_MAX_POLLER_THREADS compile time
-	// variable.
-	NNG_INIT_MAX_POLLER_THREADS,
-};
+#endif
 
 NNG_DECL void    nng_aio_finish_error(nng_aio *aio, int rv);
 NNG_DECL void    nng_aio_finish_sync(nng_aio *aio, int rv);
 NNG_DECL uint8_t nng_msg_cmd_type(nng_msg *msg);
 NNG_DECL uint8_t nng_msg_get_type(nng_msg *msg);
+NNG_DECL size_t  nng_msg_remaining_len(nng_msg *msg);
 NNG_DECL uint8_t *nng_msg_header_ptr(nng_msg *msg);
 NNG_DECL uint8_t *nng_msg_payload_ptr(nng_msg *msg);
 NNG_DECL void     nng_msg_set_payload_ptr(nng_msg *msg, uint8_t *ptr);
+NNG_DECL void     nng_msg_set_remaining_len(nng_msg *msg, size_t len);
 NNG_DECL void     nng_msg_clone(nng_msg *msg);
 NNG_DECL void     nng_msg_set_cmd_type(nng_msg *m, uint8_t cmd);
 NNG_DECL nng_msg *nng_msg_unique(nng_msg *m);
-NNG_DECL int      nng_make_parent_dirs(const char *name);
 NNG_DECL int      nng_file_put(const char *name, const void *data, size_t sz);
 NNG_DECL int      nng_file_get(const char *name, void **datap, size_t *szp);
 NNG_DECL bool     nng_file_is_dir(const char *path);
@@ -1655,7 +1420,7 @@ NNG_DECL uint64_t nng_msg_get_timestamp(nng_msg *m);
 NNG_DECL void *nng_msg_get_conn_param(nng_msg *msg);
 NNG_DECL void  nng_msg_set_conn_param(nng_msg *msg, void *ptr);
 
-NNG_DECL const char    *conn_param_get_clientid(conn_param *cparam);
+NNG_DECL const uint8_t *conn_param_get_clientid(conn_param *cparam);
 NNG_DECL const uint8_t *conn_param_get_pro_name(conn_param *cparam);
 NNG_DECL const void *   conn_param_get_will_topic(conn_param *cparam);
 NNG_DECL const void *   conn_param_get_will_msg(conn_param *cparam);
@@ -1666,28 +1431,22 @@ NNG_DECL uint8_t        conn_param_get_clean_start(conn_param *cparam);
 NNG_DECL uint8_t        conn_param_get_will_flag(conn_param *cparam);
 NNG_DECL uint8_t        conn_param_get_will_qos(conn_param *cparam);
 NNG_DECL uint8_t        conn_param_get_will_retain(conn_param *cparam);
-NNG_DECL uint8_t        conn_param_get_protover(conn_param *cparam);
 NNG_DECL uint16_t       conn_param_get_keepalive(conn_param *cparam);
-NNG_DECL uint32_t       conn_param_get_clientid_len(conn_param *cparam);
+NNG_DECL uint8_t        conn_param_get_protover(conn_param *cparam);
 NNG_DECL void          *conn_param_get_qos_db(conn_param *cparam);
-NNG_DECL char          *conn_param_get_ip_addr_v4(conn_param *cparam);
+NNG_DECL void          *conn_param_get_ip_addr_v4(conn_param *cparam);
 NNG_DECL void          *conn_param_get_property(conn_param *cparam);
 NNG_DECL void          *conn_param_get_will_property(conn_param *cparam);
 NNG_DECL void           conn_param_set_qos_db(conn_param *cparam, void *);
 NNG_DECL void           conn_param_set_clientid(
               conn_param *cparam, const char *clientid);
-NNG_DECL void           conn_param_set_username(
-              conn_param *cparam, const char *username);
-NNG_DECL void           conn_param_set_password(
-              conn_param *cparam, const char *password);
 NNG_DECL void        conn_param_set_proto_ver(conn_param *cparam, uint8_t ver);
 NNG_DECL uint64_t    conn_param_get_will_delay_timestamp(conn_param *cparam);
 NNG_DECL uint64_t    conn_param_get_will_mexp(conn_param *cparam);
-NNG_DECL void        nng_msg_set_proto_data(nng_msg *m, void *ops, void *data);
+NNG_DECL void       *nng_msg_proto_get_property(nng_msg *m);
 NNG_DECL void       *nng_msg_get_proto_data(nng_msg *m);
 NNG_DECL conn_param *nng_pipe_cparam(nng_pipe p);
 NNG_DECL bool        nng_pipe_status(nng_pipe p);
-NNG_DECL int 		 nng_dialer_off(nng_dialer did);
 
 NNG_DECL void nng_taskq_setter(int num_taskq_threads, int max_taskq_threads);
 
@@ -1701,92 +1460,6 @@ NNG_DECL nng_msg **nng_mqtt_qos_db_find_retain(void *, const char *);
 
 #endif
 
-
-// Return an absolute time from some arbitrary point.  The value is
-// provided in milliseconds, and is of limited resolution based on the
-// system clock.  (Do not use it for fine-grained performance measurements.)
-NNG_DECL nng_time nng_clock(void);
-
-// Sleep for specified msecs.
-NNG_DECL void nng_msleep(nng_duration);
-
-// nng_random returns a "strong" (cryptographic sense) random number.
-NNG_DECL uint32_t nng_random(void);
-
-// nng_socket_pair is used to create a bound pair of file descriptors
-// typically using the socketpair() call.  The descriptors are backed
-// by reliable, bidirectional, byte streams.  This will return NNG_ENOTSUP
-// if the platform lacks support for this.  The argument is a pointer
-// to an array of file descriptors (or HANDLES or similar).
-NNG_DECL int nng_socket_pair(int[2]);
-
-// Multithreading and synchronization functions.
-
-// nng_thread is a handle to a "thread", which may be a real system
-// thread, or a coroutine on some platforms.
-typedef struct nng_thread nng_thread;
-
-// Create and start a thread.  Note that on some platforms, this might
-// actually be a coroutine, with limitations about what system APIs
-// you can call.  Therefore, these threads should only be used with the
-// I/O APIs provided by nng.  The thread runs until completion.
-NNG_DECL int nng_thread_create(nng_thread **, void (*)(void *), void *);
-
-// Set the thread name.  Support for this is platform specific and varies.
-// It is intended to provide information for use when debugging applications,
-// and not for programmatic use beyond that.
-NNG_DECL void nng_thread_set_name(nng_thread *, const char *);
-
-// Destroy a thread (waiting for it to complete.)  When this function
-// returns all resources for the thread are cleaned up.
-NNG_DECL void nng_thread_destroy(nng_thread *);
-
-// nng_mtx represents a mutex, which is a simple, non-reentrant, boolean lock.
-typedef struct nng_mtx nng_mtx;
-
-// nng_mtx_alloc allocates a mutex structure.
-NNG_DECL int nng_mtx_alloc(nng_mtx **);
-
-// nng_mtx_free frees the mutex.  It must not be locked.
-NNG_DECL void nng_mtx_free(nng_mtx *);
-
-// nng_mtx_lock locks the mutex; if it is already locked it will block
-// until it can be locked.  If the caller already holds the lock, the
-// results are undefined (a panic may occur).
-NNG_DECL void nng_mtx_lock(nng_mtx *);
-
-// nng_mtx_unlock unlocks a previously locked mutex.  It is an error to
-// call this on a mutex which is not owned by caller.
-NNG_DECL void nng_mtx_unlock(nng_mtx *);
-
-// nng_cv is a condition variable.  It is always allocated with an
-// associated mutex, which must be held when waiting for it, or
-// when signaling it.
-typedef struct nng_cv nng_cv;
-
-NNG_DECL int nng_cv_alloc(nng_cv **, nng_mtx *);
-
-// nng_cv_free frees the condition variable.
-NNG_DECL void nng_cv_free(nng_cv *);
-
-// nng_cv_wait waits until the condition variable is "signaled".
-NNG_DECL void nng_cv_wait(nng_cv *);
-
-// nng_cv_until waits until either the condition is signaled, or
-// the timeout expires.  It returns NNG_ETIMEDOUT in that case.
-NNG_DECL int nng_cv_until(nng_cv *, nng_time);
-
-// nng_cv_wake wakes all threads waiting on the condition.
-NNG_DECL void nng_cv_wake(nng_cv *);
-
-// nng_cv_wake1 wakes only one thread waiting on the condition.  This may
-// reduce the thundering herd problem, but care must be taken to ensure
-// that no waiter starves forever.
-NNG_DECL void nng_cv_wake1(nng_cv *);
-
-// New URL accessors for endpoints - from NNG 2.0.
-NNG_DECL int nng_dialer_get_url(nng_dialer, const nng_url **);
-NNG_DECL int nng_listener_get_url(nng_listener, const nng_url **);
 
 #ifdef __cplusplus
 }
