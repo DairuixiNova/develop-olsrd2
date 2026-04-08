@@ -79,17 +79,18 @@ function getNanoMQPath() {
       conf: path.join(nanomqBase, "windows", "config", "nanomq.conf")
     };
   } else {
-    // Linux 路径结构 (后续适配)
+    // Linux 路径结构
     const arch = execSync("uname -m").toString().trim();
     const archMap = {
-      "x86_64": "x64",
+      "x86_64": "amd64",
       "aarch64": "arm64",
-      "armv7l": "arm"
+      "arm64": "arm64",
+      "armv7l": "arm64"
     };
-    const linuxArch = archMap[arch] || "x64";
+    const linuxArch = archMap[arch] || arch;
     return {
       bin: path.join(nanomqBase, "linux", linuxArch, "bin", "nanomq"),
-      conf: path.join(nanomqBase, "linux", linuxArch, "config", "nanomq.conf")
+      conf: path.join(nanomqBase, "linux", linuxArch, "bin", "nanomq.conf")
     };
   }
 }
@@ -304,6 +305,9 @@ function startNanoMQ() {
 
   if (!existsSync(bin)) {
     console.error(`[nanomq] nanomq not found at: ${bin}`);
+    console.error(`[nanomq] Please run the install script first:`);
+    console.error(`[nanomq]   cd ${path.join(workspaceRoot, "scripts")}`);
+    console.error(`[nanomq]   bash install_nanomq_linux.sh`);
     return null;
   }
 
@@ -319,11 +323,11 @@ function startNanoMQ() {
     });
     child.unref();
   } else {
-    // Linux: Direct spawn detached
-    const child = spawn(bin, ["start", "--conf", conf], {
+    // Linux: Use nohup to run in background
+    const child = spawn("nohup", [bin, "start", "--conf", conf], {
       detached: true,
       stdio: "ignore",
-      shell: false
+      shell: true
     });
     child.unref();
   }

@@ -71,6 +71,10 @@ async function syncCurrentClientsFromApi() {
 
 // 处理 $SYS 主题消息
 function handleSysMessage(topic, payload) {
+  // NanoMQ 发布的主题格式:
+  // - $SYS/brokers/connected    - 客户端连接
+  // - $SYS/brokers/disconnected - 客户端断开
+  let clientId;
   let data;
 
   try {
@@ -81,10 +85,15 @@ function handleSysMessage(topic, payload) {
     return;
   }
 
-  // 匹配 $SYS/brokers/connected
-  if (topic === '$SYS/brokers/connected') {
+  if (topic.endsWith('/connected')) {
+    // 客户端上线
+    clientId = data.client_id;
+    if (!clientId) {
+      console.log(`[MQTT Client] Missing client_id in connected message`);
+      return;
+    }
     upsertClient({
-      client_id: data.client_id,
+      client_id: clientId,
       username: data.username || '-',
       ip: data.IPv4 || '-',
       connectedAt: data.ts || Date.now(),
@@ -92,17 +101,20 @@ function handleSysMessage(topic, payload) {
       proto_name: data.proto_name,
       proto_ver: data.proto_ver
     });
-    console.log(`[MQTT Client] Client connected: ${data.client_id} (${data.IPv4 || '-'})`);
-    return;
-  }
-
-  // 匹配 $SYS/brokers/disconnected
-  if (topic === '$SYS/brokers/disconnected') {
-    const removed = removeClient(data.client_id);
-    if (removed) {
-      console.log(`[MQTT Client] Client disconnected: ${data.client_id}`);
+    console.log(`[MQTT Client] Client online: ${clientId} (${data.IPv4 || '-'})`);
+  } else if (topic.endsWith('/disconnected')) {
+    // 客户端下线
+    clientId = data.client_id;
+    if (!clientId) {
+      console.log(`[MQTT Client] Missing client_id in disconnected message`);
+      return;
     }
-    return;
+    const removed = removeClient(clientId);
+    if (removed) {
+      console.log(`[MQTT Client] Client offline: ${clientId}`);
+    }
+  } else {
+    console.log(`[MQTT Client] Unknown SYS topic: ${topic}`);
   }
 }
 
@@ -125,7 +137,7 @@ export function startMqttClient() {
     console.log('[MQTT Client] Connected to broker');
     connected = true;
 
-    // 订阅 $SYS/brokers/# (匹配 connected 和 disconnected)
+    // 订阅 $SYS 主题 (NanoMQ 使用 $SYS/brokers/connected 和 $SYS/brokers/disconnected)
     client.subscribe('$SYS/brokers/#', { qos: 2 }, (err) => {
       if (err) {
         console.error('[MQTT Client] Subscribe error:', err);
