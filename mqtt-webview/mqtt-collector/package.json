@@ -1,0 +1,16 @@
+{
+  "name": "mqtt-collector",
+  "version": "1.0.0",
+  "description": "MQTT Broker stats collector with JSON file storage",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "axios": "^1.6.0",
+    "express": "^4.18.2",
+    "mqtt": "^5.0.0"
+  }
+}
