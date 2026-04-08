@@ -827,7 +827,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="scss">
-@use '../styles/dashboard.scss';
+@use './styles/dashboard.scss';
 
 .narrowband-dashboard {
   min-height: 100vh;

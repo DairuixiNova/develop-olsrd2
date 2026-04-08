@@ -7,6 +7,7 @@
     "broadband-webview/server",
     "broadband-webview/web",
     "narrowband-webview",
+    "narrowband-webview/web",
     "mqtt-webview/frontend",
     "mqtt-webview/mqtt-collector",
     "unified-webview"
