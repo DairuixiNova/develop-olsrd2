@@ -17,16 +17,23 @@
         >
           窄带监测
         </RouterLink>
+        <RouterLink
+          to="/mqtt"
+          class="mode-switch-item"
+          :class="{ active: isMqtt }"
+        >
+          MQTT监控
+        </RouterLink>
       </nav>
     </header>
 
-    <Transition name="mode-fade">
-      <RouterView v-slot="{ Component }">
-        <KeepAlive :include="['BroadbandDashboard', 'NarrowbandDashboard']">
+    <RouterView v-slot="{ Component }">
+      <Transition name="mode-fade">
+        <KeepAlive :include="['BroadbandDashboard', 'NarrowbandDashboard', 'MqttDashboard']">
           <component :is="Component" />
         </KeepAlive>
-      </RouterView>
-    </Transition>
+      </Transition>
+    </RouterView>
     <ErrorDisplay :error="globalError" @close="clearError" />
   </div>
 </template>
@@ -42,6 +49,7 @@ const route = useRoute();
 //20260402新增：统一入口提供宽带/窄带快速切换，不改动各页面内部原始样式
 const isBroadband = computed(() => route.path.startsWith("/broadband") || route.path === "/");
 const isNarrowband = computed(() => route.path.startsWith("/narrowband"));
+const isMqtt = computed(() => route.path.startsWith("/mqtt"));
 
 //20260402新增：统一壳提供宽带页面所需的全局错误注入，避免迁移后 inject 失效
 function setError(error) {

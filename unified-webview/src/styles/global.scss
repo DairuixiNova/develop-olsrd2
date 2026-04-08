@@ -1,5 +1,15 @@
 @use "sass:color";
 
+// Element Plus 深色模式 CSS 变量
+html.dark {
+  --el-bg-color: #0a0e27;
+  --el-bg-color-page: #0a0e27;
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-header-bg-color: #1a1f4e;
+  --el-fill-color-blank: transparent;
+}
+
 // 深色主题样式
 $bg-primary: #0a0e27;
 $bg-secondary: #1a1f4e;

@@ -11,6 +11,11 @@ package-lock.json
 */dist-srv/
 
 # ===========================================
+# tmporary files
+# ===========================================
+tmp/
+
+# ===========================================
 # Vite dev server cache
 # ===========================================
 */node_modules/.vite/
@@ -55,4 +60,9 @@ broadband-webview/zlmediakit/src/
 # vcpkg - C/C++ package manager (downloadable)
 # ===========================================
 scripts/vcpkg/
+
+# ===========================================
+# Stats Collector data (runtime cache)
+# ===========================================
+mqtt-webview/mqtt-collector/data/
 

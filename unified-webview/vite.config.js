@@ -68,6 +68,18 @@ export default defineConfig({
       "/hls": {
         target: "http://127.0.0.1:8082",
         changeOrigin: true
+      },
+      "/api/v4": {
+        target: "http://127.0.0.1:8085",
+        changeOrigin: true
+      },
+      "/api/stats": {
+        target: "http://127.0.0.1:8090",
+        changeOrigin: true
+      },
+      "/api/clients": {
+        target: "http://127.0.0.1:8090",
+        changeOrigin: true
       }
     }
   }

@@ -13,7 +13,8 @@ const mode = process.argv[2]?.toLowerCase();
 const logFilter = {
   'bb': ['broadband-server', 'unified-web'],
   'nb': ['narrowband-server', 'unified-web'],
-  undefined: ['broadband-server', 'narrowband-server', 'unified-web']
+  'mqtt': ['nanomq', 'unified-web'],
+  undefined: ['broadband-server', 'narrowband-server', 'nanomq', 'unified-web']
 };
 const allowedLogKeys = logFilter[mode] ?? logFilter[undefined];
 
@@ -34,6 +35,10 @@ const broadbandServerCwd = resolveExistingPath([
 const narrowbandServerCwd = resolveExistingPath([
   path.join(workspaceRoot, "narrowband-webview"),
   path.join(workspaceRoot, "narrow-band webview")
+]);
+
+const mqttCollectorCwd = resolveExistingPath([
+  path.join(workspaceRoot, "mqtt-webview", "mqtt-collector")
 ]);
 
 const unifiedWebCwd = resolveExistingPath([
@@ -64,6 +69,31 @@ function getZlMediaKitPath() {
   return path.join(workspaceRoot, "broadband-webview", "zlmediakit", "linux", linuxArch, "MediaServer");
 }
 
+// NanoMQ 路径
+function getNanoMQPath() {
+  const nanomqBase = path.join(workspaceRoot, "mqtt-webview", "nanomq");
+
+  if (isWin) {
+    return {
+      bin: path.join(nanomqBase, "windows", "bin", "nanomq.exe"),
+      conf: path.join(nanomqBase, "windows", "config", "nanomq.conf")
+    };
+  } else {
+    // Linux 路径结构 (后续适配)
+    const arch = execSync("uname -m").toString().trim();
+    const archMap = {
+      "x86_64": "x64",
+      "aarch64": "arm64",
+      "armv7l": "arm"
+    };
+    const linuxArch = archMap[arch] || "x64";
+    return {
+      bin: path.join(nanomqBase, "linux", linuxArch, "bin", "nanomq"),
+      conf: path.join(nanomqBase, "linux", linuxArch, "config", "nanomq.conf")
+    };
+  }
+}
+
 const isWin = process.platform === "win32";
 
 const services = [
@@ -76,6 +106,11 @@ const services = [
     key: "narrowband-server",
     cwd: narrowbandServerCwd,
     script: "dev:integrated"
+  },
+  {
+    key: "nanomq",
+    cwd: mqttCollectorCwd,
+    script: "start"
   },
   {
     key: "unified-web",
@@ -175,6 +210,19 @@ function shutdown(code = 0) {
     } catch {}
   }
 
+  // Kill NanoMQ
+  if (isWin) {
+    try {
+      execSync("taskkill /F /IM nanomq.exe", { stdio: "ignore" });
+      console.log("[nanomq] stopped");
+    } catch {}
+  } else {
+    try {
+      execSync("pkill -f nanomq", { stdio: "ignore" });
+      console.log("[nanomq] stopped");
+    } catch {}
+  }
+
   for (const child of children) {
     killChild(child);
   }
@@ -185,10 +233,14 @@ function printBanner() {
   const lanIps = getLanIps();
   console.log("[unified] unified visualization platform startup");
   console.log("[unified] expected endpoints:");
-  console.log("[unified] zlmediakit      : http://127.0.0.1:8082 (media server)");
-  console.log("[unified] broadband api   : http://127.0.0.1:8080/api/health");
-  console.log("[unified] narrowband api  : http://127.0.0.1:8081/health");
-  console.log("[unified] unified frontend: http://127.0.0.1:5174/");
+  console.log("[unified] zlmediakit       : http://127.0.0.1:8082 (media server)");
+  console.log("[unified] broadband api    : http://127.0.0.1:8080/api/health");
+  console.log("[unified] narrowband api    : http://127.0.0.1:8081/health");
+  console.log("[unified] nanomq http api   : http://127.0.0.1:8085/api/v4");
+  console.log("[unified] nanomq mqtt/ws   : ws://127.0.0.1:8083/mqtt");
+  console.log("[unified] mqtt-collector  : http://127.0.0.1:8090");
+  console.log("[unified] unified frontend : http://127.0.0.1:5174/");
+  console.log("[unified]   └── mqtt      : http://127.0.0.1:5174/mqtt");
   if (lanIps.length > 0) {
     for (const ip of lanIps) {
       console.log(`[unified] lan frontend    : http://${ip}:5174/`);
@@ -247,6 +299,38 @@ function startZLMediaKit() {
   return { pid: 0 }; // dummy for children array
 }
 
+function startNanoMQ() {
+  const { bin, conf } = getNanoMQPath();
+
+  if (!existsSync(bin)) {
+    console.error(`[nanomq] nanomq not found at: ${bin}`);
+    return null;
+  }
+
+  console.log(`[nanomq] Starting NanoMQ from: ${bin}`);
+  console.log(`[nanomq] Using config: ${conf}`);
+
+  if (isWin) {
+    // Windows: Spawn nanomq directly, detached
+    const child = spawn(bin, ["start", "--conf", conf], {
+      detached: true,
+      stdio: "ignore",
+      shell: false
+    });
+    child.unref();
+  } else {
+    // Linux: Direct spawn detached
+    const child = spawn(bin, ["start", "--conf", conf], {
+      detached: true,
+      stdio: "ignore",
+      shell: false
+    });
+    child.unref();
+  }
+
+  return { pid: 0 }; // dummy for children array
+}
+
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
 
@@ -256,7 +340,11 @@ printBanner();
 const zlmChild = startZLMediaKit();
 if (zlmChild) children.push(zlmChild);
 
-// Wait for ZLMediaKit to start before launching other services
+// Start NanoMQ
+const nanomqChild = startNanoMQ();
+if (nanomqChild) children.push(nanomqChild);
+
+// Wait for services to start before launching other services
 await new Promise(resolve => setTimeout(resolve, 3000));
 
 for (const service of services) {
