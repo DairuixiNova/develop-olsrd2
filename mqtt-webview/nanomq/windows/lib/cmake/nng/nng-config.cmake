@@ -33,7 +33,7 @@ endmacro()
 ####################################################################################
 
 set(NNG_MAJOR_VERSION "1")
-set(NNG_MINOR_VERSION "11")
+set(NNG_MINOR_VERSION "6")
 set(NNG_PATCH_VERSION "0")
 
 set_and_check(NNG_INCLUDE_DIRS "${PACKAGE_PREFIX_DIR}/include/nng")

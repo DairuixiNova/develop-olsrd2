@@ -71,14 +71,6 @@ async function syncCurrentClientsFromApi() {
 
 // 处理 $SYS 主题消息
 function handleSysMessage(topic, payload) {
-  // 匹配 $SYS/brokers/client_status/{client_id}
-  const match = topic.match(/^\$SYS\/brokers\/client_status\/(.+)$/);
-  if (!match) {
-    console.log(`[MQTT Client] Topic did not match pattern: ${topic}`);
-    return;
-  }
-
-  const clientId = match[1];
   let data;
 
   try {
@@ -89,10 +81,10 @@ function handleSysMessage(topic, payload) {
     return;
   }
 
-  if (data.status === 'online') {
-    // 客户端上线 (来自 MQTT $SYS 消息)
+  // 匹配 $SYS/brokers/connected
+  if (topic === '$SYS/brokers/connected') {
     upsertClient({
-      client_id: clientId,
+      client_id: data.client_id,
       username: data.username || '-',
       ip: data.IPv4 || '-',
       connectedAt: data.ts || Date.now(),
@@ -100,13 +92,17 @@ function handleSysMessage(topic, payload) {
       proto_name: data.proto_name,
       proto_ver: data.proto_ver
     });
-    console.log(`[MQTT Client] Client online: ${clientId} (${data.IPv4 || '-'})`);
-  } else if (data.status === 'offline') {
-    // 客户端下线
-    const removed = removeClient(clientId);
+    console.log(`[MQTT Client] Client connected: ${data.client_id} (${data.IPv4 || '-'})`);
+    return;
+  }
+
+  // 匹配 $SYS/brokers/disconnected
+  if (topic === '$SYS/brokers/disconnected') {
+    const removed = removeClient(data.client_id);
     if (removed) {
-      console.log(`[MQTT Client] Client offline: ${clientId}`);
+      console.log(`[MQTT Client] Client disconnected: ${data.client_id}`);
     }
+    return;
   }
 }
 
@@ -129,12 +125,12 @@ export function startMqttClient() {
     console.log('[MQTT Client] Connected to broker');
     connected = true;
 
-    // 订阅 $SYS 主题
-    client.subscribe('$SYS/brokers/client_status/#', { qos: 2 }, (err) => {
+    // 订阅 $SYS/brokers/# (匹配 connected 和 disconnected)
+    client.subscribe('$SYS/brokers/#', { qos: 2 }, (err) => {
       if (err) {
         console.error('[MQTT Client] Subscribe error:', err);
       } else {
-        console.log('[MQTT Client] Subscribed to $SYS/brokers/client_status/#');
+        console.log('[MQTT Client] Subscribed to $SYS/brokers/#');
       }
     });
 

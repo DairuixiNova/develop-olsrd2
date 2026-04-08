@@ -4,9 +4,9 @@
 #include "nng/supplemental/nanolib/conf.h"
 #include "nng/nng.h"
 
-#define HOOK_IPC_URL "ipc:///tmp/nanomq_hook.ipc"
+#define WEB_HOOK_INPROC_URL "inproc://webhook"
 
-extern int start_hook_service(conf *conf);
-extern int stop_hook_service(void);
+extern int start_webhook_service(conf *conf);
+extern int stop_webhook_service(void);
 
 #endif
