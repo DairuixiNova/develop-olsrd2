@@ -1,0 +1,452 @@
+<html>
+<body>
+<pre>
+<h1>�Vision Build Log</h1>
+<h2>Tool Versions:</h2>
+IDE-Version: ��Vision V5.24.2.0
+Copyright (C) 2017 ARM Ltd and ARM Germany GmbH. All rights reserved.
+License Information: 1212 2213, 411, LIC=X96CK-ZW0VP-NNNAF-6PRCY-TD5AI-SSK5L
+ 
+Tool Versions:
+Toolchain:       MDK-ARM Plus  Version: 5.24.1
+Toolchain Path:  C:\Keil_v5\ARM\ARMCC\Bin
+C Compiler:      Armcc.exe V5.06 update 5 (build 528)
+Assembler:       Armasm.exe V5.06 update 5 (build 528)
+Linker/Locator:  ArmLink.exe V5.06 update 5 (build 528)
+Library Manager: ArmAr.exe V5.06 update 5 (build 528)
+Hex Converter:   FromElf.exe V5.06 update 5 (build 528)
+CPU DLL:         SARMCM3.DLL V5.24.1
+Dialog DLL:      DCM.DLL V1.16.0.0
+Target DLL:      STLink\ST-LINKIII-KEIL_SWO.dll V3.0.1.0
+Dialog DLL:      TCM.DLL V1.32.0.0
+ 
+<h2>Project:</h2>
+e:\JAY�ı���ѧϰ\�������ѧϰ\������\71_V19_F407LearningVer_Latest\71_V19_F407LearningVer_AP1\USER\template.uvprojx
+Project File Date:  04/01/2026
+
+<h2>Output:</h2>
+*** Using Compiler 'V5.06 update 5 (build 528)', folder: 'C:\Keil_v5\ARM\ARMCC\Bin'
+Rebuild target 'template'
+assembling startup_stm32f40_41xxx.s...
+compiling system_stm32f4xx.c...
+compiling contiki-main.c...
+..\contiki\cpu\debug-uart.h(25): warning:  #1295-D: Deprecated declaration dbg_drain - give arg types
+  dbg_drain();
+contiki-main.c(85): warning:  #223-D: function "ethernet_init" declared implicitly
+  		ethernet_init();
+contiki-main.c(104): warning:  #111-D: statement is unreachable
+  	return 0;
+contiki-main.c(54): warning:  #177-D: variable "buf"  was declared but never referenced
+  static char buf[100];
+contiki-main.c: 4 warnings, 0 errors
+compiling misc.c...
+compiling stm32f4xx_dbgmcu.c...
+compiling stm32f4xx_crc.c...
+compiling stm32f4xx_dac.c...
+compiling stm32f4xx_cryp_tdes.c...
+compiling stm32f4xx_cryp_des.c...
+compiling stm32f4xx_cryp.c...
+compiling stm32f4xx_it.c...
+compiling stm32f4xx_cryp_aes.c...
+compiling stm32f4xx_can.c...
+compiling stm32f4xx_adc.c...
+compiling stm32f4xx_dcmi.c...
+compiling stm32f4xx_dma.c...
+compiling stm32f4xx_dma2d.c...
+compiling stm32f4xx_exti.c...
+compiling stm32f4xx_flash.c...
+compiling stm32f4xx_flash_ramfunc.c...
+compiling stm32f4xx_gpio.c...
+compiling stm32f4xx_hash.c...
+compiling stm32f4xx_hash_md5.c...
+compiling stm32f4xx_hash_sha1.c...
+compiling stm32f4xx_i2c.c...
+compiling stm32f4xx_iwdg.c...
+compiling stm32f4xx_ltdc.c...
+compiling stm32f4xx_pwr.c...
+compiling stm32f4xx_rcc.c...
+compiling stm32f4xx_rng.c...
+compiling stm32f4xx_rtc.c...
+compiling stm32f4xx_sai.c...
+compiling stm32f4xx_sdio.c...
+compiling stm32f4xx_spi.c...
+compiling stm32f4xx_syscfg.c...
+compiling stm32f4xx_tim.c...
+compiling stm32f4xx_usart.c...
+compiling stm32f4xx_wwdg.c...
+compiling stm32f4xx_fsmc.c...
+compiling bsp_SysTick.c...
+compiling delay.c...
+compiling usart1.c...
+..\SYSTEM\usart1\usart1.c(772): warning:  #177-D: variable "_i"  was declared but never referenced
+  	uint16_t _i;
+..\SYSTEM\usart1\usart1.c(872): warning:  #167-D: argument of type "u8 *" is incompatible with parameter of type "const char *"
+  	if(strstr(strEsp8266_Fram_Record .Data_RX_BUF,"+IPD"))
+..\SYSTEM\usart1\usart1.c(27): warning:  #550-D: variable "ESP8266_init_flag"  was set but never used
+  static uint8_t ESP8266_init_flag=0; //ESP8266初始化标志位
+..\SYSTEM\usart1\usart1.c: 3 warnings, 0 errors
+compiling sys.c...
+compiling LED.c...
+compiling key.c...
+compiling lcd.c...
+compiling spi.c...
+compiling AES.c...
+..\HARDWARE\AES128\AES.c(296): warning:  #177-D: variable "out"  was declared but never referenced
+      uint8_t out[BLOCKSIZE] = {0};
+..\HARDWARE\AES128\AES.c(350): warning:  #177-D: variable "out"  was declared but never referenced
+      uint8_t out[BLOCKSIZE] = {0};
+..\HARDWARE\AES128\AES.c: 2 warnings, 0 errors
+compiling modbus.c...
+..\HARDWARE\MODBUS_SLAVE\modbus.c(482): warning:  #177-D: variable "i"  was declared but never referenced
+  	int i;
+..\HARDWARE\MODBUS_SLAVE\modbus.c(573): warning:  #177-D: variable "temp"  was declared but never referenced
+  	linkaddr_t temp;
+..\HARDWARE\MODBUS_SLAVE\modbus.c(660): warning:  #167-D: argument of type "void (*)(void)" is incompatible with parameter of type "void (*)(void *)"
+  	ctimer_set(&node_list_show_et,
+OOT_NODE_INFO_LIST_SHOW_DATA*
+LOCK_SECOND,Node_Info_list_old_show,
+ULL);
+..\HARDWARE\MODBUS_SLAVE\modbus.c(689): warning:  #167-D: argument of type "void (*)(void)" is incompatible with parameter of type "void (*)(void *)"
+  	ctimer_set(&node_list_show_et,
+OOT_NODE_INFO_LIST_SHOW_DATA*
+LOCK_SECOND,Node_Info_list_old_show,
+ULL);
+..\HARDWARE\MODBUS_SLAVE\modbus.c(924): warning:  #167-D: argument of type "uint8_t *" is incompatible with parameter of type "const char *"
+  				ethernet_Status_Data_upload((uint8_t *)status_buf, strlen(status_buf), &Mount_Node_Info_list[i].Node_addr);
+..\HARDWARE\MODBUS_SLAVE\modbus.c(1112): warning:  #167-D: argument of type "uint8_t *" is incompatible with parameter of type "const char *"
+  	ethernet_Status_Data_upload((uint8_t *)status_buf, strlen(status_buf), &Mount_Node_Info_list[index].Node_addr);
+..\HARDWARE\MODBUS_SLAVE\modbus.c(1133): warning:  #177-D: variable "i"  was declared but never referenced
+  	static int i;
+..\HARDWARE\MODBUS_SLAVE\modbus.c(1134): warning:  #550-D: variable "firsttime_comein"  was set but never used
+  	static int firsttime_comein;
+..\HARDWARE\MODBUS_SLAVE\modbus.c(1135): warning:  #550-D: variable "This_ID_retry_times"  was set but never used
+  	static int This_ID_retry_times;
+..\HARDWARE\MODBUS_SLAVE\modbus.c(1136): warning:  #177-D: variable "buf"  was declared but never referenced
+  	static u8 buf[BLOCKSIZE];
+..\HARDWARE\MODBUS_SLAVE\modbus.c(1138): warning:  #177-D: variable "netconfig_et"  was declared but never referenced
+  	static struct etimer netconfig_et;
+..\HARDWARE\MODBUS_SLAVE\modbus.c(1567): warning:  #111-D: statement is unreachable
+  	free_ThreadStatus(Root_topology_Polling_threadstatus); // 标识线程为结束状�?
+..\HARDWARE\MODBUS_SLAVE\modbus.c(2617): warning:  #223-D: function "ethernet_init" declared implicitly
+  			ethernet_init();
+..\HARDWARE\MODBUS_SLAVE\modbus.c(468): warning:  #177-D: function "batch_send_cb"  was declared but never referenced
+  static int batch_send_cb(const uint8_t *buf, uint16_t len, const linkaddr_t *to)
+..\HARDWARE\MODBUS_SLAVE\modbus.c(1130): warning:  #177-D: variable "Node_response_ct"  was declared but never referenced
+  static struct ctimer Node_response_ct;
+..\HARDWARE\MODBUS_SLAVE\modbus.c(1184): warning:  #177-D: variable "msg"  was declared but never referenced
+  static struct ESP_message* msg;
+..\HARDWARE\MODBUS_SLAVE\modbus.c: 16 warnings, 0 errors
+compiling nullradio.c...
+..\HARDWARE\SX1278\nullradio.c(155): warning:  #223-D: function "prepare" declared implicitly
+  	prepare(ack_frame, 6);
+..\HARDWARE\SX1278\nullradio.c(160): warning:  #223-D: function "transmitt" declared implicitly
+  	transmitt(&nt, 6);
+..\HARDWARE\SX1278\nullradio.c(358): warning:  #177-D: variable "i"  was declared but never referenced
+  	u16 i = 0;
+..\HARDWARE\SX1278\nullradio.c(359): warning:  #177-D: variable "l"  was declared but never referenced
+  	uint16_t data_len, l;
+..\HARDWARE\SX1278\nullradio.c(360): warning:  #177-D: variable "RFresult"  was declared but never referenced
+  	uint8_t RFresult;
+..\HARDWARE\SX1278\nullradio.c(602): warning:  #177-D: variable "et"  was declared but never referenced
+  	static struct etimer et;
+..\HARDWARE\SX1278\nullradio.c: 6 warnings, 0 errors
+compiling ethernet.c...
+..\HARDWARE\Ethernet\ethernet.c(26): warning:  #167-D: argument of type "void (*)(void)" is incompatible with parameter of type "void (*)(void *)"
+      ctimer_set(&ethernet_timer, 
+LOCK_SECOND * 
+THERNET_CYCLE_TIME, ethernet_cycle_answer, 
+ULL);
+..\HARDWARE\Ethernet\ethernet.c(458): warning:  #550-D: variable "index"  was set but never used
+      int index, i;
+..\HARDWARE\Ethernet\ethernet.c: 2 warnings, 0 errors
+compiling wdg.c...
+compiling stmflash.c...
+..\HARDWARE\STMFLASH\stmflash.c(209): warning:  #177-D: variable "temp_status"  was declared but never referenced
+  	u16 temp_status[1];
+..\HARDWARE\STMFLASH\stmflash.c: 1 warning, 0 errors
+compiling cutdata.c...
+..\HARDWARE\CUTDATA\cutdata.c(95): warning:  #177-D: variable "mask"  was declared but never referenced
+      unsigned char mask = (1 << (8-Bit)) - 1;
+..\HARDWARE\CUTDATA\cutdata.c(353): warning:  #177-D: variable "j"  was declared but never referenced
+      int j=0;
+..\HARDWARE\CUTDATA\cutdata.c(354): warning:  #177-D: variable "n"  was declared but never referenced
+      int n=0;
+..\HARDWARE\CUTDATA\cutdata.c(446): warning:  #223-D: function "memset" declared implicitly
+      memset(&(svr->rtcm),0,sizeof(rtcm_t));
+..\HARDWARE\CUTDATA\cutdata.c(603): warning:  #940-D: missing return statement at end of non-void function "decode_msm5" 
+  }
+..\HARDWARE\CUTDATA\cutdata.c(608): warning:  #177-D: variable "week"  was declared but never referenced
+      u32 ret, week;
+..\HARDWARE\CUTDATA\cutdata.c(627): warning:  #177-D: variable "i"  was declared but never referenced
+      int i = 0;
+..\HARDWARE\CUTDATA\cutdata.c(669): warning:  #940-D: missing return statement at end of non-void function "decoderaw" 
+  }
+..\HARDWARE\CUTDATA\cutdata.c(664): warning:  #550-D: variable "ret"  was set but never used
+      int i,ret=0;
+..\HARDWARE\CUTDATA\cutdata.c: 9 warnings, 0 errors
+compiling NSM_U1.c...
+..\HARDWARE\NSM_U1\NSM_U1.c(490): warning:  #167-D: argument of type "char *" is incompatible with parameter of type "u8 *"
+  			if(NSM_U1_receive_message(strrchr((char*)Usart3_buff,'M'),Recv))
+..\HARDWARE\NSM_U1\NSM_U1.c: 1 warning, 0 errors
+compiling wifi_function.c...
+..\USER\contiki-conf.h(48): warning:  #47-D: incompatible redefinition of macro "RAND_MAX"  (declared at line 129 of "C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdlib.h")
+  #define RAND_MAX 0x7fff
+..\HARDWARE\ESP8266\wifi\wifi_function.c(155): warning:  #550-D: variable "head"  was set but never used
+                      uint16_t head, tail;
+..\HARDWARE\ESP8266\wifi\wifi_function.c(581): warning:  #167-D: argument of type "u8 *" is incompatible with parameter of type "const char *restrict"
+  	sscanf(lenn,"%d",&len);
+..\HARDWARE\ESP8266\wifi\wifi_function.c(1026): warning:  #186-D: pointless comparison of unsigned integer with zero
+      if (payload_len < 0) {
+..\HARDWARE\ESP8266\wifi\wifi_function.c(1607): warning:  #167-D: argument of type "u8 *" is incompatible with parameter of type "const char *"
+        state= (( 
+ool ) strstr ( strEsp8266_Fram_Record .Data_RX_BUF, "OK" )|( bool ) strstr ( strEsp8266_Fram_Record .Data_RX_BUF, "ALREAY CONNECT" ));
+..\HARDWARE\ESP8266\wifi\wifi_function.c(1607): warning:  #167-D: argument of type "u8 *" is incompatible with parameter of type "const char *"
+        state= (( 
+ool ) strstr ( strEsp8266_Fram_Record .Data_RX_BUF, "OK" )|( 
+ool ) strstr ( strEsp8266_Fram_Record .Data_RX_BUF, "ALREAY CONNECT" ));
+..\HARDWARE\ESP8266\wifi\wifi_function.c(1608): warning:  #167-D: argument of type "u8 *" is incompatible with parameter of type "const char *"
+  		if(( 
+ool ) strstr ( strEsp8266_Fram_Record .Data_RX_BUF, "ERROR" ))
+..\HARDWARE\ESP8266\wifi\wifi_function.c(1655): warning:  #167-D: argument of type "u8 *" is incompatible with parameter of type "const char *"
+        state= ( 
+ool ) strstr ( strEsp8266_Fram_Record .Data_RX_BUF, "OK" )||( bool ) strstr ( strEsp8266_Fram_Record .Data_RX_BUF, "ALREAY CONNECT" );
+..\HARDWARE\ESP8266\wifi\wifi_function.c(1655): warning:  #167-D: argument of type "u8 *" is incompatible with parameter of type "const char *"
+        state= ( 
+ool ) strstr ( strEsp8266_Fram_Record .Data_RX_BUF, "OK" )||( 
+ool ) strstr ( strEsp8266_Fram_Record .Data_RX_BUF, "ALREAY CONNECT" );
+..\HARDWARE\ESP8266\wifi\wifi_function.c(1656): warning:  #167-D: argument of type "u8 *" is incompatible with parameter of type "const char *"
+  		if(( 
+ool ) strstr ( strEsp8266_Fram_Record .Data_RX_BUF, "ERROR" ))
+..\HARDWARE\ESP8266\wifi\wifi_function.c(1674): warning:  #167-D: argument of type "u8 *" is incompatible with parameter of type "const char *"
+  	if((strstr(strEsp8266_Fram_Record .Data_RX_BUF,"OK"))!=NULL)
+..\HARDWARE\ESP8266\wifi\wifi_function.c: 11 warnings, 0 errors
+compiling autostart.c...
+compiling timer.c...
+compiling process.c...
+compiling nrf24l01.c...
+compiling batch_agg.c...
+compiling sensor_uart2_receiver.c...
+compiling sensor_protocol.c...
+..\USER\contiki-conf.h(48): warning:  #47-D: incompatible redefinition of macro "RAND_MAX"  (declared at line 129 of "C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdlib.h")
+  #define RAND_MAX 0x7fff
+..\HARDWARE\SENSOR_UART\sensor_protocol.c: 1 warning, 0 errors
+compiling etimer.c...
+compiling ctimer.c...
+compiling rtimer.c...
+compiling procinit.c...
+compiling rtimer-arch.c...
+compiling fifo.c...
+compiling clock.c...
+..\contiki\cpu\debug-uart.h(25): warning:  #1295-D: Deprecated declaration dbg_drain - give arg types
+  dbg_drain();
+..\contiki\cpu\clock.c: 1 warning, 0 errors
+compiling linkaddr.c...
+compiling packetbuf.c...
+Error: C4051E: couldn't write file '..\obj\packetbuf.o': Invalid argument
+compiling sx12xxEiger.c...
+compiling radio.c...
+Error: L6449E: While processing ..\obj\radio.o: I/O error writing file '..\obj\radio.o': Invalid argument
+Finished: 0 information, 0 warning and 1 error messages.
+compiling sx1276-Hal.c...
+compiling sx1276.c...
+..\HARDWARE\SX1278\radio\sx1276.c(97): warning:  #223-D: function "GET_TICK_COUNT" declared implicitly
+      startTick = GET_TICK_COUNT();
+..\HARDWARE\SX1278\radio\sx1276.c: 1 warning, 0 errors
+compiling sx1276-LoRaMisc.c...
+compiling sx1276-LoRa.c...
+compiling sx1276-FskMisc.c...
+..\HARDWARE\SX1278\radio\sx1276-FskMisc.c(488): warning:  #223-D: function "GET_TICK_COUNT" declared implicitly
+      startTick = GET_TICK_COUNT();
+..\HARDWARE\SX1278\radio\sx1276-FskMisc.c: 1 warning, 0 errors
+compiling chameleon.c...
+..\contiki\core\net\rime\chameleon.c(157): error: At end of source:  #5: cannot open source input file "..\obj\chameleon.crf": Invalid argument
+..\contiki\core\net\rime\chameleon.c: 0 warnings, 1 error
+compiling queuebuf.c...
+..\contiki\core\net\queuebuf.c(341): warning:  #177-D: variable "i"  was declared but never referenced
+    uint8_t i;
+..\contiki\core\net\queuebuf.c(478): warning:  #177-D: variable "i"  was declared but never referenced
+    uint8_t i;
+..\contiki\core\net\queuebuf.c(533): error: At end of source:  #5: cannot open source input file "..\obj\queuebuf.crf": Invalid argument
+..\contiki\core\net\queuebuf.c: 2 warnings, 1 error
+compiling chameleon-bitopt.c...
+..\contiki\core\net\rime\chameleon-bitopt.c(397): error: At end of source:  #5: cannot open source input file "..\obj\chameleon-bitopt.crf": Invalid argument
+..\contiki\core\net\rime\chameleon-bitopt.c: 0 warnings, 1 error
+compiling chameleon-raw.c...
+..\contiki\core\net\rime\chameleon-raw.c(111): warning:  #257-D: const variable "addr"  requires an initializer
+        const linkaddr_t addr;
+..\contiki\core\net\rime\chameleon-raw.c(73): warning:  #550-D: variable "bitptr"  was set but never used
+    int byteptr, bitptr, len;
+..\contiki\core\net\rime\chameleon-raw.c(215): error: At end of source:  #5: cannot open source input file "..\obj\chameleon-raw.crf": Invalid argument
+..\contiki\core\net\rime\chameleon-raw.c: 2 warnings, 1 error
+compiling channel.c...
+..\contiki\core\net\rime\channel.c(89): error: At end of source:  #5: cannot open source input file "..\obj\channel.crf": Invalid argument
+..\contiki\core\net\rime\channel.c: 0 warnings, 1 error
+compiling sx1276-Fsk.c...
+..\HARDWARE\SX1278\radio\sx1276-Fsk.c(387): warning:  #223-D: function "round" declared implicitly
+          PacketTimeout = ( uint16_t )( round( ( 8.0 * ( ( double )SX1276FskGetPacketPayloadSize( ) ) / ( double )FskSettings.Bitrate ) * 1000.0 ) + 1.0 );
+..\HARDWARE\SX1278\radio\sx1276-Fsk.c(392): warning:  #223-D: function "GET_TICK_COUNT" declared implicitly
+          Preamble2SyncTimer = RxTimeoutTimer = GET_TICK_COUNT();
+Error: L6449E: While processing ..\obj\sx1276-fsk.o: I/O error writing file '..\obj\sx1276-fsk.o': Invalid argument
+Finished: 0 information, 0 warning and 1 error messages.
+..\HARDWARE\SX1278\radio\sx1276-Fsk.c: 2 warnings, 0 errors
+compiling nullsec.c...
+..\contiki\core\net\llsec\nullsec.c(78): error: At end of source:  #5: cannot open source input file "..\obj\nullsec.crf": Invalid argument
+..\contiki\core\net\llsec\nullsec.c: 0 warnings, 1 error
+compiling nullmac.c...
+compiling nullrdc.c...
+compiling framer-nullmac.c...
+compiling announcement.c...
+compiling netstack.c...
+compiling mac.c...
+compiling mac-sequence.c...
+compiling csma.c...
+compiling abc.c...
+..\contiki\core\net\rime\abc.c(56): warning:  #47-D: incompatible redefinition of macro "PRINTF"  (declared at line 51)
+  #define PRINTF(...) printf(__VA_ARGS__)
+..\contiki\core\net\rime\abc.c: 1 warning, 0 errors
+compiling rime.c...
+compiling contikimac.c...
+..\contiki\core\net\mac\contikimac\contikimac.c(481): warning:  #550-D: variable "packet_seen"  was set but never used
+  	  static uint8_t packet_seen; //标记是否检测到数据�??
+..\contiki\core\net\mac\contikimac\contikimac.c(942): warning:  #223-D: function "srand" declared implicitly
+      srand(clock_time());
+..\contiki\core\net\mac\contikimac\contikimac.c(899): warning:  #177-D: variable "wt"  was declared but never referenced
+      rtimer_clock_t wt;
+..\contiki\core\net\mac\contikimac\contikimac.c(670): warning:  #177-D: variable "j"  was declared but never referenced
+    int j;
+..\contiki\core\net\mac\contikimac\contikimac.c(678): warning:  #177-D: variable "is_known_receiver"  was declared but never referenced
+    uint8_t is_known_receiver = 0;  //?是否知道接收方的相位信息
+..\contiki\core\net\mac\contikimac\contikimac.c(347): warning:  #177-D: function "schedule_powercycle"  was declared but never referenced
+  static void schedule_powercycle(struct rtimer *t, rtimer_clock_t time)
+..\contiki\core\net\mac\contikimac\contikimac.c: 6 warnings, 0 errors
+compiling contikimac-framer.c...
+..\contiki\core\net\mac\contikimac\contikimac-framer.c(127): warning:  #177-D: function "pad"  was declared but never referenced
+  pad(void)
+..\contiki\core\net\mac\contikimac\contikimac-framer.c: 1 warning, 0 errors
+compiling broadcast-announcement.c...
+..\contiki\core\net\rime\broadcast-announcement.c(173): warning:  #167-D: argument of type "void (*)(void)" is incompatible with parameter of type "void (*)(void *)"
+               send_adv, 
+ULL);
+..\contiki\core\net\rime\broadcast-announcement.c: 1 warning, 0 errors
+compiling random.c...
+compiling unicast.c...
+compiling broadcast.c...
+..\contiki\core\net\rime\broadcast.c(78): warning:  #223-D: function "is_ignore_node" declared implicitly
+    if (is_ignore_node(packetbuf_addr(PACKETBUF_ADDR_SENDER)))
+..\contiki\core\net\rime\broadcast.c: 1 warning, 0 errors
+compiling route.c...
+compiling netflood.c...
+compiling multihop.c...
+..\contiki\core\net\rime\multihop.c(90): warning:  #177-D: variable "multihop_et"  was declared but never referenced
+    static struct timer multihop_et;
+..\contiki\core\net\rime\multihop.c: 1 warning, 0 errors
+compiling mmem.c...
+compiling memb.c...
+..\contiki\core\lib\memb.c(100): warning:  #68-D: integer conversion resulted in a change of sign
+    return -1;
+..\contiki\core\lib\memb.c: 1 warning, 0 errors
+compiling route-discovery.c...
+..\contiki\core\net\rime\route-discovery.c(1433): warning:  #167-D: argument of type "void (*)(struct route_discovery_conn *)" is incompatible with parameter of type "void (*)(void *)"
+      ctimer_set(&clear_last_rreq_timer, 
+LOCK_SECOND * 
+AST_RREQ_CLEAR_TIME, clear_last_rreq, c);
+..\contiki\core\net\rime\route-discovery.c(1374): warning:  #177-D: function "check_route_exist"  was declared but never referenced
+  check_route_exist(const linkaddr_t *dest)
+..\contiki\core\net\rime\route-discovery.c: 2 warnings, 0 errors
+compiling list.c...
+compiling ipolite.c...
+compiling mesh.c...
+..\contiki\core\net\rime\mesh.c(313): warning:  #177-D: function "mesh_cancel_pending_for_dest"  was declared but never referenced
+  static void mesh_cancel_pending_for_dest(const linkaddr_t *dest) {
+..\contiki\core\net\rime\mesh.c: 1 warning, 0 errors
+compiling usmart.c...
+..\HARDWARE\USMART\usmart.c(95): warning:  #870-D: invalid multibyte character sequence
+              
+SMART_PRINTF("�?,你可以通过串口助手调用程序里面的任何函�?,并执�?.因此,你可\r\n");
+..\HARDWARE\USMART\usmart.c(95): warning:  #870-D: invalid multibyte character sequence
+              
+SMART_PRINTF("�?,你可以通过串口助手调用程序里面的任何函�?,并执�?.因此,你可\r\n");
+..\HARDWARE\USMART\usmart.c(95): warning:  #870-D: invalid multibyte character sequence
+              
+SMART_PRINTF("�?,你可以通过串口助手调用程序里面的任何函�?,并执�?.因此,你可\r\n");
+..\HARDWARE\USMART\usmart.c(97): warning:  #870-D: invalid multibyte character sequence
+              
+SMART_PRINTF("、函数入口地址等作为参�?),单个函数最多支�?10个输入参�?,并支持\r\n"),
+..\HARDWARE\USMART\usmart.c(97): warning:  #870-D: invalid multibyte character sequence
+              
+SMART_PRINTF("、函数入口地址等作为参�?),单个函数最多支�?10个输入参�?,并支持\r\n"),
+..\HARDWARE\USMART\usmart.c(97): warning:  #870-D: invalid multibyte character sequence
+              
+SMART_PRINTF("、函数入口地址等作为参�?),单个函数最多支�?10个输入参�?,并支持\r\n"),
+..\HARDWARE\USMART\usmart.c(98): warning:  #870-D: invalid multibyte character sequence
+              
+SMART_PRINTF("函数返回值显�?.支持参数显示进制设置功能,支持进制转换功能.\r\n");
+..\HARDWARE\USMART\usmart.c(99): warning:  #870-D: invalid multibyte character sequence
+              
+SMART_PRINTF("技术支�?:www.openedv.com\r\n");
+..\HARDWARE\USMART\usmart.c(100): warning:  #870-D: invalid multibyte character sequence
+              
+SMART_PRINTF("USMART�?7个系统命�?(必须小写):\r\n");
+..\HARDWARE\USMART\usmart.c(100): warning:  #870-D: invalid multibyte character sequence
+              
+SMART_PRINTF("USMART�?7个系统命�?(必须小写):\r\n");
+..\HARDWARE\USMART\usmart.c(107): warning:  #870-D: invalid multibyte character sequence
+              
+SMART_PRINTF("runtime:1,开启函数运行计�?;0,关闭函数运行计时;\r\n\n");
+..\HARDWARE\USMART\usmart.c: 11 warnings, 0 errors
+compiling usmart_config.c...
+compiling dhcp.c...
+..\HARDWARE\Ethernet\Internet\dhcp.c(804): warning:  #111-D: statement is unreachable
+  	    break;
+..\HARDWARE\Ethernet\Internet\dhcp.c: 1 warning, 0 errors
+compiling usmart_str.c...
+compiling serial_control.c...
+compiling usmart_port.c...
+compiling socket.c...
+compiling utility.c...
+..\HARDWARE\Ethernet\W5500\utility.c(19): warning:  #177-D: variable "fac_us"  was declared but never referenced
+  static u8  fac_us=0;																										/*us延时倍乘�?*/
+..\HARDWARE\Ethernet\W5500\utility.c(20): warning:  #177-D: variable "fac_ms"  was declared but never referenced
+  static u16 fac_ms=0;																										/*ms延时倍乘�?*/
+..\HARDWARE\Ethernet\W5500\utility.c: 2 warnings, 0 errors
+compiling w5500.c...
+compiling w5500_conf.c...
+..\HARDWARE\Ethernet\W5500\w5500_conf.c(123): warning:  #870-D: invalid multibyte character sequence
+        
+RINTF(" EEPROM未配�?,使用定义的IP信息配置W5500,并写入EEPROM\r\n");
+..\HARDWARE\Ethernet\W5500\w5500_conf.c(450): warning:  #223-D: function "ee_WriteBytes" declared implicitly
+    ee_WriteBytes(ConfigMsg.mac, dAddr, (uint8)EEPROM_MSG_LEN);
+..\HARDWARE\Ethernet\W5500\w5500_conf.c(462): warning:  #223-D: function "ee_ReadBytes" declared implicitly
+    ee_ReadBytes(EEPROM_MSG.mac, 0, EEPROM_MSG_LEN);
+..\HARDWARE\Ethernet\W5500\w5500_conf.c(474): warning:  #223-D: function "TIM2_Configuration" declared implicitly
+    TIM2_Configuration();                                /* TIM2 定时配置 */
+..\HARDWARE\Ethernet\W5500\w5500_conf.c(475): warning:  #223-D: function "TIM2_NVIC_Configuration" declared implicitly
+    TIM2_NVIC_Configuration();                           /* 定时器的中断优先�? */
+..\HARDWARE\Ethernet\W5500\w5500_conf.c(553): warning:  #870-D: invalid multibyte character sequence
+        
+RINTF("设置DNS服务器为�?%d.%d.%d.%d\r\n",parm[0],parm[1],parm[2],parm[3]);
+..\HARDWARE\Ethernet\W5500\w5500_conf.c: 6 warnings, 0 errors
+compiling udp_demo.c...
+compiling bsp_usart1.c...
+compiling bsp_i2c_ee.c...
+compiling bsp_TiMbase.c...
+compiling bsp_i2c_gpio.c...
+"..\OBJ\template.axf" - 6 Error(s), 100 Warning(s).
+
+<h2>Software Packages used:</h2>
+
+Package Vendor: Keil
+                http://www.keil.com/pack/Keil.STM32F4xx_DFP.2.16.0.pack
+                Keil.STM32F4xx_DFP.2.16.0
+                STMicroelectronics STM32F4 Series Device Support, Drivers and Examples
+
+<h2>Collection of Component include folders:</h2>
+  .\RTE\_template
+  C:\Keil_v5\ARM\PACK\Keil\STM32F4xx_DFP\2.16.0\Drivers\CMSIS\Device\ST\STM32F4xx\Include
+
+<h2>Collection of Component Files used:</h2>
+Target not created.
+Build Time Elapsed:  00:00:17
+</pre>
+</body>
+</html>

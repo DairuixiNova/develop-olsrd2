@@ -1,0 +1,11 @@
+..\obj\process.o: ..\contiki\core\sys\process.c
+..\obj\process.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdio.h
+..\obj\process.o: ..\contiki\core\sys/process.h
+..\obj\process.o: ..\contiki\core\sys/pt.h
+..\obj\process.o: ..\contiki\core\sys/lc.h
+..\obj\process.o: ..\contiki\core\sys/lc-switch.h
+..\obj\process.o: ..\contiki\core\sys/cc.h
+..\obj\process.o: ..\USER\contiki-conf.h
+..\obj\process.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdint.h
+..\obj\process.o: ..\contiki\core\sys/cc-gcc.h
+..\obj\process.o: ..\contiki\core\sys/arg.h

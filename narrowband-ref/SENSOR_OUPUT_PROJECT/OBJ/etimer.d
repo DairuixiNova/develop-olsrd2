@@ -1,0 +1,12 @@
+..\obj\etimer.o: ..\contiki\core\sys\etimer.c
+..\obj\etimer.o: ..\USER\contiki-conf.h
+..\obj\etimer.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdint.h
+..\obj\etimer.o: ..\contiki\core\sys/etimer.h
+..\obj\etimer.o: ..\contiki\core\sys/timer.h
+..\obj\etimer.o: ..\contiki\core\sys/clock.h
+..\obj\etimer.o: ..\contiki\core\sys/process.h
+..\obj\etimer.o: ..\contiki\core\sys/pt.h
+..\obj\etimer.o: ..\contiki\core\sys/lc.h
+..\obj\etimer.o: ..\contiki\core\sys/lc-switch.h
+..\obj\etimer.o: ..\contiki\core\sys/cc.h
+..\obj\etimer.o: ..\contiki\core\sys/cc-gcc.h
