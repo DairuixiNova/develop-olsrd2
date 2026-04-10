@@ -35,6 +35,11 @@
 #define ROOT_ADDR_U8_0 0x01
 #define ROOT_ADDR_U8_1 ROOT_HEAD
 #define ROOT_ADDR_INIT {ROOT_ADDR_U8_0, ROOT_ADDR_U8_1}
+//20260409新增：Root MQTT区域与固定业务主题统一宏，避免各模块分散硬编码
+#define ROOT_MQTT_REGION 1U
+#define ROOT_MQTT_COLLECT_TOPIC "sensor/collect"
+#define ROOT_MQTT_ACK_TOPIC "sensor/ack"
+#define ROOT_MQTT_CONTROL_TOPIC_PREFIX "sensor/control/"
 
 //20260324新增：UART2传感器直连模式，1=UART2接入下级STM32传感器聚合节点（原始WiFi帧直通）
 #ifndef sensor_connect

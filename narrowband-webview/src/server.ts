@@ -10,14 +10,18 @@ import { parseRootUdpFrame } from "./protocol/rootFrame.js";
 import { tryParseJsonPayload } from "./protocol/payloadJson.js";
 import { EventStore } from "./services/stateStore.js";
 import { WsHub } from "./services/wsHub.js";
+import { NarrowbandCacheStore } from "./services/cacheStore.js";
+import { MqttBridge } from "./services/mqttBridge.js";
 import { normalizeFromJson, normalizeUnknown } from "./services/normalizer.js";
 import { registerHttpRoutes } from "./routes/httpRoutes.js";
 import type { BackendStats } from "./types.js";
+import type { NormalizedEvent } from "./types.js";
 import type { JsonParseErrorContext } from "./protocol/payloadJson.js";
 
 const startedAt = Date.now();
 const store = new EventStore(config.historyLimit);
 const hub = new WsHub();
+const cacheStore = new NarrowbandCacheStore();
 
 const stats: BackendStats = {
   udpPackets: 0,
@@ -52,6 +56,7 @@ let udp: dgram.Socket | null = null;
 let udpRestartTimer: NodeJS.Timeout | null = null;
 let restartingUdp = false;
 let shuttingDown = false;
+let mqttBridge: MqttBridge;
 
 type WsSocket = {
   OPEN?: number;
@@ -61,6 +66,54 @@ type WsSocket = {
 };
 
 const app = Fastify({ logger: true });
+
+function isRootSelfEvent(event: NormalizedEvent): boolean {
+  if (event.telemetryType === "camera") {
+    return false;
+  }
+
+  const node = String(event.node ?? "").trim();
+  const root = String(event.root ?? "").trim();
+  return node.length > 0 && root.length > 0 && node === root;
+}
+
+function hasTelemetryMetrics(event: NormalizedEvent): boolean {
+  return Number.isFinite(event.metrics?.temp)
+    || Number.isFinite(event.metrics?.humi)
+    || Number.isFinite(event.metrics?.light);
+}
+
+function isSensorTelemetryEvent(event: NormalizedEvent): boolean {
+  if (event.telemetryType === "camera") {
+    const region = String(event.region ?? "").trim();
+    const cameraId = String(event.cameraId ?? "").trim();
+    return event.source === "json" && hasTelemetryMetrics(event) && /^\d+$/.test(region) && /^\d{5}$/.test(cameraId);
+  }
+
+  return event.source === "json" && hasTelemetryMetrics(event);
+}
+
+function ingestEvent(event: ReturnType<typeof normalizeUnknown>): boolean {
+  if (isRootSelfEvent(event)) {
+    //20260409新增：根节点自环/控制类事件不进入传感器快照，避免1.48误显示为监测节点
+    return false;
+  }
+
+  if (!isSensorTelemetryEvent(event)) {
+    //20260409新增：非传感器遥测（如控制帧/未知帧）不进入节点快照与趋势图
+    return false;
+  }
+
+  stats.lastPacketAt = Date.now();
+  store.push(event);
+  hub.broadcast({ type: "event", data: event });
+  cacheStore.recordTelemetry(event);
+  return true;
+}
+
+mqttBridge = new MqttBridge(app.log, hub, cacheStore, (event) => {
+  ingestEvent(event);
+});
 const currentFile = fileURLToPath(import.meta.url);
 const currentDir = path.dirname(currentFile);
 const frontendDir = path.resolve(currentDir, "../frontend");
@@ -120,15 +173,30 @@ app.get("/assets/app.js", async (_request, reply) => {
 
 app.get(config.wsPath, { websocket: true }, (socket: WsSocket) => {
   hub.addClient(socket);
+  const snapshotEvents = store.snapshot(100).filter((event) => !isRootSelfEvent(event) && isSensorTelemetryEvent(event));
+  const cacheSnapshotEvents = cacheStore.getNodeSnapshot(100).filter((event) => !isRootSelfEvent(event) && isSensorTelemetryEvent(event));
   socket.send(
     JSON.stringify({
       type: "snapshot",
-      data: store.snapshot(100)
+      data: snapshotEvents.length > 0 ? snapshotEvents : cacheSnapshotEvents
     })
   );
 });
 
-await registerHttpRoutes(app, { store, stats, startedAt });
+async function handleAcceptedEvent(event: ReturnType<typeof normalizeUnknown>): Promise<void> {
+  const accepted = ingestEvent(event);
+  if (!accepted) {
+    return;
+  }
+
+  try {
+    await mqttBridge.publishTelemetry(event);
+  } catch (error) {
+    app.log.warn({ error }, "publish telemetry to mqtt failed");
+  }
+}
+
+await registerHttpRoutes(app, { store, cacheStore, mqttBridge, stats, startedAt });
 
 function incrementCounter(name: CounterKey, delta = 1): void {
   const current = stats[name];
@@ -324,8 +392,7 @@ function handleUdpMessage(msg: Buffer, rinfo: dgram.RemoteInfo): void {
       packetLength: msg.length
     };
     const event = normalizeFromJson(jsonFrame, directJson);
-    store.push(event);
-    hub.broadcast({ type: "event", data: event });
+    void handleAcceptedEvent(event);
     return;
   }
 
@@ -359,8 +426,7 @@ function handleUdpMessage(msg: Buffer, rinfo: dgram.RemoteInfo): void {
   if (parsedJson) {
     incrementCounter("jsonPayloads");
     const event = normalizeFromJson(frame, parsedJson);
-    store.push(event);
-    hub.broadcast({ type: "event", data: event });
+    void handleAcceptedEvent(event);
     return;
   } else {
     if (wrappedLooksJson) {
@@ -372,8 +438,7 @@ function handleUdpMessage(msg: Buffer, rinfo: dgram.RemoteInfo): void {
     //20260403新增：旧二进制解析链路下线后，非JSON负载统一按unknown处理并保留payloadHex
     incrementCounter("unknownPayloads");
     const event = normalizeUnknown(frame);
-    store.push(event);
-    hub.broadcast({ type: "event", data: event });
+    void handleAcceptedEvent(event);
     return;
   }
 }
@@ -474,6 +539,8 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
 
   app.log.info({ signal }, "shutdown requested");
   await closeUdpSocket("shutdown");
+  await mqttBridge.stop();
+  cacheStore.close();
   await app.close();
 }
 
@@ -482,6 +549,8 @@ app.addHook("onClose", async () => {
     clearTimeout(udpRestartTimer);
     udpRestartTimer = null;
   }
+  await mqttBridge.stop();
+  cacheStore.close();
   await closeUdpSocket("app-close");
 });
 
@@ -500,4 +569,6 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 
 await app.listen({ host: config.httpHost, port: config.httpPort });
 app.log.info({ httpHost: config.httpHost, httpPort: config.httpPort, wsPath: config.wsPath }, "http/ws server started");
+cacheStore.startCleaner();
+mqttBridge.start();
 startUdpSocket();

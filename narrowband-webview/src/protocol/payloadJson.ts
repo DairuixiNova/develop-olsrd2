@@ -3,6 +3,7 @@ export interface RootJsonPayload {
   ts?: number;
   v?: number;
   fc?: number;
+  region?: number | string;
   root_addr?: string;
   node_addr?: string;
   payload_len?: number;

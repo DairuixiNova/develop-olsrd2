@@ -255,9 +255,10 @@ static uint16_t root_build_sensor_json_payload(const root_upload_item_t *item, u
 
 	//20260401调整：上送JSON精简字段，去除ver/root_addr/tail_hex/payload_len/raw
 	n = snprintf((char *)out, out_size,
-		"{\"ts\":%lu,\"fc\":%u,\"node_addr\":\"%u.%u\",\"sid\":%u,\"metrics\":{%s}}",
+		"{\"ts\":%lu,\"fc\":%u,\"region\":%u,\"node_addr\":\"%u.%u\",\"sid\":%u,\"metrics\":{%s}}",
 		(unsigned long)clock_seconds(),
 		(unsigned)SENSOR_DATA_UPLOAD,
+		(unsigned)ROOT_MQTT_REGION,
 		(unsigned)item->from.u8[0],
 		(unsigned)item->from.u8[1],
 		(unsigned)sid,

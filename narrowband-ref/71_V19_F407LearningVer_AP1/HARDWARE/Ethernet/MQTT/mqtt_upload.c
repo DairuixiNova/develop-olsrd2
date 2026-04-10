@@ -10,15 +10,12 @@
 #include "socket.h"
 #include "w5500_conf.h"
 
-#define MQTT_UPLOAD_DEFAULT_TOPIC "sensor/collect/1/0.0"
+#define MQTT_UPLOAD_DEFAULT_TOPIC ROOT_MQTT_COLLECT_TOPIC
 #define MQTT_UPLOAD_LOCAL_PORT 1883
 #define MQTT_UPLOAD_KEEPALIVE 60
 #define MQTT_UPLOAD_CONNECT_BACKOFF_S 5U
 #define MQTT_UPLOAD_PING_INTERVAL_S (MQTT_UPLOAD_KEEPALIVE / 2U)
-#define MQTT_CONTROL_SUB_TOPIC "sensor/control/#"
-#define MQTT_CONTROL_TOPIC_PREFIX "sensor/control/"
-#define MQTT_ACK_TOPIC_PREFIX "sensor/ack/"
-#define MQTT_TOPIC_FIXED_REGION 1U
+#define MQTT_CONTROL_SUB_TOPIC_MAX_LEN 40U
 #define MQTT_CONTROL_REQ_TIMEOUT_S 8U
 #define MQTT_CONTROL_MAX_RETRY 2U
 #define MQTT_CONTROL_TX_QUEUE_DEPTH 8U
@@ -60,6 +57,7 @@ static uint8_t g_mqtt_connected = 0;
 static uint8_t g_mqtt_subscribed = 0;
 static uint32_t g_mqtt_next_connect_sec = 0U;
 static uint32_t g_mqtt_last_activity_sec = 0xFFFFFFFFUL;
+static char g_mqtt_control_sub_topic[MQTT_CONTROL_SUB_TOPIC_MAX_LEN] = "";
 
 static mqtt_control_request_t g_ctrl_tx_q[MQTT_CONTROL_TX_QUEUE_DEPTH];
 static uint8_t g_ctrl_tx_head = 0U;
@@ -71,6 +69,8 @@ static uint8_t g_ctrl_done_write = 0U;
 
 //20260408新增：前向声明，避免先调用后定义触发隐式声明与签名冲突
 static uint8_t mqtt_upload_ensure_connected(void);
+//20260409新增：控制订阅主题改为sensor/control/<region>精确主题
+static void mqtt_upload_refresh_control_sub_topic(void);
 
 static uint8_t mqtt_ctrl_sensor_id_valid(uint8_t sensor_id)
 {
@@ -267,6 +267,25 @@ static void mqtt_upload_mark_disconnected(uint32_t now)
     g_mqtt_connected = 0;
     g_mqtt_subscribed = 0;
     g_mqtt_next_connect_sec = now + MQTT_UPLOAD_CONNECT_BACKOFF_S;
+}
+
+static void mqtt_upload_refresh_control_sub_topic(void)
+{
+    int n;
+
+    n = snprintf(g_mqtt_control_sub_topic,
+                 sizeof(g_mqtt_control_sub_topic),
+                 "%s%u",
+                 ROOT_MQTT_CONTROL_TOPIC_PREFIX,
+                 (unsigned)ROOT_MQTT_REGION);
+    if ((n <= 0) || ((size_t)n >= sizeof(g_mqtt_control_sub_topic)))
+    {
+        //20260409新增：异常时回退固定区域主题，确保控制订阅可用
+        strncpy(g_mqtt_control_sub_topic,
+                ROOT_MQTT_CONTROL_TOPIC_PREFIX "1",
+                sizeof(g_mqtt_control_sub_topic) - 1U);
+        g_mqtt_control_sub_topic[sizeof(g_mqtt_control_sub_topic) - 1U] = '\0';
+    }
 }
 
 static uint8_t mqtt_ctrl_topic_byte_value(char ch, uint8_t *out)
@@ -613,102 +632,41 @@ static uint8_t mqtt_ctrl_parse_json_mode(const char *json, uint16_t *mode_out)
     return 0U;
 }
 
-static uint8_t mqtt_ctrl_parse_topic_edge(const char *topic, linkaddr_t *edge_addr, const char **topic_tail)
+static uint8_t mqtt_ctrl_parse_node_addr_text(const char *text, uint16_t text_len, linkaddr_t *edge_addr)
 {
-    size_t topic_len;
-    size_t prefix_len;
-    const char *region;
-    const char *edge;
-    const char *tail;
-    uint16_t region_len;
-    uint16_t edge_len;
-    uint16_t i;
-    int split = -1;
-    uint8_t b0;
-    uint8_t b1;
     const char *token_a;
     const char *token_b;
     uint16_t token_a_len;
     uint16_t token_b_len;
-    uint8_t region_value;
+    uint16_t i;
+    int split = -1;
+    uint8_t b0;
+    uint8_t b1;
     uint8_t parse_hex;
 
-    if ((topic == NULL) || (edge_addr == NULL))
+    if ((text == NULL) || (edge_addr == NULL) || (text_len == 0U))
     {
         return 0U;
     }
 
-    topic_len = strlen(topic);
-    prefix_len = strlen(MQTT_CONTROL_TOPIC_PREFIX);
-    if (topic_len <= prefix_len)
+    for (i = 0U; i < text_len; i++)
     {
-        return 0U;
-    }
-
-    if (strncmp(topic, MQTT_CONTROL_TOPIC_PREFIX, prefix_len) != 0)
-    {
-        return 0U;
-    }
-
-    region = topic + prefix_len;
-    tail = strchr(region, '/');
-    if ((tail == NULL) || (tail == region))
-    {
-        return 0U;
-    }
-    region_len = (uint16_t)(tail - region);
-
-    if (!mqtt_ctrl_parse_dec_byte(region, region_len, &region_value))
-    {
-        return 0U;
-    }
-
-    if (region_value != (uint8_t)MQTT_TOPIC_FIXED_REGION)
-    {
-        //20260408新增：当前阶段区域固定为MQTT_TOPIC_FIXED_REGION，其它区域topic直接忽略
-        return 0U;
-    }
-
-    edge = tail + 1;
-    if (*edge == '\0')
-    {
-        return 0U;
-    }
-
-    tail = strchr(edge, '/');
-    if (tail == NULL)
-    {
-        edge_len = (uint16_t)strlen(edge);
-        tail = edge + edge_len;
-    }
-    else
-    {
-        edge_len = (uint16_t)(tail - edge);
-    }
-
-    if (edge_len == 0U)
-    {
-        return 0U;
-    }
-
-    for (i = 0U; i < edge_len; i++)
-    {
-        if ((edge[i] == '.') || (edge[i] == '_') || (edge[i] == '-'))
+        if ((text[i] == '.') || (text[i] == '_') || (text[i] == '-'))
         {
             split = (int)i;
             break;
         }
     }
 
-    if ((split <= 0) || (split >= (int)edge_len - 1))
+    if ((split <= 0) || (split >= (int)text_len - 1))
     {
         return 0U;
     }
 
-    token_a = edge;
-    token_b = edge + split + 1;
+    token_a = text;
+    token_b = text + split + 1;
     token_a_len = (uint16_t)split;
-    token_b_len = (uint16_t)(edge_len - split - 1);
+    token_b_len = (uint16_t)(text_len - split - 1);
 
     parse_hex = 0U;
     if (mqtt_ctrl_token_has_hex_marker(token_a, token_a_len) ||
@@ -728,7 +686,7 @@ static uint8_t mqtt_ctrl_parse_topic_edge(const char *topic, linkaddr_t *edge_ad
     }
     else
     {
-        //20260408新增：MQTT地址输入优先使用十进制点分（如 200.48）
+        //20260409新增：payload.node_addr优先使用十进制点分（如 200.48）
         if (!mqtt_ctrl_parse_dec_byte(token_a, token_a_len, &b0) ||
             !mqtt_ctrl_parse_dec_byte(token_b, token_b_len, &b1))
         {
@@ -739,9 +697,95 @@ static uint8_t mqtt_ctrl_parse_topic_edge(const char *topic, linkaddr_t *edge_ad
     edge_addr->u8[0] = b0;
     edge_addr->u8[1] = b1;
 
-    if (topic_tail != NULL)
+    return 1U;
+}
+
+static uint8_t mqtt_ctrl_parse_json_node_addr(const char *json, linkaddr_t *edge_addr)
+{
+    const char *p;
+    const char *end;
+    uint16_t text_len;
+
+    if ((json == NULL) || (edge_addr == NULL))
     {
-        *topic_tail = tail;
+        return 0U;
+    }
+
+    p = mqtt_ctrl_find_json_value(json, "node_addr");
+    if (p == NULL)
+    {
+        return 0U;
+    }
+
+    if (*p == '"')
+    {
+        p++;
+        end = strchr(p, '"');
+        if ((end == NULL) || (end == p))
+        {
+            return 0U;
+        }
+        text_len = (uint16_t)(end - p);
+        return mqtt_ctrl_parse_node_addr_text(p, text_len, edge_addr);
+    }
+
+    end = p;
+    while ((*end != '\0') && (*end != ',') && (*end != '}') &&
+           (*end != ' ') && (*end != '\t') && (*end != '\r') && (*end != '\n'))
+    {
+        end++;
+    }
+
+    if (end == p)
+    {
+        return 0U;
+    }
+
+    text_len = (uint16_t)(end - p);
+    return mqtt_ctrl_parse_node_addr_text(p, text_len, edge_addr);
+}
+
+static uint8_t mqtt_ctrl_match_topic_region(const char *topic)
+{
+    size_t topic_len;
+    size_t prefix_len;
+    const char *region;
+    uint16_t region_len;
+    uint8_t region_value;
+
+    if (topic == NULL)
+    {
+        return 0U;
+    }
+
+    topic_len = strlen(topic);
+    prefix_len = strlen(ROOT_MQTT_CONTROL_TOPIC_PREFIX);
+    if (topic_len <= prefix_len)
+    {
+        return 0U;
+    }
+
+    if (strncmp(topic, ROOT_MQTT_CONTROL_TOPIC_PREFIX, prefix_len) != 0)
+    {
+        return 0U;
+    }
+
+    region = topic + prefix_len;
+    region_len = (uint16_t)strlen(region);
+    if ((region_len == 0U) || (region_len > 3U))
+    {
+        return 0U;
+    }
+
+    if (!mqtt_ctrl_parse_dec_byte(region, region_len, &region_value))
+    {
+        return 0U;
+    }
+
+    if (region_value != (uint8_t)ROOT_MQTT_REGION)
+    {
+        //20260409新增：控制下行仅接收本区域精确主题
+        return 0U;
     }
 
     return 1U;
@@ -828,8 +872,13 @@ static int mqtt_upload_ensure_subscribed(void)
         return 1;
     }
 
+    if (g_mqtt_control_sub_topic[0] == '\0')
+    {
+        mqtt_upload_refresh_control_sub_topic();
+    }
+
     mqtt_clear_subscriptions(&g_mqtt_client);
-    if (mqtt_add_subscription(&g_mqtt_client, MQTT_CONTROL_SUB_TOPIC, 1) != 0)
+    if (mqtt_add_subscription(&g_mqtt_client, g_mqtt_control_sub_topic, 1) != 0)
     {
         return 0;
     }
@@ -852,9 +901,8 @@ static int mqtt_upload_publish_control_ack(const mqtt_control_request_t *req,
                                            const char *msg)
 {
     char topic[64];
-    char payload[200];
+    char payload[240];
     const char *cmd_name;
-    int topic_len;
     int payload_len;
     uint32_t now;
 
@@ -873,18 +921,8 @@ static int mqtt_upload_publish_control_ack(const mqtt_control_request_t *req,
         return -3;
     }
 
-    topic_len = snprintf(topic,
-                         sizeof(topic),
-                         "%s%u/%u.%u",
-                         MQTT_ACK_TOPIC_PREFIX,
-                         (unsigned)MQTT_TOPIC_FIXED_REGION,
-                         (unsigned)req->edge_addr.u8[0],
-                         (unsigned)req->edge_addr.u8[1]);
-    if ((topic_len <= 0) || ((size_t)topic_len >= sizeof(topic)))
-    {
-        //20260408新增：保护topic长度，避免截断后发布到异常主题
-        return -6;
-    }
+    strncpy(topic, ROOT_MQTT_ACK_TOPIC, sizeof(topic) - 1U);
+    topic[sizeof(topic) - 1U] = '\0';
 
     cmd_name = mqtt_ctrl_cmd_to_string(req->cmd);
 
@@ -892,7 +930,10 @@ static int mqtt_upload_publish_control_ack(const mqtt_control_request_t *req,
     {
         payload_len = snprintf(payload,
                                sizeof(payload),
-                               "{\"req_id\":%u,\"sensor_id\":\"%c\",\"cmd\":\"%s\",\"status\":\"%s\",\"retry\":%u,\"code\":%u,\"mode\":%u,\"msg\":\"%s\"}",
+                               "{\"region\":%u,\"node_addr\":\"%u.%u\",\"req_id\":%u,\"sensor_id\":\"%c\",\"cmd\":\"%s\",\"status\":\"%s\",\"retry\":%u,\"code\":%u,\"mode\":%u,\"msg\":\"%s\"}",
+                               (unsigned)ROOT_MQTT_REGION,
+                               (unsigned)req->edge_addr.u8[0],
+                               (unsigned)req->edge_addr.u8[1],
                                (unsigned)req->req_id,
                                (char)req->sensor_id,
                                cmd_name,
@@ -906,7 +947,10 @@ static int mqtt_upload_publish_control_ack(const mqtt_control_request_t *req,
     {
         payload_len = snprintf(payload,
                                sizeof(payload),
-                               "{\"req_id\":%u,\"sensor_id\":\"%c\",\"cmd\":\"%s\",\"status\":\"%s\",\"retry\":%u,\"code\":%u,\"rate_sec\":%u,\"msg\":\"%s\"}",
+                               "{\"region\":%u,\"node_addr\":\"%u.%u\",\"req_id\":%u,\"sensor_id\":\"%c\",\"cmd\":\"%s\",\"status\":\"%s\",\"retry\":%u,\"code\":%u,\"rate_sec\":%u,\"msg\":\"%s\"}",
+                               (unsigned)ROOT_MQTT_REGION,
+                               (unsigned)req->edge_addr.u8[0],
+                               (unsigned)req->edge_addr.u8[1],
                                (unsigned)req->req_id,
                                (char)req->sensor_id,
                                cmd_name,
@@ -941,7 +985,6 @@ static void mqtt_upload_handle_control_publish(const MQTT_RecvPublish *publish)
     char payload_text[280];
     uint16_t payload_len;
     mqtt_control_request_t req;
-    const char *topic_tail;
     uint16_t req_id;
     uint16_t value_u16;
     int slot;
@@ -961,23 +1004,9 @@ static void mqtt_upload_handle_control_publish(const MQTT_RecvPublish *publish)
     }
 
     memset(&req, 0, sizeof(req));
-    topic_tail = NULL;
-    if (!mqtt_ctrl_parse_topic_edge(publish->topic, &req.edge_addr, &topic_tail))
+    if (!mqtt_ctrl_match_topic_region(publish->topic))
     {
         return;
-    }
-
-    if ((topic_tail != NULL) && (topic_tail[0] != '\0'))
-    {
-        if (strcmp(topic_tail, "/cmd") == 0)
-        {
-            //20260408新增：兼容sensor/control/1/200.48/cmd命令路径
-        }
-        else
-        {
-            //20260408新增：过滤/ack及其它控制子路径，避免回执回环触发控制执行
-            return;
-        }
     }
 
     payload_len = (uint16_t)publish->payload_length;
@@ -987,6 +1016,17 @@ static void mqtt_upload_handle_control_publish(const MQTT_RecvPublish *publish)
     }
     memcpy(payload_text, publish->payload, payload_len);
     payload_text[payload_len] = '\0';
+
+    if (!mqtt_ctrl_parse_json_node_addr(payload_text, &req.edge_addr) || (req.edge_addr.u16 == 0U))
+    {
+        //20260409新增：控制payload强制携带合法node_addr
+        req.sensor_id = '?';
+        req.cmd = MQTT_CTRL_CMD_SET_RATE;
+        req.req_id = 0U;
+        req.rate_sec = 0U;
+        mqtt_upload_publish_control_ack(&req, "rejected", MQTT_CTRL_STAGE_INVALID, 0U, 0U, "missing_or_invalid_node_addr");
+        return;
+    }
 
     if (!mqtt_ctrl_parse_json_sensor_id(payload_text, &req.sensor_id))
     {
@@ -1165,6 +1205,7 @@ static void mqtt_upload_prepare_client(void)
 {
     memset(&g_mqtt_client, 0, sizeof(g_mqtt_client));
 
+    mqtt_upload_refresh_control_sub_topic();
     mqtt_upload_refresh_client_id();
     snprintf(g_mqtt_client.username, sizeof(g_mqtt_client.username), "test1");
     snprintf(g_mqtt_client.password, sizeof(g_mqtt_client.password), "123456");

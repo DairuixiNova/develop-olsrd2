@@ -20,9 +20,7 @@
 #define ROOT_MQTT_OFFLINE_MAX_PAYLOAD ROOT_JSON_BUF_SIZE
 #define ROOT_MQTT_OFFLINE_DROP_LOG_STEP 8U
 #define ROOT_MQTT_TOPIC_MAX_LEN 64U
-#define ROOT_MQTT_FIXED_REGION 1U
-#define ROOT_MQTT_COLLECT_TOPIC_FMT "sensor/collect/%u/%u.%u"
-#define ROOT_MQTT_COLLECT_TOPIC_FALLBACK "sensor/collect/1/0.0"
+#define ROOT_MQTT_COLLECT_TOPIC_FALLBACK ROOT_MQTT_COLLECT_TOPIC
 
 PROCESS(ethernet_process, "ethernet");
 
@@ -561,7 +559,6 @@ void ethernet_Sensor_Data_upload(uint8_t *buffer, uint16_t len, const linkaddr_t
 #if ROOT_UPLOAD_MQTT_ENABLE
     int mqtt_ret;
     char collect_topic[ROOT_MQTT_TOPIC_MAX_LEN];
-    int topic_len;
 #endif
     PRINTF("ethernet_Sensor_Data_upload\n");
 
@@ -570,31 +567,9 @@ void ethernet_Sensor_Data_upload(uint8_t *buffer, uint16_t len, const linkaddr_t
         (buffer != NULL) && (len > 0) && (buffer[0] == '{'))
     {
 #if ROOT_UPLOAD_MQTT_ENABLE
-    if (from != NULL)
-    {
-        topic_len = snprintf(collect_topic,
-                 sizeof(collect_topic),
-                 ROOT_MQTT_COLLECT_TOPIC_FMT,
-                 (unsigned)ROOT_MQTT_FIXED_REGION,
-                 (unsigned)from->u8[0],
-                 (unsigned)from->u8[1]);
-    }
-    else
-    {
-        topic_len = snprintf(collect_topic,
-                 sizeof(collect_topic),
-                 ROOT_MQTT_COLLECT_TOPIC_FMT,
-                 (unsigned)ROOT_MQTT_FIXED_REGION,
-                 0U,
-                 0U);
-    }
-
-    if ((topic_len <= 0) || ((size_t)topic_len >= sizeof(collect_topic)))
-    {
-        //20260408新增：topic格式异常时使用collect兜底路径，避免上送链路中断
-        strncpy(collect_topic, ROOT_MQTT_COLLECT_TOPIC_FALLBACK, sizeof(collect_topic) - 1U);
-        collect_topic[sizeof(collect_topic) - 1U] = '\0';
-    }
+    //20260409新增：上行主题固定为sensor/collect，区域与node_addr转入payload
+    strncpy(collect_topic, ROOT_MQTT_COLLECT_TOPIC_FALLBACK, sizeof(collect_topic) - 1U);
+    collect_topic[sizeof(collect_topic) - 1U] = '\0';
 
     mqtt_ret = mqtt_upload_data(collect_topic, buffer, len);
         if (mqtt_ret != 0)
