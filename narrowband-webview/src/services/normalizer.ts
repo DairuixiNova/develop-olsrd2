@@ -40,6 +40,14 @@ function textOrUndefined(value: unknown): string | undefined {
   return text.length > 0 ? text : undefined;
 }
 
+function regionTextOrUndefined(value: unknown): string | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const text = String(value).trim();
+  return text.length > 0 ? text : undefined;
+}
+
 function normalizeJsonMetricMap(obj: RootJsonPayload): MetricMap {
   const nested = normalizeMetricMap(obj.metrics ?? obj.m);
   return {
@@ -59,7 +67,9 @@ export function normalizeFromJson(frame: RootUdpFrame, parsed: { obj: RootJsonPa
   return {
     recvTs: Date.now(),
     source: "json",
+    telemetryType: "narrowband",
     functionCode,
+    region: regionTextOrUndefined(parsed.obj.region),
     root: rootAddr,
     node: nodeAddr,
     sensorId: sid,
@@ -77,6 +87,7 @@ export function normalizeUnknown(frame: RootUdpFrame): NormalizedEvent {
   return {
     recvTs: Date.now(),
     source: "unknown",
+    telemetryType: "narrowband",
     functionCode: frame.functionCode,
     root: formatAddr(frame.rootAddr),
     node: formatAddr(frame.nodeAddr),

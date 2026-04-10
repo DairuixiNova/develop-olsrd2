@@ -18,14 +18,20 @@ export interface MetricMap {
   light?: number;
 }
 
+export type TelemetryType = "narrowband" | "camera";
+
 export interface NormalizedEvent {
   recvTs: number;
   source: "json" | "unknown";
+  telemetryType?: TelemetryType;
   functionCode: number;
+  region?: string;
   root: string;
   node: string;
   sensorId?: number;
   sensorIdChar?: string;
+  cameraId?: string;
+  cameraKey?: string;
   metrics: MetricMap;
   rawText?: string;
   payloadHex: string;
@@ -46,4 +52,78 @@ export interface BackendStats {
   udpRestartCount: number;
   counterSaturated: boolean;
   lastPacketAt: number;
+}
+
+export type CommandKind = "set_rate" | "set_mode" | "status";
+
+export type CommandSource = "ui" | "mqtt";
+
+export type CommandTargetType = "narrowband" | "camera";
+
+export type CommandStatus = "pending" | "sent" | "received" | "acked" | "timeout" | "failed";
+
+export interface CommandDispatchInput {
+  reqId: string;
+  region?: string;
+  nodeAddr: string;
+  sensorId: string;
+  cmd: CommandKind;
+  rateSec?: number;
+  mode?: "normal" | "emg";
+  source: CommandSource;
+}
+
+export interface CameraCommandDispatchInput {
+  reqId: string;
+  region?: string;
+  cameraId?: string;
+  cmd: "set_rate" | "status";
+  rateSec?: number;
+  source: CommandSource;
+}
+
+export interface CommandRecord {
+  reqId: string;
+  region: string;
+  nodeAddr: string;
+  sensorId: string;
+  cmd: CommandKind;
+  targetType?: CommandTargetType;
+  cameraId?: string;
+  cameraKey?: string;
+  rateSec?: number;
+  mode?: "normal" | "emg";
+  source: CommandSource;
+  status: CommandStatus;
+  code: string;
+  msg: string;
+  retry: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MqttBridgeStatus {
+  enabled: boolean;
+  connected: boolean;
+  brokerUrl: string;
+  clientId: string;
+  collectTopic: string;
+  controlTopic: string;
+  ackTopic: string;
+  cameraCollectTopic?: string;
+  cameraControlTopic?: string;
+  cameraStatusTopic?: string;
+  lastError?: string;
+  lastConnectedAt?: number;
+}
+
+export interface CameraStatusEntry {
+  cameraKey: string;
+  region: string;
+  cameraId: string;
+  state?: string;
+  rateSec?: number;
+  hasQueried: boolean;
+  updatedAt: number;
+  raw?: Record<string, unknown>;
 }

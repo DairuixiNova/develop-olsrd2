@@ -1,0 +1,10 @@
+..\obj\autostart.o: ..\contiki\core\sys\autostart.c
+..\obj\autostart.o: ..\contiki\core\sys/autostart.h
+..\obj\autostart.o: ..\contiki\core\sys/process.h
+..\obj\autostart.o: ..\contiki\core\sys/pt.h
+..\obj\autostart.o: ..\contiki\core\sys/lc.h
+..\obj\autostart.o: ..\contiki\core\sys/lc-switch.h
+..\obj\autostart.o: ..\contiki\core\sys/cc.h
+..\obj\autostart.o: ..\USER\contiki-conf.h
+..\obj\autostart.o: C:\Keil_v5\ARM\ARMCC\Bin\..\include\stdint.h
+..\obj\autostart.o: ..\contiki\core\sys/cc-gcc.h

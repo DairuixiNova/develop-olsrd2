@@ -8,14 +8,14 @@
           class="mode-switch-item"
           :class="{ active: isBroadband }"
         >
-          宽带监测
+          视频监测
         </RouterLink>
         <RouterLink
           to="/narrowband"
           class="mode-switch-item"
           :class="{ active: isNarrowband }"
         >
-          窄带监测
+          传感器监测
         </RouterLink>
         <RouterLink
           to="/mqtt"
