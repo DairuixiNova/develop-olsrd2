@@ -66,6 +66,7 @@ zlmediakit/windows/Release/zlmediakit.lib
 # 服务器运行时保存的配置数据
 # ===========================================
 server/src/data/
+server/data/
 
 # ===========================================
 # 编辑器和 OS 文件
