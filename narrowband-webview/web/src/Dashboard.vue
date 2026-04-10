@@ -18,16 +18,12 @@
     <!-- KPI 卡片 -->
     <div class="kpi-grid">
       <div class="kpi-card">
-        <p class="kpi-label">UDP 报文数</p>
+        <p class="kpi-label">报文数</p>
         <p class="kpi-value">{{ metrics.udpPackets }}</p>
       </div>
       <div class="kpi-card">
         <p class="kpi-label">解析错误数</p>
         <p class="kpi-value">{{ metrics.frameParseErrors }}</p>
-      </div>
-      <div class="kpi-card">
-        <p class="kpi-label">WS 客户端</p>
-        <p class="kpi-value">{{ metrics.wsClients }}</p>
       </div>
       <div class="kpi-card">
         <p class="kpi-label">缓存事件数</p>
@@ -523,6 +519,12 @@
                   {{ cameraCommandSending ? '执行中...' : '下发采样' }}
                 </button>
               </div>
+
+              <div class="camera-rate-feedback-wrap" v-if="cameraSetRateFeedback">
+                <span class="op-status-badge" :class="`op-status-${cameraSetRateFeedback.type}`">
+                  {{ cameraSetRateFeedback.text }}
+                </span>
+              </div>
             </section>
           </div>
         </template>
@@ -597,6 +599,7 @@ let healthInterval = null;
 let clockInterval = null;
 let commandHistoryInterval = null;
 let cameraStatusInterval = null;
+let cameraSetRateFeedbackTimer = null;
 let nextReqId = (Date.now() % REQ_ID_MAX) + 1;
 let activityOrderSeq = 0;
 
@@ -627,6 +630,7 @@ const cameraDetailModalVisible = ref(false);
 const cameraDetailKey = ref('');
 const cameraRateDraft = ref(60);
 const cameraCommandSending = ref(false);
+const cameraSetRateFeedback = ref(null);
 const nodeRateDrafts = ref({});
 const nodeModeDrafts = ref({});
 const nodeConfigSubmittingKey = ref('');
@@ -1698,7 +1702,28 @@ function closeNodeDetailModal() {
 
 function closeCameraDetailModal() {
   cameraDetailModalVisible.value = false;
+  clearCameraSetRateFeedback();
   cameraCommandSending.value = false;
+}
+
+function clearCameraSetRateFeedback() {
+  if (cameraSetRateFeedbackTimer) {
+    clearTimeout(cameraSetRateFeedbackTimer);
+    cameraSetRateFeedbackTimer = null;
+  }
+  cameraSetRateFeedback.value = null;
+}
+
+function setCameraSetRateFeedback(type, text, durationMs = 2200) {
+  clearCameraSetRateFeedback();
+  cameraSetRateFeedback.value = {
+    type: type === 'success' ? 'success' : 'failed',
+    text: String(text ?? '')
+  };
+
+  cameraSetRateFeedbackTimer = setTimeout(() => {
+    clearCameraSetRateFeedback();
+  }, durationMs);
 }
 
 function upsertCameraStatus(status) {
@@ -1789,6 +1814,7 @@ async function sendCameraSetRate() {
   const rateSec = Number(cameraRateDraft.value);
   if (!Number.isFinite(rateSec) || rateSec < 5 || rateSec > 600) {
     setAlert('warn', '系统状态：camera 采样周期需在 5-600 秒');
+    setCameraSetRateFeedback('failed', '下发失败：采样时间需为 5-600 秒');
     return;
   }
 
@@ -1808,14 +1834,17 @@ async function sendCameraSetRate() {
     const data = await res.json();
     if (!res.ok || !data?.command) {
       setAlert('warn', `系统状态：camera 采样下发失败：${data?.error || '请求异常'}`);
+      setCameraSetRateFeedback('failed', `下发失败：${data?.error || '请求异常'}`);
       return;
     }
 
     upsertCommandRow(data.command);
+    setCameraSetRateFeedback('success', `下发成功：采样时间 ${Math.round(rateSec)}s`);
     setAlert('ok', '系统状态：camera 采样命令已下发');
     await refreshCameraStatus();
   } catch {
     setAlert('error', '系统状态：camera 采样命令网络异常');
+    setCameraSetRateFeedback('failed', '下发失败：网络异常');
   } finally {
     cameraCommandSending.value = false;
   }
@@ -3323,8 +3352,14 @@ watch(nodeDetailRow, (row) => {
   nodeModeDrafts.value = nextModeDrafts;
 });
 
-watch(cameraDetailRow, (row) => {
+watch(cameraDetailRow, (row, prevRow) => {
   if (!row) {
+    return;
+  }
+
+  const switchedCamera = !prevRow || prevRow.key !== row.key;
+  if (!switchedCamera) {
+    //20260410新增：同一camera的实时状态刷新不再覆盖用户输入采样值
     return;
   }
 
@@ -3366,6 +3401,7 @@ onUnmounted(() => {
   if (healthInterval) clearInterval(healthInterval);
   if (commandHistoryInterval) clearInterval(commandHistoryInterval);
   if (cameraStatusInterval) clearInterval(cameraStatusInterval);
+  clearCameraSetRateFeedback();
   nodeConfigFeedbackTimers.forEach((timer) => clearTimeout(timer));
   nodeConfigFeedbackTimers.clear();
   closeWsConnection();

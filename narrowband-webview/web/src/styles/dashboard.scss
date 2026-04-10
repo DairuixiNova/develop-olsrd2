@@ -61,12 +61,12 @@ $chart-light: #b45309;
 // KPI 网格
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
   margin-bottom: 20px;
 
   @media (max-width: 1200px) {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
   }
 
   @media (max-width: 768px) {
@@ -557,8 +557,8 @@ table {
 
 .command-status-wrap {
   margin-top: 0;
-  max-height: none;
-  height: 100%;
+  max-height: 420px;
+  height: 420px;
   min-height: 0;
   overflow-y: auto;
 }
@@ -590,8 +590,8 @@ table {
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.06);
   padding: 10px;
-  max-height: none;
-  height: 100%;
+  max-height: 420px;
+  height: 420px;
 }
 
 .command-target-hint {
@@ -807,6 +807,12 @@ table {
   @media (max-width: 600px) {
     grid-template-columns: 1fr;
   }
+}
+
+.camera-rate-feedback-wrap {
+  margin-top: 10px;
+  display: flex;
+  justify-content: flex-start;
 }
 
 .node-detail-modal-table {
