@@ -6,7 +6,7 @@
     <!-- 顶部导航 -->
     <header class="dashboard-header">
       <div class="header-left">
-        <h1 class="logo">窄带数据监控平台</h1>
+        <h1 class="logo">传感器数据监控平台</h1>
       </div>
       <div class="header-right">
         <span class="pill" :class="wsStatusClass">{{ wsStatusText }}</span>

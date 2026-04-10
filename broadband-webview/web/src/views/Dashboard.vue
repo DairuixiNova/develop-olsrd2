@@ -3,7 +3,7 @@
     <!-- 顶部导航 -->
     <header class="dashboard-header">
       <div class="header-left">
-        <h1 class="logo">宽带视频监控平台</h1>
+        <h1 class="logo">视频监控平台</h1>
       </div>
       <div class="header-right">
         <span class="time">{{ currentTime }}</span>
