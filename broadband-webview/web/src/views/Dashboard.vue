@@ -7,6 +7,9 @@
       </div>
       <div class="header-right">
         <span class="time">{{ currentTime }}</span>
+        <el-button @click="showCameraSensor = true" type="success">
+          摄像头管理
+        </el-button>
         <el-button @click="showStreamManage = true" type="primary">
           流管理
         </el-button>
@@ -110,6 +113,8 @@
     <StreamManageDialog v-model="showStreamManage" @close="fetchStreams" />
     <!-- 录像配置弹窗 -->
     <RecordingConfig v-model="showRecordingConfig" @close="fetchStreams" />
+    <!-- 摄像头传感器状态弹窗 -->
+    <CameraSensorDialog v-model="showCameraSensor" />
   </div>
 </template>
 
@@ -124,6 +129,7 @@ import StatsPanel from '../components/StatsPanel.vue';
 import StreamCard from '../components/StreamCard.vue';
 import StreamManageDialog from '../components/StreamManageDialog.vue';
 import RecordingConfig from '../components/RecordingConfig.vue';
+import CameraSensorDialog from '../components/CameraSensorDialog.vue';
 
 const setError = inject('setError');
 const apiBase = inject('apiBase', { broadband: '/api' });
@@ -137,6 +143,7 @@ const currentTime = ref('');
 const serverOnline = ref(true);
 const showStreamManage = ref(false);
 const showRecordingConfig = ref(false);
+const showCameraSensor = ref(false);
 const recordingEnabled = ref(false);
 const recordingConfigured = ref(false);
 const recordingSavePath = ref('');
