@@ -1,9 +1,0 @@
-{
-  "service": "DATA",
-  "msg": "UPLOAD",
-  "sender_ap": "200.48",
-  "sender_sta": "0",
-  "recv_ap": "238.48",
-  "recv_sta": "0",
-  "payload": "0呼叫节点0号收到请回复！\n\n\n\n"
-}
