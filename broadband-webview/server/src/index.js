@@ -7,6 +7,11 @@ const streamRoutes = require('./routes/stream');
 const serverRoutes = require('./routes/server');
 const recordingRoutes = require('./routes/recording');
 const recordingCleanup = require('./services/recordingCleanup');
+const cameraSensorRoutes = require('./routes/cameraSensor');
+const cameraSensorMqtt = require('./services/cameraSensorMqtt');
+const cameraSensorCleaner = require('./services/cameraSensorCleaner');
+const cameraSensorStore = require('./services/cameraSensorStore');
+const cameraSensorStream = require('./services/cameraSensorStream');
 
 const LOG_DIR = path.join(__dirname, '../../log');
 function getLogFileName() {
@@ -71,11 +76,15 @@ app.use((err, req, res, next) => {
 app.use('/api/stream', streamRoutes);
 app.use('/api/server', serverRoutes);
 app.use('/api/recordings', recordingRoutes);
+app.use('/api/camera-sensor', cameraSensorRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
+
+// 服务器启动时，先将所有设备标记为离线，等待MQTT重新连接后更新
+cameraSensorStore.clearOnlineStatus();
 
 // 启动服务器
 app.listen(PORT, async () => {
@@ -92,4 +101,32 @@ app.listen(PORT, async () => {
 
   // 启动录像清理守护进程
   recordingCleanup.startDaemon();
+
+  // 设置摄像头传感器依赖
+  cameraSensorCleaner.setStore(cameraSensorStore);
+  cameraSensorStream.setDependencies(cameraSensorStore);
+  cameraSensorMqtt.setDependencies(cameraSensorStore, cameraSensorCleaner, cameraSensorStream);
+
+  // 启动摄像头传感器 MQTT 客户端
+  cameraSensorMqtt.startMqttClient();
+
+  // 启动摄像头传感器数据清理守护进程
+  cameraSensorCleaner.startCleaner();
+});
+
+// 优雅关闭
+process.on('SIGINT', () => {
+  console.log('\nShutting down...');
+  cameraSensorMqtt.stopMqttClient();
+  cameraSensorCleaner.stopCleaner();
+  recordingCleanup.stopDaemon();
+  process.exit(0);
+});
+
+process.on('SIGTERM', () => {
+  console.log('\nShutting down...');
+  cameraSensorMqtt.stopMqttClient();
+  cameraSensorCleaner.stopCleaner();
+  recordingCleanup.stopDaemon();
+  process.exit(0);
 });

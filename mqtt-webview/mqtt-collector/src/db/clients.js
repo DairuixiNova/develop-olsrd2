@@ -95,8 +95,14 @@ export function upsertClient(clientInfo) {
   let newConnectedAt = Date.now();
 
   if (existingClient) {
-    // 如果已有数据，保留原有的连接时间
-    newConnectedAt = existingClient.connectedAt;
+    // 如果已有数据，检查是否是从断线状态重新连接
+    if (existingClient.conn_state === 'disconnected') {
+      // 断线重连，使用新的连接时间
+      newConnectedAt = clientInfo.connectedAt || Date.now();
+    } else {
+      // 保持原有连接时间
+      newConnectedAt = existingClient.connectedAt;
+    }
 
     // 如果新数据有有效 IP（不是 '-'），更新 IP
     if (clientInfo.ip && clientInfo.ip !== '-') {
@@ -120,6 +126,7 @@ export function upsertClient(clientInfo) {
     username: displayUsername,
     ip: newIp,
     connectedAt: newConnectedAt,
+    disconnectedAt: null,
     keepalive: clientInfo.keepalive || 0,
     proto_name: clientInfo.proto_name || 'MQTT',
     proto_ver: clientInfo.proto_ver || 4,
