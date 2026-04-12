@@ -213,9 +213,9 @@ async function fetchRecordingConfig() {
 
 async function toggleRecording(val) {
   try {
+    // 只更新 enabled 字段，保留其他配置不被覆盖
     const res = await axios.put(`${apiPrefix}/recordings/config`, {
-      enabled: val,
-      savePath: recordingSavePath.value
+      enabled: val
     });
     if (res.data.success) {
       recordingEnabled.value = val;

@@ -47,6 +47,7 @@ const retryMessage = ref('');     // 重试倒计时消息（优先级高于 rec
 let hls = null;
 let flvPlayer = null;
 let countdownInterval = null; // interval for dynamic countdown display
+let lagCheckInterval = null;  // interval for live stream lag detection
 let loadedMetadataHandler = null;
 let attemptId = 0;           // monotonic attempt counter to discard stale handlers
 let isDestroying = false;    // prevents onVideoError from interfering with destroy
@@ -119,10 +120,13 @@ function initFlvPlayer(myAttempt) {
   }, {
     enableWorker: false,
     enableStashBuffer: true,
-    stashInitialSize: 256,
+    stashInitialSize: 128,
     autoCleanupSourceBuffer: true,
-    autoCleanupMaxBackwardDuration: 5,
-    autoCleanupMinBackwardDuration: 3
+    autoCleanupMaxBackwardDuration: 2,
+    autoCleanupMinBackwardDuration: 1,
+    liveBufferLatencyChasing: true,
+    liveBufferLatencyMaxLatency: 1.0,
+    liveBufferLatencyMinRemain: 0.5
   });
 
   flvPlayer.attachMediaElement(videoRef.value);
@@ -227,6 +231,25 @@ function initFlvPlayer(myAttempt) {
 
   console.log('[VideoPlayer] Calling flvPlayer.load()');
   flvPlayer.load();
+
+  // 定期检查并修正直播延迟
+  clearLagCheck();
+  lagCheckInterval = setInterval(() => {
+    if (videoRef.value && playing.value && flvPlayer) {
+      const buffered = videoRef.value.buffered;
+      if (buffered.length > 0) {
+        const bufferEnd = buffered.end(buffered.length - 1);
+        const videoTime = videoRef.value.currentTime;
+        const lag = bufferEnd - videoTime;
+        if (lag > 3) {
+          console.log('[VideoPlayer] Stream lag detected:', lag.toFixed(1), 's, reinitializing...');
+          clearLagCheck();
+          destroyPlayer();
+          initPlayer();
+        }
+      }
+    }
+  }, 15000);
 }
 
 // Dynamic countdown: updates errorMsg every second, then calls initPlayer(true)
@@ -312,9 +335,11 @@ function initHlsPlayer(myAttempt) {
     hls = new Hls({
       enableWorker: true,
       lowLatencyMode: true,
-      backBufferLength: 3,
-      maxBufferLength: 5,
-      maxMaxBufferLength: 10
+      backBufferLength: 2,
+      maxBufferLength: 3,
+      maxMaxBufferLength: 5,
+      liveSyncDuration: 1,
+      liveMaxLatencyDuration: 3
     });
     hls.loadSource(props.url);
     hls.attachMedia(videoRef.value);
@@ -373,9 +398,17 @@ function clearCountdown() {
   retryMessage.value = '';
 }
 
+function clearLagCheck() {
+  if (lagCheckInterval) {
+    clearInterval(lagCheckInterval);
+    lagCheckInterval = null;
+  }
+}
+
 function destroyPlayer() {
   isDestroying = true;
   clearCountdown();
+  clearLagCheck();
 
   // 先重置 video 元素状态，确保 MediaSource 完全关闭
   if (videoRef.value) {

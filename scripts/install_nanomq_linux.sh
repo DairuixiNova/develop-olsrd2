@@ -16,7 +16,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 NANOMQ_BASE_DIR="$PROJECT_ROOT/mqtt-webview/nanomq"
-NANOMQ_WIN_DIR="$PROJECT_ROOT/mqtt-webview/nanomq/windows/config"
+NANOMQ_WIN_DIR="$PROJECT_ROOT/mqtt-webview/nanomq/config"
 NANOMQ_DOWNLOAD_BASE="https://www.emqx.com/zh/downloads/nanomq/0.20.8"
 
 # =============================================================================
@@ -107,55 +107,34 @@ main() {
         exit 1
     fi
 
-    # Target directories
-    local bin_dir="$NANOMQ_BASE_DIR/linux/$ARCH/bin"
+    # Target directories (no architecture subdirectory)
+    local bin_dir="$NANOMQ_BASE_DIR/linux/bin"
     mkdir -p "$bin_dir"
+    mkdir -p "$NANOMQ_BASE_DIR/linux/logs"
 
     # Extract deb package
     echo "[*] Extracting NanoMQ deb package..."
     local tmp_dir=$(mktemp -d)
     dpkg-deb -x "$deb_path" "$tmp_dir"
 
-    # Copy binaries
+    # Copy binaries (no config files - using unified config)
     echo "[*] Copying binaries to $bin_dir..."
     cp "$tmp_dir/usr/local/bin/nanomq" "$bin_dir/"
     cp "$tmp_dir/usr/local/bin/nanomq_cli" "$bin_dir/"
     cp "$tmp_dir/usr/local/bin/nngcat" "$bin_dir/"
     chmod +x "$bin_dir/"*
 
-    # Copy and adapt config from Windows
-    echo "[*] Copying and configuring config files..."
-
-    # Copy nanomq.conf (use /tmp for logs, will be cleaned up)
-    if [ -f "$NANOMQ_WIN_DIR/nanomq.conf" ]; then
-        mkdir -p /tmp/nanomq/logs
-        sed "s|dir = \".\"|dir = \"/tmp/nanomq/logs\"|" "$NANOMQ_WIN_DIR/nanomq.conf" > "$bin_dir/nanomq.conf"
-        echo "[*] Copied and adapted nanomq.conf from Windows"
-    else
-        echo "[!] Windows nanomq.conf not found at $NANOMQ_WIN_DIR"
-    fi
-
-    # Copy other config files
-    if [ -f "$NANOMQ_WIN_DIR/nanomq_bridge.conf" ]; then
-        cp "$NANOMQ_WIN_DIR/nanomq_bridge.conf" "$bin_dir/"
-        echo "[*] Copied nanomq_bridge.conf from Windows"
-    fi
-
-    if [ -f "$NANOMQ_WIN_DIR/nanomq_acl.conf" ]; then
-        cp "$NANOMQ_WIN_DIR/nanomq_acl.conf" "$bin_dir/"
-        echo "[*] Copied nanomq_acl.conf from Windows"
-    fi
-
     # Cleanup
     rm -rf "$tmp_dir"
+    rm -f "$deb_path"
 
     echo ""
     echo "[+] NanoMQ installed successfully!"
     echo "[+] Binary: $bin_dir/nanomq"
-    echo "[+] Config: $bin_dir/nanomq.conf"
+    echo "[+] Config: $NANOMQ_WIN_DIR/nanomq.conf (unified)"
     echo ""
     echo " To run NanoMQ manually:"
-    echo "   $bin_dir/nanomq start --conf $bin_dir/nanomq.conf"
+    echo "   $bin_dir/nanomq start --conf $NANOMQ_WIN_DIR/nanomq.conf"
     echo ""
 }
 

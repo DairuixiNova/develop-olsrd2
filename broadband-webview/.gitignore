@@ -35,32 +35,45 @@ npm-debug.log*
 # ===========================================
 # ZLMediaKit 运行时数据（不应提交）
 # ===========================================
-zlmediakit/windows/Release/www/live/
-zlmediakit/windows/Release/www/record/
-zlmediakit/windows/Release/www/snap/
-zlmediakit/windows/Release/hls/
-zlmediakit/windows/Release/storage/
-zlmediakit/windows/Release/log/
-zlmediakit/windows/Release/*.log
-zlmediakit/windows/Release/*.rtmp*
-zlmediakit/windows/Release/*.rtsp*
+zlmediakit/windows/x64/www/live/
+zlmediakit/windows/x64/www/record/
+zlmediakit/windows/x64/www/snap/
+zlmediakit/windows/x64/hls/
+zlmediakit/windows/x64/storage/
+zlmediakit/windows/x64/log/
+zlmediakit/windows/x64/*.log
+zlmediakit/windows/x64/*.rtmp*
+zlmediakit/windows/x64/*.rtsp*
 
 # ===========================================
 # ZLMediaKit 测试工具（不需要上传）
 # ===========================================
-zlmediakit/windows/Release/api_tester_*.exe
-zlmediakit/windows/Release/test_*.exe
-zlmediakit/windows/Release/bom.exe
-zlmediakit/windows/Release/tab.exe
-zlmediakit/windows/Release/*.exp
-zlmediakit/windows/Release/ext-codec.lib
-zlmediakit/windows/Release/flv.lib
-zlmediakit/windows/Release/jsoncpp.lib
-zlmediakit/windows/Release/mov.lib
-zlmediakit/windows/Release/mpeg.lib
-zlmediakit/windows/Release/srt.lib
-zlmediakit/windows/Release/webrtc.lib
-zlmediakit/windows/Release/zlmediakit.lib
+zlmediakit/windows/x64/api_tester_*.exe
+zlmediakit/windows/x64/test_*.exe
+zlmediakit/windows/x64/bom.exe
+zlmediakit/windows/x64/tab.exe
+zlmediakit/windows/x64/*.exp
+zlmediakit/windows/x64/ext-codec.lib
+zlmediakit/windows/x64/flv.lib
+zlmediakit/windows/x64/jsoncpp.lib
+zlmediakit/windows/x64/mov.lib
+zlmediakit/windows/x64/mpeg.lib
+zlmediakit/windows/x64/srt.lib
+zlmediakit/windows/x64/webrtc.lib
+zlmediakit/windows/x64/zlmediakit.lib
+
+# ===========================================
+# ZLMediaKit Linux 二进制文件（需要追踪）
+# ===========================================
+!zlmediakit/linux/x64/MediaServer
+!zlmediakit/linux/aarch64/MediaServer
+
+# ===========================================
+# NanoMQ 运行时数据（不应提交）
+# ===========================================
+nanomq/linux/logs/
+nanomq/windows/logs/
+nanomq/windows/data/
 
 # ===========================================
 # 服务器运行时保存的配置数据

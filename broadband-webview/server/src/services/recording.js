@@ -14,7 +14,7 @@ const zlmediakit = require('./zlmediakit');
 const recordingConfig = require('../config.recording');
 
 // ZLMediaKit 工作目录（用于解析相对路径的 file_path）
-const ZLMediaKit_ROOT = path.join(__dirname, '../../../zlmediakit/windows/Release');
+const ZLMediaKit_ROOT = path.join(__dirname, '../../../zlmediakit');
 
 const LOG_DIR = path.join(__dirname, '../../log');
 function getLogFileName() {

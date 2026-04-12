@@ -52,8 +52,8 @@ function getZlMediaKitPath() {
 
   if (isWin) {
     return resolveExistingPath([
-      path.join(workspaceRoot, "broadband-webview", "zlmediakit", "windows", "Release", "MediaServer.exe"),
-      path.join(workspaceRoot, "datavision-project-clean", "zlmediakit", "windows", "Release", "MediaServer.exe")
+      path.join(workspaceRoot, "broadband-webview", "zlmediakit", "windows", "x64", "MediaServer.exe"),
+      path.join(workspaceRoot, "datavision-project-clean", "zlmediakit", "windows", "x64", "MediaServer.exe")
     ]);
   }
 
@@ -61,12 +61,17 @@ function getZlMediaKitPath() {
   const arch = execSync("uname -m").toString().trim();
   const archMap = {
     "x86_64": "x64",
-    "aarch64": "arm64",
+    "aarch64": "aarch64",
     "armv7l": "arm",
     "armhf": "arm"
   };
   const linuxArch = archMap[arch] || "x64";
   return path.join(workspaceRoot, "broadband-webview", "zlmediakit", "linux", linuxArch, "MediaServer");
+}
+
+// ZLMediaKit 配置路径
+function getZlMediaKitConfigPath() {
+  return path.join(workspaceRoot, "broadband-webview", "zlmediakit", "config", "config.ini");
 }
 
 // NanoMQ 路径
@@ -76,21 +81,12 @@ function getNanoMQPath() {
   if (isWin) {
     return {
       bin: path.join(nanomqBase, "windows", "bin", "nanomq.exe"),
-      conf: path.join(nanomqBase, "windows", "config", "nanomq.conf")
+      conf: path.join(nanomqBase, "config", "nanomq.conf")
     };
   } else {
-    // Linux 路径结构
-    const arch = execSync("uname -m").toString().trim();
-    const archMap = {
-      "x86_64": "amd64",
-      "aarch64": "arm64",
-      "arm64": "arm64",
-      "armv7l": "arm64"
-    };
-    const linuxArch = archMap[arch] || arch;
     return {
-      bin: path.join(nanomqBase, "linux", linuxArch, "bin", "nanomq"),
-      conf: path.join(nanomqBase, "linux", linuxArch, "bin", "nanomq.conf")
+      bin: path.join(nanomqBase, "linux", "bin", "nanomq"),
+      conf: path.join(nanomqBase, "config", "nanomq.conf")
     };
   }
 }
@@ -256,18 +252,25 @@ function printBanner() {
 
 function startZLMediaKit() {
   const zlmPath = getZlMediaKitPath();
+  const zlmConfig = getZlMediaKitConfigPath();
 
   if (!existsSync(zlmPath)) {
     console.error(`[zlmediakit] MediaServer not found at: ${zlmPath}`);
     return null;
   }
 
+  if (!existsSync(zlmConfig)) {
+    console.error(`[zlmediakit] MediaServer config not found at: ${zlmConfig}`);
+    return null;
+  }
+
   console.log(`[zlmediakit] Starting ZLMediaKit from: ${zlmPath}`);
+  console.log(`[zlmediakit] Using config: ${zlmConfig}`);
 
   if (isWin) {
-    // Windows: Use VBS to run hidden
+    // Windows: Use VBS to run hidden with config
     const vbsPath = path.join(os.tmpdir(), `run_hidden_${Date.now()}.vbs`);
-    const vbsContent = `Set shell = CreateObject("WScript.Shell")\nshell.Run """${zlmPath.replace(/\\/g, "\\\\")}""", 0, False\n`;
+    const vbsContent = `Set shell = CreateObject("WScript.Shell")\nshell.Run """${zlmPath.replace(/\\/g, "\\\\")} -c ""${zlmConfig.replace(/\\/g, "\\\\")}""", 0, False\n`;
 
     writeFileSync(vbsPath, vbsContent, "utf8");
 
@@ -287,8 +290,8 @@ function startZLMediaKit() {
     child.unref();
     console.log("[zlmediakit] MediaServer started (hidden window)");
   } else {
-    // Linux: Direct spawn detached
-    const child = spawn(zlmPath, [], {
+    // Linux: Direct spawn detached with config
+    const child = spawn(zlmPath, ["-c", zlmConfig], {
       detached: true,
       stdio: "ignore",
       shell: false
@@ -324,10 +327,13 @@ function startNanoMQ() {
     child.unref();
   } else {
     // Linux: Use nohup to run in background
+    // shell: false 避免 Node.js 24.x DEP0190 警告
+    // detached + stdio:ignore 已经能让进程忽略 SIGHUP
     const child = spawn("nohup", [bin, "start", "--conf", conf], {
       detached: true,
       stdio: "ignore",
-      shell: true
+      shell: false,
+      cwd: path.dirname(path.dirname(bin))
     });
     child.unref();
   }
