@@ -1,4 +1,4 @@
-const axios = require('axios');
+const http = require('http');
 const config = require('../config');
 const path = require('path');
 const fs = require('fs');
@@ -48,19 +48,15 @@ class ZLMediaKitService {
     if (!msg) return msg;
     const originalMsg = msg;
     msg = msg.toLowerCase();
-    // ZLMediaKit 返回的错误（如 test1/2/3: timeout 等），直接翻译为中文
     if (msg.includes('timeout')) {
       return '连接超时，请检查网络是否可达或摄像头是否正常响应';
     }
-    // WSAECONNREFUSED -10061: 连接被拒绝（摄像头未开启或地址错误）
     if (msg.includes('-10061') || msg.includes('wsaeconnrefused') || msg.includes('connrefused')) {
       return '连接被拒绝，请检查摄像头是否开启或RTSP地址是否正确';
     }
-    // WSAETIMEDOUT -10060: 连接超时（网络不通或摄像头无响应）
     if (msg.includes('-10060') || msg.includes('wsaetimedout') || msg.includes('etimedout')) {
       return '连接超时，请检查网络是否可达或摄像头是否正常响应';
     }
-    // 未知系统错误
     if (msg.includes('unknown system error')) {
       return '远端摄像头无响应或RTSP地址错误';
     }
@@ -71,73 +67,93 @@ class ZLMediaKitService {
    * 通用API请求
    */
   async request(method, apiPath, data = null) {
-    try {
+    return new Promise((resolve, reject) => {
       const params = { ...data, secret: this.secret };
-      const url = `${this.baseUrl}${apiPath}`;
+      const urlObj = new URL(apiPath, this.baseUrl);
 
-      log(`API请求: ${method} ${apiPath}`);
-
-      const response = await axios({
-        method,
-        url,
-        params: method === 'get' ? params : undefined,
-        data: method !== 'get' ? params : undefined,
-        timeout: 5000
-      });
-
-      if (response.data && response.data.code !== 0) {
-        const rawMsg = response.data.msg || `code=${response.data.code}`;
-        const errMsg = this.translateError(rawMsg);
-        log(`API错误: ${method} ${apiPath} 返回 ${errMsg} (原始: ${rawMsg})`, 'ERROR');
-        throw new Error(`ZLMediaKit API error: ${errMsg}`);
+      if (method === 'get') {
+        for (const [key, value] of Object.entries(params)) {
+          urlObj.searchParams.append(key, String(value));
+        }
       }
 
-      return response.data;
-    } catch (error) {
-      const errMsg = error.response
-        ? `${error.response.status} - ${JSON.stringify(error.response.data)}`
-        : error.message;
-      const translatedMsg = this.translateError(errMsg);
-      log(`API错误: ${method} ${apiPath} - ${translatedMsg}`, 'ERROR');
-      throw new Error(translatedMsg);
-    }
+      const options = {
+        hostname: urlObj.hostname,
+        port: urlObj.port || 80,
+        path: urlObj.pathname + urlObj.search,
+        method: method.toUpperCase(),
+        timeout: 5000
+      };
+
+      let postData = undefined;
+      if (method !== 'get') {
+        postData = Object.entries(params)
+          .map(([k, v]) => `${k}=${String(v)}`)
+          .join('&');
+        options.headers = {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Content-Length': Buffer.byteLength(postData)
+        };
+      }
+
+      const req = http.request(options, (res) => {
+        let body = '';
+        res.on('data', chunk => body += chunk);
+        res.on('end', () => {
+          try {
+            const responseData = JSON.parse(body);
+            if (responseData.code !== 0) {
+              const rawMsg = responseData.msg || `code=${responseData.code}`;
+              const errMsg = this.translateError(rawMsg);
+              log(`API错误: ${method} ${apiPath} 返回 ${errMsg} (原始: ${rawMsg})`, 'ERROR');
+              reject(new Error(`ZLMediaKit API error: ${errMsg}`));
+            } else {
+              resolve(responseData);
+            }
+          } catch (e) {
+            log(`API响应解析失败: ${body}`, 'ERROR');
+            reject(new Error(`API response parse error: ${body}`));
+          }
+        });
+      });
+
+      req.on('error', (e) => {
+        reject(e);
+      });
+
+      req.on('timeout', () => {
+        req.destroy();
+        reject(new Error('API request timeout'));
+      });
+
+      if (postData) {
+        req.write(postData);
+      }
+      req.end();
+    });
   }
 
-  /**
-   * 获取流列表
-   */
   async getMediaList() {
     return this.request('get', '/index/api/getMediaList');
   }
 
-  /**
-   * 获取服务器信息
-   */
   async getServerInfo() {
     return this.request('get', '/index/api/getServerInfo');
   }
 
-  /**
-   * 启动拉流（使用 addStreamProxy）
-   */
   async openRtpServer(streamId, rtspUrl) {
-    log(`启动拉流: streamId=${streamId}, url=${rtspUrl}`);
     return this.request('post', '/index/api/addStreamProxy', {
       vhost: '__defaultVhost__',
       app: config.stream.app,
       stream: streamId,
       url: rtspUrl,
       enable_hls: 1,
-      enable_mp4: 1,  // 启用 MP4 录制（hook on_record_mp4 会通知）
+      enable_mp4: 1,
       enable_rtmp: 1
     });
   }
 
-  /**
-   * 关闭流（仅关闭在线流，不删除代理对象）
-   */
   async closeStream(streamId) {
-    log(`关闭流: streamId=${streamId}`);
     return this.request('post', '/index/api/close_streams', {
       stream: streamId,
       app: config.stream.app,
@@ -146,12 +162,7 @@ class ZLMediaKitService {
     });
   }
 
-  /**
-   * 删除拉流代理（彻底删除代理对象，即使流不在线）
-   */
   async delStreamProxy(streamId) {
-    log(`删除拉流代理: streamId=${streamId}`);
-    // key 格式: vhost/app/stream
     const key = `__defaultVhost__/${config.stream.app}/${streamId}`;
     return this.request('post', '/index/api/delStreamProxy', {
       key,
@@ -161,37 +172,22 @@ class ZLMediaKitService {
     });
   }
 
-  /**
-   * 获取单个流信息
-   */
   async getStreamInfo(streamId) {
     return this.request('get', '/index/api/getRtpInfo', { stream: streamId });
   }
 
-  /**
-   * 生成HLS播放URL
-   */
   getHlsUrl(streamId) {
     return `${this.baseUrl}/live/${streamId}/hls.m3u8`;
   }
 
-  /**
-   * 生成RTSP播放URL
-   */
   getRtspUrl(streamId) {
     return `rtsp://${zlmediakit.host}:554/${config.stream.app}/${streamId}`;
   }
 
-  /**
-   * 生成WebRTC播放URL
-   */
   getWebrtcUrl(streamId) {
     return `${this.baseUrl}/webrtc/live/${streamId}`;
   }
 
-  /**
-   * 生成HTTP-FLV播放URL
-   */
   getFlvUrl(streamId) {
     return `/live/${streamId}.live.flv`;
   }

@@ -14,7 +14,7 @@ const isWin = process.platform === 'win32';
 // 获取 ZLMediaKit 路径
 function getZlMediaKitPath() {
   if (isWin) {
-    return path.join(__dirname, 'zlmediakit', 'windows', 'Release', 'MediaServer.exe');
+    return path.join(__dirname, 'zlmediakit', 'windows', 'x64', 'MediaServer.exe');
   }
 
   // Linux: 检测架构
@@ -27,6 +27,11 @@ function getZlMediaKitPath() {
   };
   const linuxArch = archMap[arch] || 'x64';
   return path.join(__dirname, 'zlmediakit', 'linux', linuxArch, 'MediaServer');
+}
+
+// 获取 ZLMediaKit 配置路径
+function getZlMediaKitConfigPath() {
+  return path.join(__dirname, 'zlmediakit', 'config', 'config.ini');
 }
 
 // 确保 log 目录存在
@@ -95,37 +100,39 @@ function cleanupPorts() {
   killPort(8080);
   killPort(5173);
   killPort(80);
-  killPort(554);
+  killPort(8554);
   killPort(3000);
 }
 
 // 启动 ZLMediaKit
 function startZLMediaKit() {
   const zlmPath = getZlMediaKitPath();
+  const zlmConfig = getZlMediaKitConfigPath();
 
   log('[1/3] 启动 ZLMediaKit...');
 
   if (!fs.existsSync(zlmPath)) {
     log('   ZLMediaKit 不存在: ' + zlmPath, 'ERROR');
-    log('   请运行: bash scripts/install_zlmediakit_linux.sh', 'ERROR');
+    return;
+  }
+
+  if (!fs.existsSync(zlmConfig)) {
+    log('   ZLMediaKit 配置不存在: ' + zlmConfig, 'ERROR');
     return;
   }
 
   try {
     if (isWin) {
-      // Windows: PowerShell 隐藏窗口启动
-      spawn('powershell.exe', [
-        '-NoProfile',
-        '-Command',
-        'Start-Process -FilePath "' + zlmPath + '" -WindowStyle Hidden'
-      ], {
+      // Windows: PowerShell 隐藏窗口启动，指定配置文件
+      // 使用模板字符串作为单一命令参数，shell: false 避免 DEP0190 警告
+      const psCommand = `Start-Process -FilePath "${zlmPath}" -ArgumentList "-c","${zlmConfig}" -WindowStyle Hidden`;
+      spawn('powershell.exe', ['-NoProfile', '-Command', psCommand], {
         detached: true,
-        stdio: 'ignore',
-        shell: true
+        stdio: 'ignore'
       }).unref();
     } else {
-      // Linux: 直接后台启动
-      const proc = spawn(zlmPath, [], {
+      // Linux: 直接后台启动，指定配置文件
+      const proc = spawn(zlmPath, ['-c', zlmConfig], {
         detached: true,
         stdio: 'ignore',
         shell: false
@@ -143,15 +150,11 @@ function startServer() {
   log('[2/3] 启动后端服务...');
   try {
     if (isWin) {
-      serverProcess = spawn(
-        process.env.ComSpec || 'cmd.exe',
-        ['/c', 'npm.cmd', 'run', 'dev'],
-        {
-          cwd: path.join(__dirname, 'server'),
-          stdio: ['pipe', 'pipe', 'pipe'],
-          shell: true
-        }
-      );
+      // 直接调用 npm.cmd，shell: false 避免 DEP0190 警告
+      serverProcess = spawn('npm.cmd', ['run', 'dev'], {
+        cwd: path.join(__dirname, 'server'),
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
     } else {
       serverProcess = spawn(
         'npm',
@@ -185,15 +188,11 @@ function startWeb() {
   log('[3/3] 启动前端服务...');
   try {
     if (isWin) {
-      webProcess = spawn(
-        process.env.ComSpec || 'cmd.exe',
-        ['/c', 'npm.cmd', 'run', 'dev'],
-        {
-          cwd: path.join(__dirname, 'web'),
-          stdio: ['pipe', 'pipe', 'pipe'],
-          shell: true
-        }
-      );
+      // 直接调用 npm.cmd，shell: false 避免 DEP0190 警告
+      webProcess = spawn('npm.cmd', ['run', 'dev'], {
+        cwd: path.join(__dirname, 'web'),
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
     } else {
       webProcess = spawn(
         'npm',
@@ -249,7 +248,7 @@ function killAll() {
   } catch (e) {}
 
   // 清理端口
-  [8080, 5173, 80, 554, 3000].forEach(killPort);
+  [8080, 5173, 80, 8554, 3000].forEach(killPort);
 
   log('所有服务已关闭', 'WARN');
   process.exit(0);

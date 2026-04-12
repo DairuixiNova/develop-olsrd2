@@ -61,7 +61,7 @@ async function readStreams() {
  * 读取 ZLMediaKit 配置中的 mp4_max_second
  */
 function getZlmediaKitMp4MaxSecond() {
-  const configPath = path.join(__dirname, '../../../zlmediakit/windows/Release/config.ini');
+  const configPath = path.join(__dirname, '../../../zlmediakit/config/config.ini');
   try {
     const content = fs.readFileSync(configPath, 'utf-8');
     const match = content.match(/mp4_max_second\s*=\s*(\d+)/);

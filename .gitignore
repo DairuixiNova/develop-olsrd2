@@ -2,7 +2,6 @@
 # Dependencies
 # ===========================================
 node_modules/
-package-lock.json
 
 # ===========================================
 # Build outputs
@@ -53,8 +52,10 @@ Thumbs.db
 # ===========================================
 # ZLMediaKit (Linux) - Large downloadable SDK
 # ===========================================
-broadband-webview/zlmediakit/linux/
 broadband-webview/zlmediakit/src/
+# 例外：只追踪编译好的 MediaServer 二进制
+!broadband-webview/zlmediakit/linux/x64/MediaServer
+!broadband-webview/zlmediakit/linux/aarch64/MediaServer
 
 # ===========================================
 # vcpkg - C/C++ package manager (downloadable)

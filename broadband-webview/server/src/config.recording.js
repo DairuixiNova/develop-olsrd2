@@ -81,7 +81,9 @@ function getConfig() {
  * @returns {Object} 更新后的完整配置
  */
 function updateConfig(newConfig) {
-  if (newConfig.enabled === true && !newConfig.savePath) {
+  // 启用录像时，必须有保存路径（可以是已配置的或新提交的）
+  const savePath = newConfig.savePath !== undefined ? newConfig.savePath : runtimeConfig.savePath;
+  if (newConfig.enabled === true && !savePath) {
     throw new Error('启用录像功能必须配置保存路径');
   }
 

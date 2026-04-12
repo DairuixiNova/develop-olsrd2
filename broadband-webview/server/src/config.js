@@ -12,6 +12,6 @@ module.exports = {
   // 流配置
   stream: {
     app: 'live',  // ZLMediaKit应用名
-    defaultRtspPort: 554
+    defaultRtspPort: 8554
   }
 };
