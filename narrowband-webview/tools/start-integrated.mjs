@@ -10,15 +10,14 @@ const httpPort = process.env.HTTP_PORT || "8081";
 
 const env = { ...process.env, HTTP_PORT: httpPort };
 
-// Spawn tsx directly without npx wrapper
-// shell: false 避免 Node.js 24.x DEP0190 警告
+// On Windows, .cmd files must be executed via the shell (DEP0190)
 const child = spawn(
-  isWin ? "npx.cmd" : "npx",
+  "npx",
   ["tsx", "watch", "src/server.ts"],
   {
     cwd: projectRoot,
     env,
-    shell: false
+    shell: isWin
   }
 );
 
