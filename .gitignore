@@ -72,3 +72,7 @@ mqtt-webview/mqtt-collector/data/
 # ===========================================
 mqtt-webview/nanomq/linux/
 
+# ===========================================
+# SSL certificates (sensitive data, not tracked)
+# ===========================================
+ssl/

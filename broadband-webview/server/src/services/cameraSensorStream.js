@@ -78,22 +78,34 @@ async function createStreamForDevice(deviceId, zone, ip) {
   const existingStream = await findStreamByHost(ip);
   if (existingStream) {
     console.log(`[CameraSensorStream] 流已存在: ${existingStream.id} for ${ip}`);
-    // 确保流正在运行
+    // 确保流正在运行：先删除旧代理，稍等再重启
     try {
       await zlmediakit.delStreamProxy(existingStream.id);
+      // 等待 ZLMediaKit 完成异步清理
+      await new Promise(resolve => setTimeout(resolve, 800));
     } catch (e) {
       // 忽略
     }
-    try {
-      await zlmediakit.openRtpServer(existingStream.id, existingStream.rtspUrl);
-      const online = await waitForStream(existingStream.id, 5, 2000);
-      if (online) {
-        console.log(`[CameraSensorStream] 流恢复成功: ${existingStream.id}`);
-        return { success: true, stream: existingStream, created: false };
+    // 重试启动，处理 "already exists" 冲突
+    for (let retry = 0; retry < 3; retry++) {
+      try {
+        await zlmediakit.openRtpServer(existingStream.id, existingStream.rtspUrl);
+        const online = await waitForStream(existingStream.id, 5, 2000);
+        if (online) {
+          console.log(`[CameraSensorStream] 流恢复成功: ${existingStream.id}`);
+          return { success: true, stream: existingStream, created: false };
+        }
+        break;
+      } catch (e) {
+        if (e.message && e.message.includes('already exists') && retry < 2) {
+          console.log(`[CameraSensorStream] 流代理删除未完成，重试中... (${retry + 1}/3)`);
+          try { await zlmediakit.delStreamProxy(existingStream.id); } catch {}
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          continue;
+        }
+        console.error(`[CameraSensorStream] 流恢复失败: ${e.message}`);
+        return { success: false, error: e.message };
       }
-    } catch (e) {
-      console.error(`[CameraSensorStream] 流恢复失败: ${e.message}`);
-      return { success: false, error: e.message };
     }
   }
 

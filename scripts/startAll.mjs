@@ -1,5 +1,6 @@
 import { spawn, execSync } from "node:child_process";
-import { existsSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { X509Certificate } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -226,6 +227,42 @@ function shutdown(code = 0) {
   process.exit(code);
 }
 
+function ensureSslCert() {
+  const sslDir = path.join(workspaceRoot, "ssl");
+  const certFile = path.join(sslDir, "cert.pem");
+  const keyFile = path.join(sslDir, "key.pem");
+
+  if (!existsSync(certFile) || !existsSync(keyFile)) {
+    console.log("[ssl] 证书不存在，自动生成...");
+    return generateSsl();
+  }
+
+  // 检查证书是否过期（提前 7 天续约）
+  try {
+    const certPem = readFileSync(certFile, "utf8");
+    const cert = new X509Certificate(certPem);
+    const validTo = new Date(cert.validTo);
+    const now = new Date();
+    const daysLeft = Math.ceil((validTo - now) / (1000 * 60 * 60 * 24));
+    if (daysLeft < 7) {
+      console.log(`[ssl] 证书还有 ${daysLeft} 天过期，自动续约...`);
+      return generateSsl();
+    }
+    console.log(`[ssl] 证书有效，${daysLeft} 天后过期`);
+  } catch {
+    // 证书读取异常，也在 generate-ssl 中处理
+  }
+}
+
+function generateSsl() {
+  const genScript = path.join(currentDir, "generate-ssl.mjs");
+  try {
+    execSync(`node "${genScript}"`, { cwd: workspaceRoot, stdio: "inherit" });
+  } catch {
+    console.error("[ssl] 证书生成失败，请手动运行 npm run ssl 检查原因");
+  }
+}
+
 function printBanner() {
   const lanIps = getLanIps();
   console.log("[unified] unified visualization platform startup");
@@ -236,11 +273,12 @@ function printBanner() {
   console.log("[unified] nanomq http api   : http://127.0.0.1:8085/api/v4");
   console.log("[unified] nanomq mqtt/ws   : ws://127.0.0.1:8083/mqtt");
   console.log("[unified] mqtt-collector  : http://127.0.0.1:8090");
-  console.log("[unified] unified frontend : http://127.0.0.1:5174/");
-  console.log("[unified]   └── mqtt      : http://127.0.0.1:5174/mqtt");
+  console.log("[unified] unified frontend : https://127.0.0.1:5174/");
+  console.log("[unified]   └── mqtt      : https://127.0.0.1:5174/mqtt");
+  console.log("[unified] CA setup page   : http://127.0.0.1:5199/ (for HTTPS cert install)");
   if (lanIps.length > 0) {
     for (const ip of lanIps) {
-      console.log(`[unified] lan frontend    : http://${ip}:5174/`);
+      console.log(`[unified] lan frontend    : https://${ip}:5174/`);
     }
   }
   console.log("[unified] press Ctrl+C to stop all services");
@@ -253,6 +291,19 @@ function printBanner() {
 function startZLMediaKit() {
   const zlmPath = getZlMediaKitPath();
   const zlmConfig = getZlMediaKitConfigPath();
+
+  // 动态注入所有 LAN IP 到 externIP，确保各子网设备都能连上 WebRTC
+  const allIps = ['127.0.0.1', ...getLanIps()];
+  let origConfig = null;
+  if (existsSync(zlmConfig)) {
+    origConfig = readFileSync(zlmConfig, 'utf8');
+    const updated = origConfig.replace(
+      /^externIP=.*$/m,
+      `externIP=${allIps.join(',')}`
+    );
+    writeFileSync(zlmConfig, updated, 'utf8');
+    console.log(`[zlmediakit] externIP = ${allIps.join(',')}`);
+  }
 
   if (!existsSync(zlmPath)) {
     console.error(`[zlmediakit] MediaServer not found at: ${zlmPath}`);
@@ -268,27 +319,14 @@ function startZLMediaKit() {
   console.log(`[zlmediakit] Using config: ${zlmConfig}`);
 
   if (isWin) {
-    // Windows: Use VBS to run hidden with config
-    const vbsPath = path.join(os.tmpdir(), `run_hidden_${Date.now()}.vbs`);
-    const vbsContent = `Set shell = CreateObject("WScript.Shell")\nshell.Run """${zlmPath.replace(/\\/g, "\\\\")} -c ""${zlmConfig.replace(/\\/g, "\\\\")}""", 0, False\n`;
-
-    writeFileSync(vbsPath, vbsContent, "utf8");
-
-    const child = spawn(
-      "cscript.exe",
-      ["//Nologo", "//B", vbsPath],
-      {
-        detached: true,
-        stdio: "ignore",
-        shell: false
-      }
-    );
-
-    setTimeout(() => {
-      try { unlinkSync(vbsPath); } catch {}
-    }, 1000);
+    // Windows: Spawn directly with windowsHide (no VBS needed)
+    const child = spawn(zlmPath, ["-c", zlmConfig], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true
+    });
     child.unref();
-    console.log("[zlmediakit] MediaServer started (hidden window)");
+    console.log("[zlmediakit] MediaServer started");
   } else {
     // Linux: Direct spawn detached with config
     const child = spawn(zlmPath, ["-c", zlmConfig], {
@@ -298,6 +336,14 @@ function startZLMediaKit() {
     });
     child.unref();
     console.log("[zlmediakit] MediaServer started");
+  }
+
+  // 3 秒后恢复原始配置，ZLMediaKit 已读取并缓存了 externIP
+  if (origConfig) {
+    setTimeout(() => {
+      writeFileSync(zlmConfig, origConfig, 'utf8');
+      console.log('[zlmediakit] config restored');
+    }, 3000);
   }
 
   return { pid: 0 }; // dummy for children array
@@ -314,26 +360,34 @@ function startNanoMQ() {
     return null;
   }
 
+  const nanomqHome = path.dirname(conf); // nanomq config directory == nanomq home
+
   console.log(`[nanomq] Starting NanoMQ from: ${bin}`);
   console.log(`[nanomq] Using config: ${conf}`);
+  console.log(`[nanomq] Working directory: ${nanomqHome}`);
+
+  // Ensure logs directory exists (NanoMQ requires it)
+  const logsDir = path.join(nanomqHome, "logs");
+  if (!existsSync(logsDir)) {
+    mkdirSync(logsDir, { recursive: true });
+  }
 
   if (isWin) {
     // Windows: Spawn nanomq directly, detached
     const child = spawn(bin, ["start", "--conf", conf], {
       detached: true,
       stdio: "ignore",
-      shell: false
+      shell: false,
+      cwd: nanomqHome
     });
     child.unref();
   } else {
     // Linux: Use nohup to run in background
-    // shell: false 避免 Node.js 24.x DEP0190 警告
-    // detached + stdio:ignore 已经能让进程忽略 SIGHUP
     const child = spawn("nohup", [bin, "start", "--conf", conf], {
       detached: true,
       stdio: "ignore",
       shell: false,
-      cwd: path.dirname(path.dirname(bin))
+      cwd: path.dirname(conf)
     });
     child.unref();
   }
@@ -341,9 +395,38 @@ function startNanoMQ() {
   return { pid: 0 }; // dummy for children array
 }
 
+// Start CA distribution service (HTTP port 5199)
+function startCAService() {
+  const caScript = path.join(currentDir, "serve-ca.mjs");
+  if (!existsSync(caScript)) {
+    console.log("[ca-service] CA distribution script not found, skipping");
+    return null;
+  }
+  const child = spawn("node", [caScript], {
+    cwd: workspaceRoot,
+    stdio: ["ignore", "pipe", "pipe"],
+    shell: false
+  });
+  child.stdout.on("data", (chunk) => {
+    const text = chunk.toString().trim();
+    if (text) console.log(text);
+  });
+  child.stderr.on("data", (chunk) => {
+    const text = chunk.toString().trim();
+    if (text) console.error(text);
+  });
+  child.on("exit", (code) => {
+    if (code !== 0 && !shuttingDown) {
+      console.error(`[ca-service] exited unexpectedly (code=${code})`);
+    }
+  });
+  return child;
+}
+
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
 
+ensureSslCert();
 printBanner();
 
 // Start ZLMediaKit first
@@ -368,3 +451,7 @@ for (const service of services) {
   const child = runNpmScript(service.cwd, service.script, service.key);
   children.push(child);
 }
+
+// Start CA distribution service for HTTPS cert setup on other devices
+const caChild = startCAService();
+if (caChild) children.push(caChild);
