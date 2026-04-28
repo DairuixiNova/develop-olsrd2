@@ -242,7 +242,7 @@ async function fetchStreams() {
       serverOnline.value = true;
       // 初始化时：自动播放在线且有播放地址的流（非主动暂停的流）
       streams.value.forEach(stream => {
-        if (stream.online && (stream.flvUrl || stream.hlsUrl)) {
+        if (stream.online && (stream.flvUrl || stream.hlsUrl || stream.webrtcUrl)) {
           if (!userPausedStreams.value.has(stream.id) && !playingStreams.value.includes(stream.id)) {
             playingStreams.value.push(stream.id);
           }

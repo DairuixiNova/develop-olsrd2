@@ -185,7 +185,7 @@ class ZLMediaKitService {
   }
 
   getWebrtcUrl(streamId) {
-    return `${this.baseUrl}/webrtc/live/${streamId}`;
+    return `/index/api/webrtc?app=${config.stream.app}&stream=${streamId}&type=play`;
   }
 
   getFlvUrl(streamId) {

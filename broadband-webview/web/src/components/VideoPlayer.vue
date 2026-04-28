@@ -29,6 +29,7 @@ import flvjs from 'flv.js';
 const props = defineProps({
   url: { type: String, required: true },
   flvUrl: { type: String, default: '' },
+  webrtcUrl: { type: String, default: '' },
   name: { type: String, default: '' },
   autoplay: { type: Boolean, default: false }
 });
@@ -46,6 +47,7 @@ const isConnecting = ref(false);  // 正在建立连接中状态
 const retryMessage = ref('');     // 重试倒计时消息（优先级高于 reconnecting 提示）
 let hls = null;
 let flvPlayer = null;
+let webrtcPlayer = null;
 let countdownInterval = null; // interval for dynamic countdown display
 let lagCheckInterval = null;  // interval for live stream lag detection
 let loadedMetadataHandler = null;
@@ -80,8 +82,11 @@ function initPlayer(isRetry = false) {
     attempt: myAttempt
   });
 
-  // 优先使用HTTP-FLV（延迟更低），不支持时回退到HLS
-  if (props.flvUrl && flvjs.isSupported()) {
+  // 优先使用 WebRTC（最低延迟），不支持时降级到 HTTP-FLV / HLS
+  if (props.webrtcUrl && typeof ZLMRTCClient !== 'undefined') {
+    console.log('[VideoPlayer] Using WebRTC player');
+    initWebrtcPlayer(myAttempt);
+  } else if (props.flvUrl && flvjs.isSupported()) {
     console.log('[VideoPlayer] Using FLV player');
     initFlvPlayer(myAttempt);
   } else if (props.url.includes('.m3u8')) {
@@ -390,6 +395,198 @@ function initHlsPlayer(myAttempt) {
   }
 }
 
+function initWebrtcPlayer(myAttempt) {
+  const t0 = performance.now();
+  const log = (...args) => console.log(`[VideoPlayer][${props.name || 'stream'}] ${(performance.now() - t0).toFixed(0)}ms`, ...args);
+
+  log('initWebrtcPlayer', { url: props.webrtcUrl });
+
+  isConnecting.value = true;
+  const videoEl = videoRef.value;
+  if (!videoEl) return;
+
+  // 监听 video 元素事件
+  const videoEvents = ['loadstart','loadedmetadata','loadeddata','canplay','playing','waiting','stalled','suspend','pause','ended','error'];
+  const videoLog = (e) => log(`video.${e.type}`);
+  videoEvents.forEach(evt => videoEl.addEventListener(evt, videoLog, { once: false }));
+  // 清理函数（destroyPlayer 调用）
+  const cleanupVideoLog = () => videoEvents.forEach(evt => videoEl.removeEventListener(evt, videoLog));
+
+  // 跟踪 ICECandidate 收集
+  let iceGatherStart = 0;
+  let iceCandidates = 0;
+
+  webrtcPlayer = new ZLMRTCClient.Endpoint({
+    element: videoEl,
+    debug: true,
+    zlmsdpUrl: props.webrtcUrl,
+    useCamera: false,
+    audioEnable: false,
+    videoEnable: true,
+    recvOnly: true,
+    simulcast: false,
+    usedatachannel: false,
+    rtcConfiguration: { iceCandidatePoolSize: 0, iceTransportPolicy: 'all' }
+  });
+
+  // 挂接 PC 原生事件获取详细调试信息
+  const pc = webrtcPlayer.pc;
+  if (pc) {
+    pc.addEventListener('icecandidate', (e) => {
+      if (!iceGatherStart) iceGatherStart = performance.now();
+      if (e.candidate) {
+        iceCandidates++;
+        log(`ICE candidate #${iceCandidates} ${e.candidate.type}/${e.candidate.protocol} ${e.candidate.address || '(end)'}`);
+      } else {
+        log(`ICE gathering complete (${iceCandidates} candidates, ${(performance.now() - iceGatherStart).toFixed(0)}ms)`);
+      }
+    });
+    pc.addEventListener('iceconnectionstatechange', () => log(`ICE state: ${pc.iceConnectionState}`));
+    pc.addEventListener('connectionstatechange', () => log(`Connection state: ${pc.connectionState}`));
+    pc.addEventListener('icegatheringstatechange', () => log(`ICE gathering: ${pc.iceGatheringState}`));
+    pc.addEventListener('signalingstatechange', () => log(`Signaling: ${pc.signalingState}`));
+    pc.addEventListener('track', (e) => {
+      const t = e.track;
+      log(`Track: kind=${t.kind} id=${t.id} readyState=${t.readyState}`);
+      if (t.kind === 'video' && e.streams?.[0]) {
+        setTimeout(() => {
+          const st = e.streams[0];
+          const vt = st.getVideoTracks()[0];
+          if (vt) {
+            log(`VideoTrack: enabled=${vt.enabled} muted=${vt.muted} readyState=${vt.readyState}`);
+            const settings = vt.getSettings ? vt.getSettings() : null;
+            if (settings) log(`VideoTrack.settings: ${JSON.stringify(settings)}`);
+          }
+        }, 500);
+      }
+    });
+  }
+
+  webrtcPlayer.on(ZLMRTCClient.Events.WEBRTC_ON_REMOTE_STREAMS, () => {
+    log(`Remote stream arrived (${(performance.now() - t0).toFixed(0)}ms total)`);
+    if (attemptId !== myAttempt) return;
+    isConnecting.value = false;
+    retryCount.value = 0;
+    playing.value = true;
+
+    // 最小化播放缓冲，加速首帧渲染 (Chrome)
+    try {
+      const pc = webrtcPlayer && webrtcPlayer.pc;
+      const receivers = pc ? pc.getReceivers() : [];
+      for (const r of receivers) {
+        if (r.track.kind !== 'video') continue;
+        try { r.playoutDelayHint = 0.05; } catch {}
+        try { r.jitterBufferTarget = 0.05; } catch {}
+        log(`Receiver: jitterBuffer=${r.jitterBufferTarget} playoutDelay=${r.playoutDelayHint}`);
+      }
+    } catch {}
+
+    if (videoRef.value) {
+      videoRef.value.play().then(() => {
+        log('play() resolved');
+        const onFirstFrame = () => {
+          if (attemptId !== myAttempt) return;
+          const dt = (performance.now() - t0).toFixed(0);
+          status.value = 'online';
+          reconnecting.value = false;
+          emit('status-change', 'online');
+          log(`FIRST FRAME RENDERED at ${dt}ms`);
+          videoRef.value.removeEventListener('timeupdate', onFirstFrame);
+          // 首帧后开始定期统计
+          startStatsLogging();
+        };
+        videoRef.value.addEventListener('timeupdate', onFirstFrame, { once: false });
+        // 兜底：3s 后还没首帧也报 online，并输出详细诊断
+        setTimeout(async () => {
+          if (attemptId === myAttempt && status.value !== 'online') {
+            log('WARN: 3s timeout, no first frame yet!');
+            log(`  video.readyState=${videoRef.value?.readyState} video.paused=${videoRef.value?.paused} video.networkState=${videoRef.value?.networkState}`);
+            log(`  video.srcObject=${videoRef.value?.srcObject ? 'set' : 'null'}`);
+            // 获取 RTP 收包统计
+            try {
+              const pc = webrtcPlayer && webrtcPlayer.pc;
+              const stats = pc ? await pc.getStats() : null;
+              if (stats) {
+                stats.forEach(r => {
+                  if (r.type === 'inbound-rtp' && r.kind === 'video') {
+                    log(`  RTP stats: packetsReceived=${r.packetsReceived} packetsLost=${r.packetsLost} framesReceived=${r.framesReceived} framesDecoded=${r.framesDecoded} bytesReceived=${r.bytesReceived} jitter=${r.jitter?.toFixed(4)} nackCount=${r.nackCount} pliCount=${r.pliCount} firCount=${r.firCount}`);
+                    log(`  RTP codec: mimeType=${r.mimeType} codecId=${r.codecId}`);
+                  }
+                  if (r.type === 'remote-inbound-rtp' && r.kind === 'video') {
+                    log(`  Remote RTP: packetsSent=${r.packetsSent} roundTripTime=${r.roundTripTime}`);
+                  }
+                  if (r.type === 'candidate-pair' && r.state === 'succeeded') {
+                    log(`  ICE pair: local=${r.localCandidateType} remote=${r.remoteCandidateType} rtt=${r.currentRoundTripTime?.toFixed(3)}s`);
+                  }
+                  if (r.type === 'track' && r.kind === 'video') {
+                    log(`  Track stats: detached=${r.detached} ended=${r.ended} totalFrames=${r.framesReceived} frameWidth=${r.frameWidth} frameHeight=${r.frameHeight} framesPerSecond=${r.framesPerSecond}`);
+                  }
+                });
+              }
+            } catch (e) { log('  stats error:', e.message); }
+            status.value = 'online';
+            reconnecting.value = false;
+            emit('status-change', 'online');
+          }
+        }, 3000);
+      }).catch((e) => {
+        if (attemptId !== myAttempt) return;
+        log('play() rejected:', e.name, e.message);
+      });
+    }
+  });
+
+  webrtcPlayer.on(ZLMRTCClient.Events.WEBRTC_ICE_CANDIDATE_ERROR, (e) => {
+    console.log('[VideoPlayer] WebRTC ICE error:', e);
+    if (attemptId !== myAttempt) return;
+    handleWebrtcError('ICE 连接失败', myAttempt);
+  });
+
+  webrtcPlayer.on(ZLMRTCClient.Events.WEBRTC_OFFER_ANWSER_EXCHANGE_FAILED, (e) => {
+    console.log('[VideoPlayer] WebRTC offer/answer failed:', e);
+    if (attemptId !== myAttempt) return;
+    handleWebrtcError('信令交换失败', myAttempt);
+  });
+
+  webrtcPlayer.on(ZLMRTCClient.Events.WEBRTC_ON_CONNECTION_STATE_CHANGE, (state) => {
+    console.log('[VideoPlayer] WebRTC state:', state);
+    if (attemptId !== myAttempt) return;
+    if (state === 'connected') {
+      reconnecting.value = false;
+    } else if (state === 'failed') {
+      handleWebrtcError('连接断开(failed)', myAttempt);
+    } else if (state === 'disconnected') {
+      handleWebrtcError('连接断开(disconnected)', myAttempt);
+    }
+  });
+}
+
+function handleWebrtcError(reason, myAttempt) {
+  console.log('[VideoPlayer] handleWebrtcError', { reason, myAttempt, retryCount: retryCount.value });
+  if (attemptId !== myAttempt) return;
+  isConnecting.value = false;
+  playing.value = false;
+  status.value = 'error';
+
+  if (retryCount.value <= maxRetries) {
+    const delay = retryCount.value ? Math.pow(2, retryCount.value) * 1000 : 0;
+    const currentAttempt = retryCount.value;
+    const delayText = delay === 0 ? '立即' : `${delay / 1000}`;
+    retryMessage.value = delay === 0
+      ? `${reason}，${delayText}后重试...`
+      : `${reason}，${delayText}秒后重试... (${currentAttempt}/${maxRetries})`;
+    startCountdown(delay, myAttempt, currentAttempt);
+  } else {
+    retryMessage.value = '';
+    errorMsg.value = `${reason} (重试次数已用完)`;
+    retryCount.value = 0;
+    reconnecting.value = false;
+    destroyPlayer();
+    status.value = 'offline';
+    emit('status-change', 'ended');
+  }
+}
+
 function clearCountdown() {
   if (countdownInterval) {
     clearInterval(countdownInterval);
@@ -410,9 +607,10 @@ function destroyPlayer() {
   clearCountdown();
   clearLagCheck();
 
-  // 先重置 video 元素状态，确保 MediaSource 完全关闭
+  // 先重置 video 元素状态
   if (videoRef.value) {
     videoRef.value.pause();
+    videoRef.value.srcObject = null;  // 清理 WebRTC MediaStream
     videoRef.value.removeAttribute('src');
     videoRef.value.load();  // 强制重置 MediaSource
     if (loadedMetadataHandler) {
@@ -428,6 +626,10 @@ function destroyPlayer() {
   if (flvPlayer) {
     flvPlayer.destroy();
     flvPlayer = null;
+  }
+  if (webrtcPlayer) {
+    try { webrtcPlayer.close(); } catch {}
+    webrtcPlayer = null;
   }
 
   isDestroying = false;
@@ -503,33 +705,64 @@ watch(() => props.url, () => {
   initPlayer();
 });
 
+let pageHidden = false;
+
+function onVisibilityChange() {
+  pageHidden = document.hidden;
+  if (pageHidden) {
+    // 页面隐藏时暂停所有定时器，避免 Chrome 任务栏标红告警
+    clearCountdown();
+    clearLagCheck();
+  } else if (playing.value && !flvPlayer && !hls) {
+    // WebRTC：恢复播放（连接一直活着）
+    if (webrtcPlayer && videoRef.value) {
+      videoRef.value.play().catch(() => {});
+    }
+  }
+}
+
 onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange);
   if (props.url) {
     initPlayer();
   }
 });
 
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange);
   destroyPlayer();
 });
 
 onActivated(() => {
-  // KeepAlive 缓存后重新激活时，尝试恢复播放
-  if (props.url) {
-    // 如果播放器已存在且之前在播放，直接重新初始化以避免累积缓冲导致的延时
-    if (flvPlayer || hls) {
-      console.log('[VideoPlayer] onActivated: player exists, checking if need reinit');
-      if (videoRef.value && playing.value) {
-        // 原本在播放时，切换回来直接重新初始化，从最新内容开始
-        console.log('[VideoPlayer] onActivated: was playing, reinitializing for low latency');
-        destroyPlayer();
-        initPlayer();
-      }
-    } else {
-      // 没有播放器实例，重新初始化
+  if (!props.url) return;
+
+  // WebRTC：连接是活的，不需要重建，直接恢复播放
+  if (webrtcPlayer) {
+    const pc = webrtcPlayer.pc;
+    const alive = pc && (pc.connectionState === 'connected' || pc.connectionState === 'connecting');
+    if (alive) {
+      console.log('[VideoPlayer] onActivated: WebRTC alive, resuming');
+      if (videoRef.value) videoRef.value.play().catch(() => {});
+      return;
+    }
+    console.log('[VideoPlayer] onActivated: WebRTC dead, reinit');
+    destroyPlayer();
+    initPlayer();
+    return;
+  }
+
+  // FLV / HLS：重建以清除累积缓冲延迟
+  if (flvPlayer || hls) {
+    if (videoRef.value && playing.value) {
+      console.log('[VideoPlayer] onActivated: reinit for low latency');
+      destroyPlayer();
       initPlayer();
     }
+    return;
   }
+
+  // 无播放器实例
+  initPlayer();
 });
 
 defineExpose({ play, pause, retry, status, isConnecting, reconnecting });

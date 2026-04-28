@@ -1,5 +1,10 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
+import fs from "fs";
+import path from "path";
+
+const sslCert = path.resolve(__dirname, "../ssl/cert.pem");
+const sslKey = path.resolve(__dirname, "../ssl/key.pem");
 
 const BACKEND_PORTS = [8080, 8081, 8082];
 
@@ -31,6 +36,12 @@ export default defineConfig({
     {
       name: "wait-for-backends",
       async configureServer(server) {
+        // ZLMRTCClient.js 统一从 broadband 加载，不重复存放
+        const zlmjs = path.resolve(__dirname, "../broadband-webview/web/public/js/ZLMRTCClient.js");
+        server.middlewares.use("/js/ZLMRTCClient.js", (_, res) => {
+          res.setHeader("Content-Type", "application/javascript");
+          res.end(fs.readFileSync(zlmjs));
+        });
         await waitForBackends();
       }
     }
@@ -38,6 +49,9 @@ export default defineConfig({
   server: {
     host: "0.0.0.0",
     port: 5174,
+    https: fs.existsSync(sslCert)
+      ? { cert: fs.readFileSync(sslCert), key: fs.readFileSync(sslKey) }
+      : false,
     proxy: {
       "/api/broadband": {
         target: "http://127.0.0.1:8080",
@@ -66,6 +80,10 @@ export default defineConfig({
         changeOrigin: true
       },
       "/hls": {
+        target: "http://127.0.0.1:8082",
+        changeOrigin: true
+      },
+      "/index/api": {
         target: "http://127.0.0.1:8082",
         changeOrigin: true
       },

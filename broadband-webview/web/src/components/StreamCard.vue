@@ -2,10 +2,11 @@
   <div class="stream-card dashboard-card" :class="{ 'has-error': hasError }" @click="handleCardClick">
     <div class="video-wrapper">
       <VideoPlayer
-        v-if="playing && (stream.flvUrl || stream.hlsUrl)"
+        v-if="playing && (stream.flvUrl || stream.hlsUrl || stream.webrtcUrl)"
         ref="videoPlayerRef"
         :url="stream.hlsUrl"
         :flvUrl="stream.flvUrl"
+        :webrtcUrl="stream.webrtcUrl"
         :name="stream.name"
         :autoplay="true"
         @status-change="onStatusChange"
