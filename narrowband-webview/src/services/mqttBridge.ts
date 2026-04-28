@@ -9,7 +9,8 @@ import type {
   CommandStatus,
   MqttBridgeStatus,
   MetricMap,
-  NormalizedEvent
+  NormalizedEvent,
+  TopologyMessage
 } from "../types.js";
 import type { WsHub } from "./wsHub.js";
 import type { NarrowbandCacheStore } from "./cacheStore.js";
@@ -268,7 +269,9 @@ export class MqttBridge {
         config.mqttAckTopic,
         config.mqttCollectTopic,
         config.cameraCollectTopic,
-        config.cameraStatusTopic
+        config.cameraStatusTopic,
+        "sensor/topology/delta",
+        "sensor/topology/snapshot"
       ];
       for (const topic of topics) {
         this.client?.subscribe(topic, { qos: config.mqttSubscribeQos }, (error) => {
@@ -462,6 +465,11 @@ export class MqttBridge {
 
     if (topic === config.mqttAckTopic) {
       this.handleAckTopicMessage(topic, payload);
+      return;
+    }
+
+    if (topic === "sensor/topology/delta" || topic === "sensor/topology/snapshot") {
+      this.handleTopologyMessage(topic, payload);
       return;
     }
 
@@ -829,6 +837,19 @@ export class MqttBridge {
       `camera status received: ${state ?? "unknown"}`
     );
     this.saveAndBroadcast(updated);
+  }
+
+  private handleTopologyMessage(topic: string, payload: Buffer): void {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
+    } catch {
+      this.logger.warn({ topic }, "ignore invalid topology payload json");
+      return;
+    }
+
+    const msg = parsed as unknown as TopologyMessage;
+    this.hub.broadcast(msg);
   }
 
   private mapAckStatus(statusText: string): CommandStatus {

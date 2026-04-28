@@ -131,6 +131,18 @@
           </li>
         </ul>
       </div>
+
+      <!-- 网络拓扑面板 -->
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="card-title">网络拓扑</h2>
+          <div class="panel-actions">
+            <span class="muted">版本:{{ topologyState.version }}</span>
+            <span class="muted">节点:{{ topologyState.nodes.length }} 链路:{{ topologyState.links.length }}</span>
+          </div>
+        </div>
+        <div ref="chartTopologyRef" class="chart-container" style="height:280px;"></div>
+      </div>
     </div>
   </div>
 </template>
@@ -157,9 +169,11 @@ const CHART_TOOLTIP_EDGE_PADDING = 8;
 const chartTempRef = ref(null);
 const chartHumiRef = ref(null);
 const chartLightRef = ref(null);
+const chartTopologyRef = ref(null);
 let chartTemp = null;
 let chartHumi = null;
 let chartLight = null;
+let chartTopology = null;
 
 const state = ref({
   events: [],
@@ -203,6 +217,12 @@ const selectedNodeKey = computed({
 });
 
 const nodeCount = computed(() => state.value.nodes.size);
+
+const topologyState = ref({
+  version: 0,
+  nodes: [] as Array<{ id: string; valid: number; lastSeen?: number }>,
+  links: [] as Array<{ source: string; target: string; cost: number; valid: number }>
+});
 
 const recentEvents = computed(() => {
   return state.value.events.slice().reverse().slice(0, 40);
@@ -538,6 +558,13 @@ async function clearHistory() {
     state.value.nodeSeries.clear();
     state.value.selectedNodeKey = null;
 
+    topologyState.value.nodes = [];
+    topologyState.value.links = [];
+    topologyState.value.version = 0;
+    if (chartTopology) {
+      chartTopology.clear();
+    }
+
     setAlert('ok', '系统状态：缓存已清空');
     await refreshMetrics();
     await refreshHealthDetail();
@@ -594,6 +621,10 @@ function connectWs() {
         data.data.forEach((event) => consumeEvent(event));
       } else if (data.type === 'event' && data.data) {
         consumeEvent(data.data);
+      } else if (data.type === 'snapshot' && data.nodes && data.links) {
+        handleTopologySnapshot(data);
+      } else if (data.type === 'delta') {
+        handleTopologyDelta(data);
       }
       updateCharts();
     } catch {
@@ -773,6 +804,24 @@ function initCharts() {
     if (existing) existing.dispose();
     chartLight = echarts.init(chartLightRef.value);
   }
+  if (chartTopologyRef.value) {
+    const existing = echarts.getInstanceByDom(chartTopologyRef.value);
+    if (existing) existing.dispose();
+    chartTopology = echarts.init(chartTopologyRef.value);
+    chartTopology.setOption({
+      title: { text: '网络拓扑', textStyle: { fontSize: 13, fontWeight: 'normal' } },
+      tooltip: { trigger: 'item' },
+      series: [{
+        type: 'graph',
+        layout: 'force',
+        animation: true,
+        data: [],
+        links: [],
+        label: { show: true, position: 'right', fontSize: 10 },
+        force: { repulsion: 120, edgeLength: 70 }
+      }]
+    });
+  }
   updateCharts();
 }
 
@@ -794,6 +843,55 @@ function updateCharts() {
   if (chartLight) {
     chartLight.setOption(buildChartOption('光照', '%', lightPoints, 0, 100, '#b45309', 'rgba(180, 83, 9, 0.2)'), true);
   }
+
+  updateTopologyChart();
+}
+
+function updateTopologyChart() {
+  if (!chartTopology) return;
+  const nodes = topologyState.value.nodes.map((n) => ({
+    name: n.id,
+    itemStyle: { color: n.valid === 1 ? '#52c41a' : '#d9d9d9' }
+  }));
+  const links = topologyState.value.links
+    .filter((l) => l.valid === 1)
+    .map((l) => ({
+      source: l.source,
+      target: l.target,
+      label: { show: true, formatter: String(l.cost), fontSize: 9 }
+    }));
+  chartTopology.setOption({
+    series: [{
+      data: nodes,
+      links: links
+    }]
+  }, true);
+}
+
+function handleTopologySnapshot(msg) {
+  topologyState.value.nodes = msg.nodes ?? [];
+  topologyState.value.links = msg.links ?? [];
+  topologyState.value.version++;
+  updateTopologyChart();
+}
+
+function handleTopologyDelta(msg) {
+  const { op, dest, nexthop, cost, valid } = msg;
+  const links = topologyState.value.links;
+  if (op === 'add' || op === 'update') {
+    const idx = links.findIndex((l) => l.target === dest);
+    const entry = { source: nexthop, target: dest, cost, valid };
+    if (idx >= 0) {
+      links.splice(idx, 1, entry);
+    } else {
+      links.push(entry);
+    }
+  } else if (op === 'remove') {
+    const idx = links.findIndex((l) => l.target === dest);
+    if (idx >= 0) links.splice(idx, 1);
+  }
+  topologyState.value.version++;
+  updateTopologyChart();
 }
 
 function onNodeChange() {
@@ -805,6 +903,7 @@ const resizeHandler = () => {
   chartTemp?.resize();
   chartHumi?.resize();
   chartLight?.resize();
+  chartTopology?.resize();
 };
 
 onMounted(async () => {

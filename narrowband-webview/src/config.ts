@@ -85,7 +85,7 @@ export const config = {
   mqttRetain: toBool(process.env.MQTT_RETAIN, false),
   mqttReconnectMs: toPositiveInt(process.env.MQTT_RECONNECT_MS, 5000, 1000),
   mqttConnectTimeoutMs: toPositiveInt(process.env.MQTT_CONNECT_TIMEOUT_MS, 30000, 1000),
-  commandAckTimeoutMs: toPositiveInt(process.env.COMMAND_ACK_TIMEOUT_MS, 8000, 1000),
+  commandAckTimeoutMs: toPositiveInt(process.env.COMMAND_ACK_TIMEOUT_MS, 120000, 1000),
   commandRetryTimes: toPositiveInt(process.env.COMMAND_RETRY_TIMES, 2, 0),
   commandHistoryLimit: toPositiveInt(process.env.COMMAND_HISTORY_LIMIT, 500, 1),
   cacheDataDir: process.env.NB_CACHE_DATA_DIR ?? defaultCacheDataDir,
