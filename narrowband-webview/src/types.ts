@@ -127,3 +127,39 @@ export interface CameraStatusEntry {
   updatedAt: number;
   raw?: Record<string, unknown>;
 }
+
+/* ── Topology types (AP1 → backend → frontend) ── */
+
+export interface TopologyNode {
+  id: string;          // e.g. "200.48"
+  valid: number;       // 1 = active, 0 = inactive
+  lastSeen?: number;   // unix seconds
+}
+
+export interface TopologyLink {
+  source: string;      // nexthop address
+  target: string;      // dest address
+  cost: number;
+  valid: number;       // 1 = active, 0 = inactive
+}
+
+export interface TopologySnapshot {
+  type: "snapshot";
+  ts: number;
+  nodes: TopologyNode[];
+  links: TopologyLink[];
+}
+
+export interface TopologyDelta {
+  type: "delta";
+  ts: number;
+  op: "add" | "update" | "remove";
+  dest: string;
+  nexthop: string;
+  cost: number;
+  valid: number;
+  reason?: string;
+  suppress_count?: number;
+}
+
+export type TopologyMessage = TopologySnapshot | TopologyDelta;

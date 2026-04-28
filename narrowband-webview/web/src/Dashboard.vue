@@ -325,7 +325,7 @@
                   <td>{{ item.nodeAddr }}</td>
                   <td>{{ item.sensorId }}</td>
                   <td>{{ item.cmd }}</td>
-                  <td><span class="status-badge" :class="commandStatusClass(item.status)">{{ item.status }}</span></td>
+                  <td><span class="status-badge" :class="commandStatusClass(item.status, item.msg)">{{ item.status }}</span></td>
                   <td>{{ item.msg }}</td>
                 </tr>
                 <tr v-if="commandRows.length === 0">
@@ -338,7 +338,19 @@
       </div>
     </div>
 
-    <div class="modal-mask" v-if="csvExportModalVisible" @click.self="closeCsvExportModal">
+    <!-- 网络拓扑面板（在content-grid外部，紧跟在快捷指令下方） -->
+    <div class="panel panel-span-2" style="margin-top: 20px;">
+      <div class="panel-head">
+        <h2 class="card-title">网络拓扑</h2>
+        <div class="panel-actions">
+          <span class="muted">版本:{{ topologyState.version }}</span>
+          <span class="muted">节点:{{ topologyState.nodes.length }} 链路:{{ topologyState.links.length }}</span>
+        </div>
+      </div>
+      <div ref="chartTopologyRef" class="chart-container" style="height:280px;"></div>
+    </div>
+
+    <div class="modal-mask" v-if="csvExportModalVisible">
       <div class="modal-card export-modal-card">
         <div class="panel-head">
           <h2 class="card-title">CSV 导出设置</h2>
@@ -563,9 +575,11 @@ const CHART_TOOLTIP_EDGE_PADDING = 8;
 const chartTempRef = ref(null);
 const chartHumiRef = ref(null);
 const chartLightRef = ref(null);
+const chartTopologyRef = ref(null);
 let chartTemp = null;
 let chartHumi = null;
 let chartLight = null;
+let chartTopology = null;
 
 const state = ref({
   events: [],
@@ -984,6 +998,12 @@ const mixedSnapshotData = computed(() => {
 });
 
 const nodeSnapshotCount = computed(() => mixedSnapshotData.value.length);
+
+const topologyState = ref({
+  version: 0,
+  nodes: [],
+  links: []
+});
 
 const filteredNodeSnapshotData = computed(() => {
   const type = sensorTypeFilter.value;
@@ -1537,9 +1557,11 @@ function generateReqId() {
   return String(nextReqId);
 }
 
-function commandStatusClass(status) {
-  if (status === 'acked') return 'status-live';
+function commandStatusClass(status, msg) {
+  // 只有 sensor_applied 才算真正的配置成功（设备已确认应用）
+  if (status === 'acked' && msg === 'sensor_applied') return 'status-live';
   if (status === 'failed' || status === 'timeout') return 'status-offline';
+  // pending, sent, received, acked (但不是sensor_applied) 都显示为"生效中"
   return 'status-stale';
 }
 
@@ -2630,8 +2652,10 @@ function applyCommandProfile(row) {
       }
 
       const sensorProfile = ensureSensorRateProfile(region, node, sid);
+      // 只有 sensor_applied 才算设备真正确认应用
+      const isSensorApplied = row.status === 'acked' && row.msg === 'sensor_applied';
 
-      if (row.status === 'acked') {
+      if (isSensorApplied) {
         sensorProfile.appliedMode = mode;
         sensorProfile.pendingMode = undefined;
       } else if (row.status === 'pending' || row.status === 'sent' || row.status === 'received') {
@@ -2648,11 +2672,13 @@ function applyCommandProfile(row) {
 
   uniqueSensorIds.forEach((sid) => {
     const preferPending = row.status === 'pending' || row.status === 'sent' || row.status === 'received';
+    // 只有 sensor_applied 才算设备真正确认应用，accepted 只是命令被节点接收
+    const isSensorApplied = row.status === 'acked' && row.msg === 'sensor_applied';
     const scope = resolveRateScopeBySensorMode(region, node, sid, preferPending);
 
     if (scope === 'normal') {
       const nodeProfile = ensureNodeRateProfile(region, node);
-      if (row.status === 'acked') {
+      if (isSensorApplied) {
         nodeProfile.appliedNormalRateSec = rateSec;
         nodeProfile.pendingNormalRateSec = undefined;
       } else if (preferPending) {
@@ -2664,7 +2690,7 @@ function applyCommandProfile(row) {
       nodeRateProfiles.value.set(nodeIdentityKey(region, node), nodeProfile);
     } else {
       const sensorProfile = ensureSensorRateProfile(region, node, sid);
-      if (row.status === 'acked') {
+      if (isSensorApplied) {
         sensorProfile.appliedEmgRateSec = rateSec;
         sensorProfile.pendingEmgRateSec = undefined;
       } else if (preferPending) {
@@ -2912,6 +2938,9 @@ async function clearHistory() {
     cameraStatusMap.value.clear();
     resetCommandProfiles();
     nodeConfigPendingExpectations.value = {};
+    topologyState.value.nodes = [];
+    topologyState.value.links = [];
+    topologyState.value.version = 0;
     closeNodeDetailModal();
     closeCameraDetailModal();
 
@@ -2973,6 +3002,10 @@ function connectWs() {
         upsertCommandRow(data.data);
       } else if (data.type === 'camera_status' && data.data) {
         upsertCameraStatus(data.data);
+      } else if (data.type === 'snapshot' && data.nodes && data.links) {
+        handleTopologySnapshot(data);
+      } else if (data.type === 'delta') {
+        handleTopologyDelta(data);
       }
       updateCharts();
     } catch {
@@ -3152,6 +3185,24 @@ function initCharts() {
     if (existing) existing.dispose();
     chartLight = echarts.init(chartLightRef.value);
   }
+  if (chartTopologyRef.value) {
+    const existing = echarts.getInstanceByDom(chartTopologyRef.value);
+    if (existing) existing.dispose();
+    chartTopology = echarts.init(chartTopologyRef.value);
+    chartTopology.setOption({
+      title: { text: '网络拓扑', textStyle: { fontSize: 13, fontWeight: 'normal' } },
+      tooltip: { trigger: 'item' },
+      series: [{
+        type: 'graph',
+        layout: 'force',
+        animation: true,
+        data: [],
+        links: [],
+        label: { show: true, position: 'right', fontSize: 10 },
+        force: { repulsion: 120, edgeLength: 70 }
+      }]
+    });
+  }
   updateCharts();
 }
 
@@ -3173,6 +3224,128 @@ function updateCharts() {
   if (chartLight) {
     chartLight.setOption(buildChartOption('光照', '%', lightPoints, 0, 100, '#b45309', 'rgba(180, 83, 9, 0.2)'), true);
   }
+
+  updateTopologyChart();
+}
+
+function updateTopologyChart() {
+  if (!chartTopology) return;
+
+  // 获取有最近数据的活跃节点（发送过遥测数据的节点）
+  const activeNodes = new Set(state.value.nodes.keys());
+
+  // 获取直连根节点的节点（cost为0的链路两端节点）
+  const rootConnectedNodes = new Set();
+  topologyState.value.links.forEach((l) => {
+    if (l.cost === 0) {
+      rootConnectedNodes.add(String(l.source));
+      rootConnectedNodes.add(String(l.target));
+    }
+  });
+
+  const nodes = topologyState.value.nodes.map((n) => {
+    let color = '#d9d9d9'; // 默认灰色（无效节点）
+    if (n.valid === 1) {
+      const nodeIdStr = String(n.id);
+      if (rootConnectedNodes.has(nodeIdStr)) {
+        color = '#ffc107'; // 黄色：直连根节点的节点
+      } else if (activeNodes.has(nodeIdStr)) {
+        color = '#00d4ff'; // 青色：有最近数据的活跃节点
+      } else {
+        color = '#52c41a'; // 绿色：有效但暂无数据的节点
+      }
+    }
+    return {
+      name: String(n.id),
+      itemStyle: { color },
+      value: n.valid === 1 ? 1 : 0
+    };
+  });
+
+  const links = topologyState.value.links
+    .filter((l) => l.valid === 1)
+    .map((l) => ({
+      source: String(l.source),
+      target: String(l.target),
+      label: { show: true, formatter: String(l.cost), fontSize: 10, color: l.cost === 0 ? '#ffc107' : '#aaa' },
+      lineStyle: { color: l.cost === 0 ? '#ffc107' : '#4a9eff', width: 1.5 }
+    }));
+
+  chartTopology.setOption({
+    title: { text: `网络拓扑 (${topologyState.value.nodes.length}节点/${topologyState.value.links.length}链路)`, textStyle: { fontSize: 13, fontWeight: 'normal' }, top: 4 },
+    series: [{
+      type: 'graph',
+      layout: 'force',
+      animation: true,
+      data: nodes,
+      links: links,
+      roam: true,
+      label: { show: true, position: 'right', fontSize: 11, color: '#e8e8e8' },
+      force: { repulsion: 120, edgeLength: 80, initLayout: 'circular' },
+      lineStyle: { color: '#4a9eff', width: 1.5, curveness: 0.1 }
+    }]
+  }, true);
+}
+
+function handleTopologySnapshot(msg) {
+  topologyState.value.links = msg.links ?? [];
+
+  // Ensure nodes are derived from link endpoints if msg.nodes is empty
+  if (msg.nodes && msg.nodes.length > 0) {
+    topologyState.value.nodes = msg.nodes;
+  } else {
+    // Infer nodes from link source/target
+    const nodeMap = new Map();
+    for (const link of topologyState.value.links) {
+      if (!nodeMap.has(link.source)) {
+        nodeMap.set(link.source, { id: link.source, valid: link.valid });
+      }
+      if (!nodeMap.has(link.target)) {
+        nodeMap.set(link.target, { id: link.target, valid: link.valid });
+      }
+    }
+    topologyState.value.nodes = Array.from(nodeMap.values());
+  }
+
+  topologyState.value.version++;
+  updateTopologyChart();
+}
+
+function handleTopologyDelta(msg) {
+  const { op, dest, nexthop, cost, valid } = msg;
+  const links = topologyState.value.links;
+
+  if (op === 'add' || op === 'update') {
+    const idx = links.findIndex((l) => l.target === dest);
+    const entry = { source: nexthop, target: dest, cost, valid };
+    if (idx >= 0) {
+      links.splice(idx, 1, entry);
+    } else {
+      links.push(entry);
+    }
+
+    // Infer and maintain nodes from link endpoints
+    const nodeMap = new Map();
+    for (const n of topologyState.value.nodes) {
+      nodeMap.set(n.id, n);
+    }
+    if (!nodeMap.has(nexthop)) {
+      nodeMap.set(nexthop, { id: nexthop, valid });
+    }
+    if (!nodeMap.has(dest)) {
+      nodeMap.set(dest, { id: dest, valid });
+    }
+    topologyState.value.nodes = Array.from(nodeMap.values());
+
+  } else if (op === 'remove') {
+    const idx = links.findIndex((l) => l.target === dest);
+    if (idx >= 0) links.splice(idx, 1);
+    // Remove orphan node (the destination), keep nexthop as it may be root
+    topologyState.value.nodes = topologyState.value.nodes.filter((n) => n.id !== dest);
+  }
+
+  topologyState.value.version++;
+  updateTopologyChart();
 }
 
 async function onNodeChange() {
@@ -3185,6 +3358,7 @@ const resizeHandler = () => {
   chartTemp?.resize();
   chartHumi?.resize();
   chartLight?.resize();
+  chartTopology?.resize();
 };
 
 async function applyTrendLayoutChange() {
@@ -3408,6 +3582,7 @@ onUnmounted(() => {
   if (chartTemp) chartTemp.dispose();
   if (chartHumi) chartHumi.dispose();
   if (chartLight) chartLight.dispose();
+  if (chartTopology) chartTopology.dispose();
   window.removeEventListener('resize', resizeHandler);
 });
 </script>
