@@ -1,3 +1,17 @@
+diff --git a/cmake/declare_library.cmake b/cmake/declare_library.cmake
+index aa8e9c31..342ee19e 100644
+--- a/cmake/declare_library.cmake
++++ b/cmake/declare_library.cmake
+@@ -14,7 +14,8 @@ function (oonf_create_library libname source include link_internal linkto_extern
+         target_link_libraries(oonf_${libname} ws2_32 iphlpapi)
+     endif(WIN32)
+ 
+-    set_target_properties(oonf_${libname} PROPERTIES SOVERSION "${OONF_VERSION}")
++    string(REGEX REPLACE "[/ ]" "_" _oonf_soversion "${OONF_VERSION}")
++    set_target_properties(oonf_${libname} PROPERTIES SOVERSION "${_oonf_soversion}")
+ 
+     if (linkto_internal)
+         target_link_libraries(oonf_${libname} ${linkto_internal})
 diff --git a/cmake/get_version.cmake b/cmake/get_version.cmake
 index 1f02ad88..ff011b3c 100644
 --- a/cmake/get_version.cmake
@@ -26,3 +40,18 @@ index 1f02ad88..ff011b3c 100644
    message ("Git commit: ${LIB_GIT}, Git version: ${VERSION}")
    configure_file (${VERSION_CMAKE_IN} ${PROJECT_BINARY_DIR}/version.cmake)
  ENDIF()
+diff --git a/src/libcore/oonf_logging.c b/src/libcore/oonf_logging.c
+index 67a38050..5f478dd1 100644
+--- a/src/libcore/oonf_logging.c
++++ b/src/libcore/oonf_logging.c
+@@ -282,8 +282,8 @@ oonf_log_get_libdata(void) {
+  */
+ void
+ oonf_log_printversion(struct autobuf *abuf) {
+-  abuf_appendf(abuf, " %s version %s\n", _appdata->app_name, _libdata->version);
+-  abuf_appendf(abuf, " Git commit: %s\n", _libdata->git_commit);
++  abuf_appendf(abuf, " %s version: %s\n", _appdata->app_name, _libdata->version);
++  abuf_appendf(abuf, " Based on upstream: %s\n", _libdata->git_commit);
+   abuf_puts(abuf, _appdata->versionstring_trailer);
+ }
+ 

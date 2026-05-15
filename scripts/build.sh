@@ -52,13 +52,26 @@ apply_patches() {
 # ---- Configure CMake ----
 configure_build() {
     # Generate version.cmake to override upstream git-describe
-    local git_commit git_version
-    git_commit=$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")
-    git_version=$(git -C "$PROJECT_DIR" describe --always --tags --dirty 2>/dev/null || echo "unknown")
+    # Format: <our_tag>-<commit>[-dev](<upstream_describe>)
+    local our_ver upstream_ver git_commit dev_suffix
+    git_commit=$(git -C "$PROJECT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
+
+    our_tag=$(git -C "$PROJECT_DIR" describe --tags --abbrev=0 2>/dev/null || echo "unknown")
+    our_ver="${our_tag}-g${git_commit}"
+
+    upstream_ver=$(git -C "$UPSTREAM_DIR" describe --always --long --tags --match "v[0-9]*" 2>/dev/null || echo "unknown")
+
+    # Check if working tree has uncommitted changes (including submodule)
+    if ! git -C "$PROJECT_DIR" diff-index --quiet HEAD -- 2>/dev/null \
+        || ! git -C "$UPSTREAM_DIR" diff-index --quiet HEAD -- 2>/dev/null; then
+        dev_suffix="-dev"
+    else
+        dev_suffix=""
+    fi
 
     cat > "$PROJECT_DIR/version.cmake" << EOF
-SET(OONF_VERSION "yuukang-olsrd2-${git_version}")
-SET(OONF_LIB_GIT "${git_commit}")
+SET(OONF_VERSION "yuukang/OLSRd2 ${our_ver}${dev_suffix}")
+SET(OONF_LIB_GIT "OLSRd2 ${upstream_ver}")
 EOF
 
     local cmake_args=(
@@ -72,7 +85,7 @@ EOF
     fi
 
     echo "[build] Configuring for $PLATFORM..."
-    echo "[build] Version: yuukang/olsrd2-${git_version} (${git_commit})"
+    echo "[build] Version: ${our_ver}${dev_suffix}, upstream ${upstream_ver}"
     cmake -B "$BUILD_DIR" "${cmake_args[@]}" "$PROJECT_DIR"
 }
 
