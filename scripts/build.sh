@@ -18,7 +18,7 @@ case "$PLATFORM" in
         ;;
     gw)
         BUILD_DIR="$PROJECT_DIR/build-gw"
-        TOOLCHAIN_FILE="$TOOLCHAIN_DIR/lubancat-aarch64.cmake"
+        TOOLCHAIN_FILE="$TOOLCHAIN_DIR/rk3568-aarch64.cmake"
         OUTPUT_DIR="$PROJECT_DIR/output/gw"
         BUILD_TARGET="olsrd2_static"
         ;;

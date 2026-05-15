@@ -2,12 +2,12 @@
 # olsrd2 一键部署脚本
 #
 # 用法:
-#   ./deploy/deploy.sh gw    [--ip 192.168.10.1]      部署 Gateway (LubanCat)
+#   ./deploy/deploy.sh gw    [--ip 192.168.10.1]      部署 Gateway (RK3568)
 #   ./deploy/deploy.sh node  [--ip 192.168.10.129]    部署 Mesh 节点 (T153)
 #   ./deploy/deploy.sh node  --ip 192.168.10.130      部署指定 IP 的节点
 #
-# 拓扑参考: old/babeld/analysis.md
-#   GW  (192.168.10.1):  eth0 → WAPI AP (有线), eth1 WAN → lan_import
+# 拓扑:
+#   GW  (RK3568):       eth0 → WAPI AP (有线), eth1 WAN → lan_import
 #   L2  (T153):         eth0 下行 AP, eth1 上行 STA
 #   L3+ (T153):         eth0 下行 AP, eth1/eth2 双上行 STA
 
