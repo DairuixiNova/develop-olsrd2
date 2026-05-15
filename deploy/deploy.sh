@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# olsrd2 一键部署脚本
+#
+# 用法:
+#   ./deploy/deploy.sh gw    [--ip 192.168.10.1]      部署 Gateway (LubanCat)
+#   ./deploy/deploy.sh node  [--ip 192.168.10.129]    部署 Mesh 节点 (T153)
+#   ./deploy/deploy.sh node  --ip 192.168.10.130      部署指定 IP 的节点
+#
+# 拓扑参考: old/babeld/analysis.md
+#   GW  (192.168.10.1):  eth0 → WAPI AP (有线), eth1 WAN → lan_import
+#   L2  (T153):         eth0 下行 AP, eth1 上行 STA
+#   L3+ (T153):         eth0 下行 AP, eth1/eth2 双上行 STA
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+
+print_usage() {
+    echo "用法: $0 <gw|node> [--ip <ip>] [--user <user>] [--pass <pass>] [--dry-run]"
+    echo ""
+    echo "  gw      Gateway 模式 (默认 192.168.10.1, 用户 cat)"
+    echo "  node    Mesh 节点模式 (默认 192.168.10.129, 用户 root)"
+    echo ""
+    echo "选项:"
+    echo "  --ip      目标 IP (覆盖默认值)"
+    echo "  --user    SSH 用户名"
+    echo "  --pass    SSH 密码"
+    echo "  --dry-run 仅显示操作，不执行"
+    exit 1
+}
+
+# ---- 参数解析 ----
+MODE=""
+TARGET_IP=""
+TARGET_USER=""
+TARGET_PASS=""
+DRY_RUN=false
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        gw|node)
+            MODE="$1"
+            shift
+            ;;
+        --ip)
+            TARGET_IP="$2"
+            shift 2
+            ;;
+        --user)
+            TARGET_USER="$2"
+            shift 2
+            ;;
+        --pass)
+            TARGET_PASS="$2"
+            shift 2
+            ;;
+        --dry-run)
+            DRY_RUN=true
+            shift
+            ;;
+        -h|--help)
+            print_usage
+            ;;
+        *)
+            echo "未知参数: $1"
+            print_usage
+            ;;
+    esac
+done
+
+if [ -z "$MODE" ]; then
+    print_usage
+fi
+
+# ---- 默认值 ----
+if [ -z "$TARGET_IP" ]; then
+    if [ "$MODE" = "gw" ]; then
+        TARGET_IP="192.168.10.1"
+    else
+        TARGET_IP="192.168.10.129"
+    fi
+fi
+
+if [ -z "$TARGET_USER" ]; then
+    if [ "$TARGET_IP" = "192.168.10.1" ]; then
+        TARGET_USER="cat"
+    else
+        TARGET_USER="root"
+    fi
+fi
+
+if [ -z "$TARGET_PASS" ]; then
+    if [ "$TARGET_IP" = "192.168.10.1" ]; then
+        TARGET_PASS="temppwd"
+    else
+        TARGET_PASS=""
+    fi
+fi
+
+# ---- 路径 ----
+REMOTE_BIN="/usr/sbin/olsrd2"
+REMOTE_CONF="/etc/olsrd2/olsrd2.conf"
+REMOTE_BACKUP="/usr/sbin/olsrd2.bak.$(date +%Y%m%d%H%M%S)"
+REMOTE_TMP="/tmp/olsrd2-deploy"
+
+if [ "$MODE" = "gw" ]; then
+    BUILD_PLATFORM="lubancat"
+    CONFIG_FILE="$SCRIPT_DIR/config/olsrd2.gw.conf"
+else
+    BUILD_PLATFORM="t153"
+    CONFIG_FILE="$SCRIPT_DIR/config/olsrd2.node.conf"
+fi
+
+OUTPUT_DIR="$PROJECT_DIR/output/$BUILD_PLATFORM"
+BIN_PATH="$OUTPUT_DIR/olsrd2"
+
+# ---- SSH 辅助 ----
+SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5"
+
+do_ssh() {
+    sshpass -p "$TARGET_PASS" ssh $SSH_OPTS "${TARGET_USER}@${TARGET_IP}" "$@"
+}
+
+do_scp() {
+    sshpass -p "$TARGET_PASS" scp $SSH_OPTS "$@"
+}
+
+say() { echo -e "\033[1;32m[deploy]\033[0m $*"; }
+warn() { echo -e "\033[1;33m[deploy]\033[0m $*"; }
+err() { echo -e "\033[1;31m[deploy]\033[0m $*"; exit 1; }
+
+# ---- 步骤 ----
+
+build_binary() {
+    if [ ! -f "$BIN_PATH" ]; then
+        say "未找到编译产物，开始编译 ($BUILD_PLATFORM)..."
+        "$PROJECT_DIR/scripts/build.sh" "$BUILD_PLATFORM"
+    fi
+    if [ ! -f "$BIN_PATH" ]; then
+        err "编译失败: 找不到 $BIN_PATH"
+    fi
+    say "二进制: $BIN_PATH ($(du -h "$BIN_PATH" | cut -f1))"
+}
+
+check_connectivity() {
+    say "检查连接 $TARGET_USER@$TARGET_IP ..."
+    if do_ssh "echo ok" > /dev/null 2>&1; then
+        say "SSH 连接成功"
+    else
+        err "无法连接到 $TARGET_USER@$TARGET_IP"
+    fi
+}
+
+stop_old_service() {
+    say "停止旧 olsrd/olsrd2 进程..."
+    do_ssh "
+        killall olsrd  2>/dev/null || true
+        killall olsrd2 2>/dev/null || true
+        sleep 1
+        pgrep -la olsr || true
+    " || true
+}
+
+remove_auto_start() {
+    say "删除自启动脚本..."
+    do_ssh "
+        echo '=== 删除前 ==='
+        ls /etc/init.d/*olsr* 2>/dev/null || echo '(无)'
+        ls /etc/systemd/system/*olsr* 2>/dev/null || echo '(无 olsr unit)'
+
+        rm -f /etc/init.d/S50olsr /etc/init.d/S??olsrd* /etc/init.d/olsrd*
+        rm -f /etc/systemd/system/olsrd*.service /etc/systemd/system/multi-user.target.wants/olsrd*.service
+
+        if command -v systemctl &>/dev/null; then
+            systemctl disable olsrd 2>/dev/null || true
+            systemctl disable olsrd2 2>/dev/null || true
+            systemctl daemon-reload 2>/dev/null || true
+        fi
+
+        echo '=== 删除后 ==='
+        ls /etc/init.d/*olsr* 2>/dev/null || echo '(已清除)'
+    " || true
+}
+
+deploy_files() {
+    say "创建远程目录..."
+    do_ssh "mkdir -p $REMOTE_TMP /etc/olsrd2"
+
+    say "上传文件..."
+    do_scp "$BIN_PATH" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2"
+    do_scp "$CONFIG_FILE" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2.conf"
+
+    say "备份并安装..."
+    do_ssh "
+        if [ -f $REMOTE_BIN ]; then
+            cp $REMOTE_BIN $REMOTE_BACKUP
+            echo '备份: $REMOTE_BIN → $REMOTE_BACKUP'
+        fi
+
+        cp $REMOTE_TMP/olsrd2 $REMOTE_BIN
+        cp $REMOTE_TMP/olsrd2.conf $REMOTE_CONF
+        chmod +x $REMOTE_BIN
+
+        echo '=== 版本信息 ==='
+        $REMOTE_BIN --version 2>&1 || true
+        file $REMOTE_BIN
+        echo '=== 配置 ==='
+        cat $REMOTE_CONF
+    "
+}
+
+start_service() {
+    say "启动 olsrd2 ($MODE 模式)..."
+    do_ssh "
+        killall olsrd2 2>/dev/null || true
+        sleep 1
+
+        nohup $REMOTE_BIN -f $REMOTE_CONF > /var/log/olsrd2.log 2>&1 &
+        sleep 2
+
+        if pgrep olsrd2 > /dev/null; then
+            echo 'olsrd2 已启动 (PID:' \$(pgrep olsrd2) ')'
+        else
+            echo 'ERROR: olsrd2 启动失败'
+            echo '=== 日志 ==='
+            cat /var/log/olsrd2.log 2>/dev/null || true
+            exit 1
+        fi
+    "
+}
+
+# ---- 主流程 ----
+main() {
+    echo ""
+    say "============================================"
+    say "olsrd2 部署 — $MODE 模式 → $TARGET_USER@$TARGET_IP"
+    say "============================================"
+    echo ""
+
+    build_binary
+
+    if $DRY_RUN; then
+        warn "DRY RUN 模式，跳过实际操作"
+        exit 0
+    fi
+
+    check_connectivity
+    stop_old_service
+    remove_auto_start
+    deploy_files
+    start_service
+
+    echo ""
+    say "部署完成: $TARGET_USER@$TARGET_IP ($MODE)"
+}
+
+main
