@@ -1,0 +1,28 @@
+diff --git a/cmake/get_version.cmake b/cmake/get_version.cmake
+index 1f02ad88..ff011b3c 100644
+--- a/cmake/get_version.cmake
++++ b/cmake/get_version.cmake
+@@ -1,10 +1,11 @@
+ #!/bin/cmake
+ IF(EXISTS "${VERSION_SOURCE_DIR}/version.cmake")
+-  # preconfigured version data
++  # preconfigured version data — copy and include
+   FILE (COPY ${VERSION_SOURCE_DIR}/version.cmake DESTINATION ${PROJECT_BINARY_DIR})
+-ELSEIF(NOT OONF_LIB_GIT OR NOT OONF_VERSION)
++  include (${PROJECT_BINARY_DIR}/version.cmake)
++ELSE()
+   # look for git executable
+-  SET(found_git false) 
++  SET(found_git false)
+   find_program(found_git git)
+ 
+   SET(OONF_LIB_GIT "cannot read git repository")
+@@ -50,7 +51,7 @@ ELSEIF(NOT OONF_LIB_GIT OR NOT OONF_VERSION)
+     string(SUBSTRING ${VERSION_TAG} 1 -1 VERSION)
+ 
+   ENDIF()
+-  
++
+   message ("Git commit: ${LIB_GIT}, Git version: ${VERSION}")
+   configure_file (${VERSION_CMAKE_IN} ${PROJECT_BINARY_DIR}/version.cmake)
+ ENDIF()

@@ -51,6 +51,16 @@ apply_patches() {
 
 # ---- Configure CMake ----
 configure_build() {
+    # Generate version.cmake to override upstream git-describe
+    local git_commit git_version
+    git_commit=$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+    git_version=$(git -C "$PROJECT_DIR" describe --always --tags --dirty 2>/dev/null || echo "unknown")
+
+    cat > "$PROJECT_DIR/version.cmake" << EOF
+SET(OONF_VERSION "yuukang-olsrd2-${git_version}")
+SET(OONF_LIB_GIT "${git_commit}")
+EOF
+
     local cmake_args=(
         -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
         -DOONF_NO_TESTING=ON
@@ -62,6 +72,7 @@ configure_build() {
     fi
 
     echo "[build] Configuring for $PLATFORM..."
+    echo "[build] Version: yuukang/olsrd2-${git_version} (${git_commit})"
     cmake -B "$BUILD_DIR" "${cmake_args[@]}" "$PROJECT_DIR"
 }
 
