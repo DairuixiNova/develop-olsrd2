@@ -1,3 +1,6 @@
-/build/
+/build*/
+/output/
 *.patch.orig
 *.patch.rej
+/toolchain/aarch64-linux-musl-cross/
+/toolchain/gcc-linaro-*/
