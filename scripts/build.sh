@@ -49,10 +49,8 @@ apply_patches() {
     fi
 }
 
-# ---- Configure CMake ----
-configure_build() {
-    # Generate version.cmake to override upstream git-describe
-    # Format: <our_tag>-<commit>[-dev](<upstream_describe>)
+# ---- Generate version info (before patches, to get clean state) ----
+gen_version() {
     local our_ver upstream_ver git_commit dev_suffix
     git_commit=$(git -C "$PROJECT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
 
@@ -61,9 +59,8 @@ configure_build() {
 
     upstream_ver=$(git -C "$UPSTREAM_DIR" describe --always --long --tags --match "v[0-9]*" 2>/dev/null || echo "unknown")
 
-    # Check if working tree has uncommitted changes (including submodule)
-    if ! git -C "$PROJECT_DIR" diff-index --quiet HEAD -- 2>/dev/null \
-        || ! git -C "$UPSTREAM_DIR" diff-index --quiet HEAD -- 2>/dev/null; then
+    # -dev only when our project has uncommitted changes
+    if ! git -C "$PROJECT_DIR" diff-index --quiet HEAD -- 2>/dev/null; then
         dev_suffix="-dev"
     else
         dev_suffix=""
@@ -74,6 +71,11 @@ SET(OONF_VERSION "yuukang/OLSRd2 ${our_ver}${dev_suffix}")
 SET(OONF_LIB_GIT "OLSRd2 ${upstream_ver}")
 EOF
 
+    echo "[build] Version: yuukang/OLSRd2 ${our_ver}${dev_suffix}, upstream ${upstream_ver}"
+}
+
+# ---- Configure CMake ----
+configure_build() {
     local cmake_args=(
         -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
         -DOONF_NO_TESTING=ON
@@ -85,7 +87,6 @@ EOF
     fi
 
     echo "[build] Configuring for $PLATFORM..."
-    echo "[build] Version: ${our_ver}${dev_suffix}, upstream ${upstream_ver}"
     cmake -B "$BUILD_DIR" "${cmake_args[@]}" "$PROJECT_DIR"
 }
 
@@ -109,6 +110,7 @@ collect_output() {
 # ---- Main ----
 main() {
     echo "[build] Target: $PLATFORM"
+    gen_version
     apply_patches
     configure_build
     echo "[build] Compiling..."
