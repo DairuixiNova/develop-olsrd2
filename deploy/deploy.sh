@@ -107,9 +107,11 @@ REMOTE_TMP="/tmp/olsrd2-deploy"
 if [ "$MODE" = "gw" ]; then
     BUILD_PLATFORM="gw"
     CONFIG_FILE="$SCRIPT_DIR/config/olsrd2.gw.conf"
+    SUDO="sudo"
 else
     BUILD_PLATFORM="node"
     CONFIG_FILE="$SCRIPT_DIR/config/olsrd2.node.conf"
+    SUDO=""
 fi
 
 OUTPUT_DIR="$PROJECT_DIR/output/$BUILD_PLATFORM"
@@ -119,7 +121,15 @@ BIN_PATH="$OUTPUT_DIR/olsrd2"
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5"
 
 do_ssh() {
-    sshpass -p "$TARGET_PASS" ssh $SSH_OPTS "${TARGET_USER}@${TARGET_IP}" "$@"
+    if [ -n "$SUDO" ]; then
+        # Use base64 to avoid nested quoting hell with sudo sh -c
+        local encoded
+        encoded=$(echo "$1" | base64 -w0)
+        sshpass -p "$TARGET_PASS" ssh $SSH_OPTS "${TARGET_USER}@${TARGET_IP}" \
+            "echo $encoded | base64 -d | sudo sh"
+    else
+        sshpass -p "$TARGET_PASS" ssh $SSH_OPTS "${TARGET_USER}@${TARGET_IP}" "$@"
+    fi
 }
 
 do_scp() {
@@ -158,7 +168,7 @@ stop_old_service() {
         killall olsrd  2>/dev/null || true
         killall olsrd2 2>/dev/null || true
         sleep 1
-        pgrep -la olsr || true
+        pidof olsrd olsrd2 2>/dev/null && echo '(still running!)' || echo '(stopped)'
     " || true
 }
 
@@ -204,7 +214,6 @@ deploy_files() {
 
         echo '=== 版本信息 ==='
         $REMOTE_BIN --version 2>&1 || true
-        file $REMOTE_BIN
         echo '=== 配置 ==='
         cat $REMOTE_CONF
     "
@@ -216,11 +225,12 @@ start_service() {
         killall olsrd2 2>/dev/null || true
         sleep 1
 
-        nohup $REMOTE_BIN -f $REMOTE_CONF > /var/log/olsrd2.log 2>&1 &
+        nohup $REMOTE_BIN -l $REMOTE_CONF > /var/log/olsrd2.log 2>&1 &
         sleep 2
 
-        if pgrep olsrd2 > /dev/null; then
-            echo 'olsrd2 已启动 (PID:' \$(pgrep olsrd2) ')'
+        PID=\$(pidof olsrd2 2>/dev/null)
+        if [ -n \"\$PID\" ]; then
+            echo \"olsrd2 已启动 (PID: \$PID)\"
         else
             echo 'ERROR: olsrd2 启动失败'
             echo '=== 日志 ==='
