@@ -60,7 +60,7 @@ gen_version() {
     upstream_ver=$(git -C "$UPSTREAM_DIR" describe --always --long --tags --match "v[0-9]*" 2>/dev/null || echo "unknown")
 
     # -dev only when our project has uncommitted changes
-    if ! git -C "$PROJECT_DIR" diff-index --quiet HEAD -- 2>/dev/null; then
+    if ! git -C "$PROJECT_DIR" diff-index --ignore-submodules=dirty --quiet HEAD -- 2>/dev/null; then
         dev_suffix="-dev"
     else
         dev_suffix=""

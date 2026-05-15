@@ -1,23 +1,15 @@
-# olsrd2 — OONF OLSR2 for Embedded
+# olsrd2 — yuukang/OLSRd2 for Embedded
 
-OLSR2 路由协议嵌入式部署，支持多平台交叉编译。
-
-## 目标平台
-
-| 平台 | 地址 | 架构 | 系统 | 内存 |
-|------|------|------|------|------|
-| LubanCat | 192.168.10.1 | aarch64 (Cortex-A55) | Ubuntu 20.04, GLIBC 2.31 | 2GB |
-| T153 | 192.168.10.129 | armv7l (Cortex-A7) | Buildroot 2022.05, GLIBC 2.34 | 461MB |
+OLSRv2 路由协议嵌入式部署，基于 OONF 框架。
 
 ## 项目结构
 
 ```
 ├── upstream/OONF/     # 上游源码 (git submodule)
 ├── patches/           # 自定义补丁 (.patch)
-├── toolchain/         # 交叉编译 CMake 工具链文件
-│   ├── t153-armv7.cmake
-│   └── lubancat-aarch64.cmake
-├── deploy/            # 部署脚本
+├── toolchain/         # 交叉编译 CMake 工具链
+├── deploy/            # 部署脚本及配置
+│   └── config/        # gw / node 配置文件
 ├── scripts/
 │   └── build.sh       # 构建脚本
 ├── CMakeLists.txt     # 顶层构建入口
@@ -27,7 +19,7 @@ OLSR2 路由协议嵌入式部署，支持多平台交叉编译。
 ## 首次克隆
 
 ```bash
-git clone --recursive <repo-url>
+git clone --recursive git@github.com:yuukang/olsrd2.git
 ```
 
 ## 编译
@@ -36,15 +28,24 @@ git clone --recursive <repo-url>
 # 本地编译
 ./scripts/build.sh native
 
-# T153 交叉编译（使用 SDK 内 Linaro 11.3.1 工具链）
-./scripts/build.sh t153
+# Gateway 交叉编译 (aarch64, musl 静态)
+./scripts/build.sh gw
 
-# LubanCat 交叉编译（需先安装 aarch64 工具链）
-sudo apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
-./scripts/build.sh lubancat
+# Mesh 节点交叉编译 (armv7l, glibc)
+./scripts/build.sh node
 ```
 
-编译产物输出到 `output/<platform>/`。
+编译产物输出到 `output/gw/` 和 `output/node/`。
+
+## 部署
+
+```bash
+# Gateway
+./deploy/deploy.sh gw
+
+# Mesh 节点
+./deploy/deploy.sh node --ip <target-ip>
+```
 
 ## 更新上游
 
@@ -54,7 +55,7 @@ git submodule update --remote upstream/OONF
 
 ## 补丁管理
 
-自定义修改放在 `patches/` 目录，编译时自动应用。已应用的补丁不会重复打。
+`patches/` 目录存放对上游源码的自定义修改，编译时自动应用。
 
 生成补丁：
 ```bash
