@@ -10,30 +10,32 @@ TOOLCHAIN_DIR="$PROJECT_DIR/toolchain"
 PLATFORM="${1:-native}"
 
 case "$PLATFORM" in
-    t153)
-        BUILD_DIR="$PROJECT_DIR/build-t153"
+    node)
+        BUILD_DIR="$PROJECT_DIR/build-node"
         TOOLCHAIN_FILE="$TOOLCHAIN_DIR/t153-armv7.cmake"
-        OUTPUT_DIR="$PROJECT_DIR/output/t153"
+        OUTPUT_DIR="$PROJECT_DIR/output/node"
+        BUILD_TARGET=""
         ;;
-    lubancat)
-        BUILD_DIR="$PROJECT_DIR/build-lubancat"
+    gw)
+        BUILD_DIR="$PROJECT_DIR/build-gw"
         TOOLCHAIN_FILE="$TOOLCHAIN_DIR/lubancat-aarch64.cmake"
-        OUTPUT_DIR="$PROJECT_DIR/output/lubancat"
+        OUTPUT_DIR="$PROJECT_DIR/output/gw"
+        BUILD_TARGET="olsrd2_static"
         ;;
     native)
         BUILD_DIR="$PROJECT_DIR/build-native"
         TOOLCHAIN_FILE=""
         OUTPUT_DIR=""
+        BUILD_TARGET=""
         ;;
     *)
-        echo "Usage: $0 {t153|lubancat|native}"
+        echo "Usage: $0 {gw|node|native}"
         exit 1
         ;;
 esac
 
 # ---- Apply patches to upstream ----
 apply_patches() {
-    # Check if patches already applied (idempotent)
     if [ -d "$PATCHES_DIR" ] && compgen -G "$PATCHES_DIR/*.patch" > /dev/null 2>&1; then
         echo "[build] Applying patches..."
         for patch in "$PATCHES_DIR"/*.patch; do
@@ -52,6 +54,7 @@ configure_build() {
     local cmake_args=(
         -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
         -DOONF_NO_TESTING=ON
+        -DOONF_NO_WERROR=ON
     )
 
     if [ -n "$TOOLCHAIN_FILE" ]; then
@@ -70,6 +73,11 @@ collect_output() {
             | while read -r bin; do
             cp -v "$bin" "$OUTPUT_DIR/"
         done
+        # Rename olsrd2_static → olsrd2 for deploy compatibility
+        if [ -f "$OUTPUT_DIR/olsrd2_static" ]; then
+            mv "$OUTPUT_DIR/olsrd2_static" "$OUTPUT_DIR/olsrd2"
+            echo "'olsrd2_static' -> 'olsrd2'"
+        fi
         echo "[build] Output: $OUTPUT_DIR"
     fi
 }
@@ -80,7 +88,11 @@ main() {
     apply_patches
     configure_build
     echo "[build] Compiling..."
-    cmake --build "$BUILD_DIR" --parallel "$(nproc)"
+    if [ -n "$BUILD_TARGET" ]; then
+        cmake --build "$BUILD_DIR" --target "$BUILD_TARGET" --parallel "$(nproc)"
+    else
+        cmake --build "$BUILD_DIR" --parallel "$(nproc)"
+    fi
     collect_output
     echo "[build] Done."
 }

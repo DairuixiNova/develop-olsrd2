@@ -105,10 +105,10 @@ REMOTE_BACKUP="/usr/sbin/olsrd2.bak.$(date +%Y%m%d%H%M%S)"
 REMOTE_TMP="/tmp/olsrd2-deploy"
 
 if [ "$MODE" = "gw" ]; then
-    BUILD_PLATFORM="lubancat"
+    BUILD_PLATFORM="gw"
     CONFIG_FILE="$SCRIPT_DIR/config/olsrd2.gw.conf"
 else
-    BUILD_PLATFORM="t153"
+    BUILD_PLATFORM="node"
     CONFIG_FILE="$SCRIPT_DIR/config/olsrd2.node.conf"
 fi
 
