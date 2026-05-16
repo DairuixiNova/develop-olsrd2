@@ -1,5 +1,5 @@
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
-index 61f59126..051f864c 100644
+index 61f59126..81966ac1 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
 +++ b/src/nhdp/nhdpinfo/nhdpinfo.c
 @@ -68,6 +68,8 @@ static void _cleanup(void);
@@ -15,12 +15,30 @@ index 61f59126..051f864c 100644
  /* telnet command of this plugin */
  static struct oonf_telnet_command _telnet_commands[] = {
    TELNET_CMD(OONF_NHDPINFO_SUBSYSTEM, _cb_nhdpinfo, "", .help_handler = _cb_nhdpinfo_help),
-+  TELNET_CMD(OONF_NHDPINFO_SUBSYSTEM, _cb_add_iface, "add_iface", ""),
-+  TELNET_CMD(OONF_NHDPINFO_SUBSYSTEM, _cb_del_iface, "del_iface", ""),
++  TELNET_CMD("add_iface", _cb_add_iface, "Hot-add an interface to NHDP"),
++  TELNET_CMD("del_iface", _cb_del_iface, "Hot-remove an interface from NHDP"),
  };
  
  /* plugin declaration */
-@@ -518,6 +522,36 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
+@@ -486,6 +490,8 @@ DECLARE_OONF_PLUGIN(_olsrv2_nhdpinfo_subsystem);
+ static int
+ _init(void) {
+   oonf_telnet_add(&_telnet_commands[0]);
++  oonf_telnet_add(&_telnet_commands[1]);
++  oonf_telnet_add(&_telnet_commands[2]);
+   return 0;
+ }
+ 
+@@ -495,6 +501,8 @@ _init(void) {
+ static void
+ _cleanup(void) {
+   oonf_telnet_remove(&_telnet_commands[0]);
++  oonf_telnet_remove(&_telnet_commands[1]);
++  oonf_telnet_remove(&_telnet_commands[2]);
+ }
+ 
+ /**
+@@ -518,6 +526,36 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
    return oonf_viewer_telnet_help(con->out, OONF_NHDPINFO_SUBSYSTEM, con->parameter, _templates, ARRAYSIZE(_templates));
  }
  
