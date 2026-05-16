@@ -215,8 +215,88 @@ EOF
         killall dnsmasq 2>/dev/null || true
         dnsmasq
         echo 'dnsmasq started on eth0'
+
+        # MASQUERADE for WAPI AP L3 filtering workaround
+        iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE 2>/dev/null
+        iptables -t nat -A POSTROUTING -o eth2 -j MASQUERADE 2>/dev/null
     "
     say "下行已配置: $net_ip/${SUBNET#*/}, DHCP ${a}.${b}.${c}.100-200"
+}
+
+# ---- IPIP 隧道自动配置 ----
+# 仅在 WAPI STA 链路 (10.0.x.x) 上建隧道，192.168.10.x 直连 WAPI AP 不需要
+configure_tunnels() {
+    if [ "$MODE" != "node" ]; then
+        return 0
+    fi
+
+    say "配置 IPIP 隧道..."
+    do_ssh "
+        # Wait for NHDP convergence
+        for i in \$(seq 1 10); do
+            count=\$( (echo /nhdpinfo link; sleep 0.5) | nc 127.0.0.1 2009 2>/dev/null | grep -c symmetric )
+            [ \"\$count\" -gt 0 ] && break
+            sleep 3
+        done
+
+        # 1. Clean old tunnels with no matching neighbor
+        for oldtun in \$(ip link show type ipip 2>/dev/null | grep -oE 't_ip[^:@ ]+'); do
+            (echo /nhdpinfo link; sleep 0.3) | nc 127.0.0.1 2009 2>/dev/null | \
+                awk '\$8==\"symmetric\"{print \$6}' | while read -r nip; do
+                    tn=\"t_ip\$(echo \$nip | tr '.' '_')\"
+                    [ \"\$tn\" = \"\$oldtun\" ] && exit 1
+                done
+            if [ \$? -eq 0 ]; then
+                ip link del \$oldtun 2>/dev/null && echo \"清理旧隧道: \$oldtun\"
+            fi
+        done
+
+        # 2. Scan symmetric neighbors, create tunnels on WAPI STA links (10.0.x.x)
+        local_nr=0
+        (echo /nhdpinfo link; sleep 0.5) | nc 127.0.0.1 2009 2>/dev/null | while read -r line; do
+            iface=\$(echo \"\$line\" | awk '{print \$1}')
+            neighbor_ip=\$(echo \"\$line\" | awk '{print \$6}')
+            status=\$(echo \"\$line\" | awk '{print \$8}')
+
+            [ \"\$status\" != \"symmetric\" ] && continue
+            [ -z \"\$neighbor_ip\" ] && continue
+            [ \"\$neighbor_ip\" = \"-\" ] && continue
+            echo \"\$iface\" | grep -q \"^t_\" && continue
+
+            # Only create on WAPI STA links (10.0.x.x subnets)
+            echo \"\$neighbor_ip\" | grep -qE '^10\.0\.' || continue
+
+            our_ip=\$(ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v 169.254 | awk '{print \$2}' | head -1 | cut -d/ -f1)
+            [ -z \"\$our_ip\" ] && continue
+
+            tun_name=\"t_ip\$(echo \$neighbor_ip | tr '.' '_')\"
+            local_nr=\$((local_nr + 1))
+
+            if ! ip link show \$tun_name >/dev/null 2>&1; then
+                ip tunnel add \$tun_name mode ipip remote \$neighbor_ip local \$our_ip ttl 64
+                ip link set \$tun_name up
+                ip addr add 10.255.0.\$local_nr/30 dev \$tun_name 2>/dev/null
+                echo \"新建隧道: \$tun_name (\$our_ip -> \$neighbor_ip)\"
+            fi
+        done
+
+        # 3. Update olsrd2 config with tunnel interfaces, then restart
+        changed=0
+        for tun in \$(ip link show type ipip 2>/dev/null | grep -oE 't_ip[^:@ ]+'); do
+            grep -q \"interface=\$tun\" /etc/olsrd2/olsrd2.conf 2>/dev/null && continue
+            sed -i \"/^\[lan_import\]/ i [interface=\$tun]\" /etc/olsrd2/olsrd2.conf
+            changed=1
+        done
+
+        if [ \$changed -eq 1 ]; then
+            killall olsrd2 2>/dev/null || true
+            sleep 1
+            nohup $REMOTE_BIN -l $REMOTE_CONF > /var/log/olsrd2.log 2>&1 &
+            sleep 3
+            echo \"olsrd2 restarted with tunnels, PID: \$(pidof olsrd2)\"
+        fi
+    " 2>&1 || true
+    say "隧道配置完成"
 }
 
 # ---- SSH 辅助 ----
@@ -367,6 +447,7 @@ main() {
     deploy_files
     configure_downlink
     start_service
+    configure_tunnels
     save_subnet
 
     echo ""
