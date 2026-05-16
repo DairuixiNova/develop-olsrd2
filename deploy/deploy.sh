@@ -102,16 +102,18 @@ fi
 REMOTE_BIN="/usr/sbin/olsrd2"
 REMOTE_CONF="/etc/olsrd2/olsrd2.conf"
 REMOTE_BACKUP="/usr/sbin/olsrd2.bak.$(date +%Y%m%d%H%M%S)"
-REMOTE_TMP="/tmp/olsrd2-deploy"
 
 if [ "$MODE" = "gw" ]; then
     BUILD_PLATFORM="gw"
     CONFIG_FILE="$SCRIPT_DIR/config/olsrd2.gw.conf"
     SUDO="sudo"
+    # SCP as cat, so use home dir for tmp
+    REMOTE_TMP="~"
 else
     BUILD_PLATFORM="node"
     CONFIG_FILE="$SCRIPT_DIR/config/olsrd2.node.conf"
     SUDO=""
+    REMOTE_TMP="/tmp/olsrd2-deploy"
 fi
 
 OUTPUT_DIR="$PROJECT_DIR/output/$BUILD_PLATFORM"
