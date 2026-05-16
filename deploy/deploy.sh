@@ -202,11 +202,12 @@ iface eth0 inet static
     netmask 255.255.255.0
 EOF
 
-        # Configure dnsmasq for downlink DHCP (no gateway, olsrd2 handles routing)
+        # Configure dnsmasq for downlink DHCP
         cat > /etc/dnsmasq.conf << EOF
 interface=eth0
 bind-interfaces
 dhcp-range=${a}.${b}.${c}.100,${a}.${b}.${c}.200,12h
+dhcp-option=3,${net_ip}
 dhcp-option=6,${net_ip}
 EOF
 
