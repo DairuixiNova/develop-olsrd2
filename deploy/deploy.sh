@@ -130,26 +130,27 @@ if [ ! -f "$SUBNET_CONF" ] && [ -f "$SCRIPT_DIR/subnets.conf.example" ]; then
     cp "$SCRIPT_DIR/subnets.conf.example" "$SUBNET_CONF"
 fi
 
-# ---- 子网分配 ----
-# GW:   管理网段预配在设备上，此处仅记录
-# node: 自动分配唯一下行子网 10.<尾字节>.0.0/24
+# ---- 下行子网分配 ----
+# GW:   管理网段预配在设备上，跳过
+# node: 顺序分配唯一下行子网 10.0.N.0/24
 auto_assign_subnet() {
     if [ "$MODE" != "node" ]; then
         return 0
     fi
 
-    # Check if already assigned in registry
+    # Check if already assigned
     if grep -q "^$TARGET_IP " "$SUBNET_CONF" 2>/dev/null; then
         SUBNET=$(awk -v ip="$TARGET_IP" '$1==ip {print $3}' "$SUBNET_CONF")
         say "已有分配: $TARGET_IP → $SUBNET"
         return 0
     fi
 
-    # Auto-assign: use last octet of management IP
     if [ -z "$SUBNET" ]; then
-        local last_octet="${TARGET_IP##*.}"
-        SUBNET="10.${last_octet}.0.0/24"
-        say "自动分配: $TARGET_IP → $SUBNET"
+        # Find next available sequential subnet (10.0.N.0/24)
+        local max_n
+        max_n=$(awk '$2=="node" {split($3,a,"."); if(a[3]+0>max) max=a[3]+0} END{print max+0}' "$SUBNET_CONF")
+        SUBNET="10.0.${max_n}.0/24"
+        say "顺序分配: $TARGET_IP → $SUBNET (10.0.${max_n}.0/24)"
     fi
 }
 
@@ -180,13 +181,15 @@ configure_downlink() {
     say "配置下行: eth0 ← $net_ip/${SUBNET#*/}"
 
     do_ssh "
-        # Remove old link-local
-        ip addr show eth0 | grep -q '169.254.' \
-            && ip addr del \$(ip addr show eth0 | grep 'inet 169.254.' | awk '{print \$2}') dev eth0 2>/dev/null \
-            || true
+        # Flush all old non-link-local IPs on eth0
+        ip addr show eth0 | grep 'inet ' | grep -v '169.254.' | awk '{print \$2}' \
+            | while read old_ip; do
+                echo \"  清理旧IP: \$old_ip\"
+                ip addr del \$old_ip dev eth0 2>/dev/null || true
+            done
 
-        # Assign subnet gateway IP
-        ip addr replace ${net_ip}/${SUBNET#*/} dev eth0
+        # Assign new subnet gateway IP
+        ip addr add ${net_ip}/${SUBNET#*/} dev eth0
 
         # Persist (Buildroot compatible)
         sed -i '/^auto eth0\$/d; /^iface eth0 inet/d' /etc/network/interfaces 2>/dev/null
