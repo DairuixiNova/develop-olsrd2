@@ -5,3 +5,4 @@
 /toolchain/aarch64-linux-musl-cross/
 /toolchain/gcc-linaro-*/
 /version.cmake
+/deploy/subnets.conf

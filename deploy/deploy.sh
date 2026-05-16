@@ -7,7 +7,7 @@
 #   ./deploy/deploy.sh node  --ip 192.168.10.130      部署指定 IP 的节点
 #
 # 拓扑:
-#   GW  (RK3568):       eth0 → WAPI AP (有线), eth1 WAN → lan_import
+#   GW  (RK3568):       eth0 管理网 (WAPI AP), eth1 WAN → lan_import
 #   L2  (T153):         eth0 下行 AP, eth1 上行 STA
 #   L3+ (T153):         eth0 下行 AP, eth1/eth2 双上行 STA
 
@@ -36,6 +36,7 @@ TARGET_IP=""
 TARGET_USER=""
 TARGET_PASS=""
 DRY_RUN=false
+SUBNET=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -53,6 +54,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --pass)
             TARGET_PASS="$2"
+            shift 2
+            ;;
+        --subnet)
+            SUBNET="$2"
             shift 2
             ;;
         --dry-run)
@@ -118,6 +123,83 @@ fi
 
 OUTPUT_DIR="$PROJECT_DIR/output/$BUILD_PLATFORM"
 BIN_PATH="$OUTPUT_DIR/olsrd2"
+SUBNET_CONF="$SCRIPT_DIR/subnets.conf"
+
+# Init subnets.conf from example if not present
+if [ ! -f "$SUBNET_CONF" ] && [ -f "$SCRIPT_DIR/subnets.conf.example" ]; then
+    cp "$SCRIPT_DIR/subnets.conf.example" "$SUBNET_CONF"
+fi
+
+# ---- 子网分配 ----
+# GW:   管理网段预配在设备上，此处仅记录
+# node: 自动分配唯一下行子网 10.<尾字节>.0.0/24
+auto_assign_subnet() {
+    if [ "$MODE" != "node" ]; then
+        return 0
+    fi
+
+    # Check if already assigned in registry
+    if grep -q "^$TARGET_IP " "$SUBNET_CONF" 2>/dev/null; then
+        SUBNET=$(awk -v ip="$TARGET_IP" '$1==ip {print $3}' "$SUBNET_CONF")
+        say "已有分配: $TARGET_IP → $SUBNET"
+        return 0
+    fi
+
+    # Auto-assign: use last octet of management IP
+    if [ -z "$SUBNET" ]; then
+        local last_octet="${TARGET_IP##*.}"
+        SUBNET="10.${last_octet}.0.0/24"
+        say "自动分配: $TARGET_IP → $SUBNET"
+    fi
+}
+
+save_subnet() {
+    if [ "$MODE" != "node" ]; then
+        return 0
+    fi
+    if grep -q "^$TARGET_IP " "$SUBNET_CONF" 2>/dev/null; then
+        # Update existing
+        sed -i "s/^$TARGET_IP .*/$TARGET_IP node $SUBNET $MODE/" "$SUBNET_CONF"
+    else
+        echo "$TARGET_IP node $SUBNET" >> "$SUBNET_CONF"
+    fi
+    say "已记录: $TARGET_IP → $SUBNET"
+}
+
+# ---- 配置下行子网 ----
+configure_downlink() {
+    if [ "$MODE" != "node" ]; then
+        return 0
+    fi
+
+    local node_ip="${SUBNET%/*}"          # 10.193.0.1/24 → 10.193.0.1
+    local net_ip
+    IFS=. read -r a b c _ <<< "$node_ip"
+    net_ip="$a.$b.$c.1"                   # gateway address for the subnet
+
+    say "配置下行: eth0 ← $net_ip/${SUBNET#*/}"
+
+    do_ssh "
+        # Remove old link-local
+        ip addr show eth0 | grep -q '169.254.' \
+            && ip addr del \$(ip addr show eth0 | grep 'inet 169.254.' | awk '{print \$2}') dev eth0 2>/dev/null \
+            || true
+
+        # Assign subnet gateway IP
+        ip addr replace ${net_ip}/${SUBNET#*/} dev eth0
+
+        # Persist (Buildroot compatible)
+        sed -i '/^auto eth0\$/d; /^iface eth0 inet/d' /etc/network/interfaces 2>/dev/null
+        cat >> /etc/network/interfaces << EOF
+
+auto eth0
+iface eth0 inet static
+    address $net_ip
+    netmask 255.255.255.0
+EOF
+    "
+    say "下行已配置: $net_ip/${SUBNET#*/}"
+}
 
 # ---- SSH 辅助 ----
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5"
@@ -251,6 +333,7 @@ main() {
     echo ""
 
     build_binary
+    auto_assign_subnet
 
     if $DRY_RUN; then
         warn "DRY RUN 模式，跳过实际操作"
@@ -261,7 +344,9 @@ main() {
     stop_old_service
     remove_auto_start
     deploy_files
+    configure_downlink
     start_service
+    save_subnet
 
     echo ""
     say "部署完成: $TARGET_USER@$TARGET_IP ($MODE)"
