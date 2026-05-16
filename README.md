@@ -53,9 +53,28 @@ git clone --recursive git@github.com:yuukang/olsrd2.git
 git submodule update --remote upstream/OONF
 ```
 
+## 补丁列表
+
+| 补丁 | 说明 |
+|------|------|
+| `001-version-from-build.patch` | 从预生成的 version.cmake 加载版本号 |
+| `002-unicast-hello.patch` | NHDP Hello 单播支持，避开 WAPI 组播拥塞 |
+
+## NHDP 单播 Hello
+
+WAPI STA 芯片的组播队列有限，多节点 NHDP Hello 组播会淹塞导致丢包。
+启用单播模式后，有已知邻居的接口用单播发送 Hello，仅在冷启动无邻居时用组播。
+
+```ini
+[interface=eth0]
+unicast_hello   true
+[interface=eth1]
+unicast_hello   true
+```
+
 ## 补丁管理
 
-`patches/` 目录存放对上游源码的自定义修改，编译时自动应用。
+编译时自动应用 `patches/` 目录下所有 `.patch` 文件，编译完成后还原上游。
 
 生成补丁：
 ```bash
