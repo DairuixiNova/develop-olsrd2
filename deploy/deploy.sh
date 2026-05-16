@@ -328,17 +328,20 @@ start_service() {
         sleep 1
 
         nohup $REMOTE_BIN -l $REMOTE_CONF > /var/log/olsrd2.log 2>&1 &
-        sleep 2
+        sleep 4
 
         PID=\$(pidof olsrd2 2>/dev/null)
-        if [ -n \"\$PID\" ]; then
-            echo \"olsrd2 已启动 (PID: \$PID)\"
-        else
+        if [ -z \"\$PID\" ]; then
             echo 'ERROR: olsrd2 启动失败'
-            echo '=== 日志 ==='
             cat /var/log/olsrd2.log 2>/dev/null || true
             exit 1
         fi
+        echo \"olsrd2 已启动 (PID: \$PID)\"
+
+        # Remove DHCP default routes, let olsrd2 handle routing
+        ip route show default | grep dhcp | while read r; do
+            ip route del \$r 2>/dev/null && echo \"已删DHCP默认路由\"
+        done
     "
 }
 
