@@ -192,6 +192,7 @@ configure_downlink() {
         ip addr add ${net_ip}/${SUBNET#*/} dev eth0
 
         # Persist (Buildroot compatible)
+        # Persist static IP
         sed -i '/^auto eth0\$/d; /^iface eth0 inet/d' /etc/network/interfaces 2>/dev/null
         cat >> /etc/network/interfaces << EOF
 
@@ -200,8 +201,22 @@ iface eth0 inet static
     address $net_ip
     netmask 255.255.255.0
 EOF
+
+        # Configure dnsmasq for downlink DHCP
+        cat > /etc/dnsmasq.conf << EOF
+interface=eth0
+bind-interfaces
+dhcp-range=${a}.${b}.${c}.100,${a}.${b}.${c}.200,12h
+dhcp-option=3,${net_ip}
+dhcp-option=6,${net_ip}
+EOF
+
+        # Restart dnsmasq
+        killall dnsmasq 2>/dev/null || true
+        dnsmasq
+        echo 'dnsmasq started on eth0'
     "
-    say "下行已配置: $net_ip/${SUBNET#*/}"
+    say "下行已配置: $net_ip/${SUBNET#*/}, DHCP ${a}.${b}.${c}.100-200"
 }
 
 # ---- SSH 辅助 ----
