@@ -1,0 +1,59 @@
+diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
+index 61f59126..051f864c 100644
+--- a/src/nhdp/nhdpinfo/nhdpinfo.c
++++ b/src/nhdp/nhdpinfo/nhdpinfo.c
+@@ -68,6 +68,8 @@ static void _cleanup(void);
+ 
+ static enum oonf_telnet_result _cb_nhdpinfo(struct oonf_telnet_data *con);
+ static enum oonf_telnet_result _cb_nhdpinfo_help(struct oonf_telnet_data *con);
++static enum oonf_telnet_result _cb_add_iface(struct oonf_telnet_data *con);
++static enum oonf_telnet_result _cb_del_iface(struct oonf_telnet_data *con);
+ 
+ static void _initialize_interface_values(struct nhdp_interface *nhdp_if);
+ static void _initialize_interface_address_values(struct nhdp_interface_addr *if_addr);
+@@ -459,6 +461,8 @@ static struct oonf_viewer_template _templates[] = { {
+ /* telnet command of this plugin */
+ static struct oonf_telnet_command _telnet_commands[] = {
+   TELNET_CMD(OONF_NHDPINFO_SUBSYSTEM, _cb_nhdpinfo, "", .help_handler = _cb_nhdpinfo_help),
++  TELNET_CMD(OONF_NHDPINFO_SUBSYSTEM, _cb_add_iface, "add_iface", ""),
++  TELNET_CMD(OONF_NHDPINFO_SUBSYSTEM, _cb_del_iface, "del_iface", ""),
+ };
+ 
+ /* plugin declaration */
+@@ -518,6 +522,36 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
+   return oonf_viewer_telnet_help(con->out, OONF_NHDPINFO_SUBSYSTEM, con->parameter, _templates, ARRAYSIZE(_templates));
+ }
+ 
++static enum oonf_telnet_result
++_cb_add_iface(struct oonf_telnet_data *con) {
++  struct nhdp_interface *interf;
++  if (!con->parameter || !con->parameter[0]) {
++    abuf_puts(con->out, "Usage: /add_iface <ifname>\n");
++    return TELNET_RESULT_ACTIVE;
++  }
++  interf = nhdp_interface_add(con->parameter);
++  abuf_appendf(con->out, "%s interface %s\n",
++    interf ? "Added" : "Failed to add", con->parameter);
++  return TELNET_RESULT_ACTIVE;
++}
++
++static enum oonf_telnet_result
++_cb_del_iface(struct oonf_telnet_data *con) {
++  struct nhdp_interface *interf;
++  if (!con->parameter || !con->parameter[0]) {
++    abuf_puts(con->out, "Usage: /del_iface <ifname>\n");
++    return TELNET_RESULT_ACTIVE;
++  }
++  interf = nhdp_interface_get(con->parameter);
++  if (interf) {
++    nhdp_interface_remove(interf);
++    abuf_puts(con->out, "Interface removed\n");
++  } else {
++    abuf_puts(con->out, "Interface not found\n");
++  }
++  return TELNET_RESULT_ACTIVE;
++}
++
+ /**
+  * Initialize the value buffers for a NHDP interface
+  * @param nhdp_if nhdp interface
