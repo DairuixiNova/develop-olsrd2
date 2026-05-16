@@ -120,7 +120,14 @@ main() {
         cmake --build "$BUILD_DIR" --parallel "$(nproc)"
     fi
     collect_output
+    revert_patches
     echo "[build] Done."
+}
+
+# ---- Revert patches ----
+revert_patches() {
+    echo "[build] Reverting patches..."
+    git -C "$UPSTREAM_DIR" checkout -- . 2>/dev/null || true
 }
 
 main
