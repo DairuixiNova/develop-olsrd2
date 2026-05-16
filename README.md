@@ -89,6 +89,21 @@ git submodule update --remote upstream/OONF
 |------|------|
 | `001-version-from-build.patch` | 从预生成的 version.cmake 加载版本号 |
 | `002-unicast-hello.patch` | NHDP Hello 单播支持，避开 WAPI 组播拥塞 |
+| `003-hot-iface.patch` | NHDP 接口热添加/热删除，telnet 命令 `/add_iface` `/del_iface` |
+
+## NHDP 接口热添加
+
+olsrd2 运行时可以通过 telnet 动态添加/删除 mesh 接口，无需重启：
+
+```bash
+# 创建 GRE 隧道后热加入
+echo "/add_iface hotgre" | nc 127.0.0.1 2009
+
+# 删除前先热退出
+echo "/del_iface hotgre" | nc 127.0.0.1 2009
+```
+
+配合链路监控 daemon 可实现邻居变化时自动创建/删除隧道，通信不中断。
 
 ## NHDP 单播 Hello
 
