@@ -112,8 +112,7 @@ if [ "$MODE" = "gw" ]; then
     BUILD_PLATFORM="gw"
     CONFIG_FILE="$SCRIPT_DIR/config/olsrd2.gw.conf"
     SUDO="sudo"
-    # SCP as cat, so use home dir for tmp
-    REMOTE_TMP="~"
+    REMOTE_TMP="/tmp/olsrd2-deploy"
 else
     BUILD_PLATFORM="node"
     CONFIG_FILE="$SCRIPT_DIR/config/olsrd2.node.conf"
@@ -223,14 +222,11 @@ EOF
     say "下行已配置: $net_ip/${SUBNET#*/}, DHCP ${a}.${b}.${c}.100-200"
 }
 
-# ---- IPIP 隧道自动配置 ----
-# 仅在 WAPI STA 链路 (10.0.x.x) 上建隧道，192.168.10.x 直连 WAPI AP 不需要
+# ---- GRE 隧道自动配置 ----
+# GW: 对所有对称邻居建 GRE 隧道 (所有链路都经过 WAPI AP，需封装)
+# Node: 仅在 WAPI STA 链路 (10.0.x.x) 上建隧道，192.168.10.x 直连 WAPI AP 不需要
 configure_tunnels() {
-    if [ "$MODE" != "node" ]; then
-        return 0
-    fi
-
-    say "配置 IPIP 隧道..."
+    say "配置 GRE 隧道..."
     do_ssh "
         # Wait for NHDP convergence
         for i in \$(seq 1 10); do
@@ -239,64 +235,111 @@ configure_tunnels() {
             sleep 3
         done
 
-        # 1. Clean old tunnels with no matching neighbor
+        # 1. Clean old IPIP and long-name GRE tunnels (migration)
         for oldtun in \$(ip link show type ipip 2>/dev/null | grep -oE 't_ip[^:@ ]+'); do
-            (echo /nhdpinfo link; sleep 0.3) | nc 127.0.0.1 2009 2>/dev/null | \
-                awk '\$8==\"symmetric\"{print \$6}' | while read -r nip; do
-                    tn=\"t_ip\$(echo \$nip | tr '.' '_')\"
-                    [ \"\$tn\" = \"\$oldtun\" ] && exit 1
-                done
-            if [ \$? -eq 0 ]; then
-                ip link del \$oldtun 2>/dev/null && echo \"清理旧隧道: \$oldtun\"
+            ip link del \$oldtun 2>/dev/null && echo \"清理旧IPIP隧道: \$oldtun\"
+        done
+        for oldtun in \$(ip link show type gre 2>/dev/null | grep -oE 't_gre[^:@ ]+'); do
+            ip link del \$oldtun 2>/dev/null && echo \"清理旧GRE隧道: \$oldtun\"
+        done
+
+        # 2. Clean stale tgre* tunnels whose remote is no longer a symmetric neighbor
+        for oldtun in \$(ip link show type gre 2>/dev/null | grep -oE 'tgre[[:digit:]]+'); do
+            remote=\$(ip tunnel show \$oldtun 2>/dev/null | grep -oE 'remote [0-9.]+' | awk '{print \$2}')
+            if [ -z \"\$remote\" ]; then
+                ip link del \$oldtun 2>/dev/null && echo \"清理无效隧道: \$oldtun\"
+                continue
+            fi
+            if ! (echo /nhdpinfo link; sleep 0.3) | nc 127.0.0.1 2009 2>/dev/null | \
+                awk '\$8==\"symmetric\" && \$2==\"'\$remote'\" {found=1} END{exit found?0:1}'; then
+                ip link del \$oldtun 2>/dev/null && echo \"清理旧隧道: \$oldtun (remote \$remote gone)\"
             fi
         done
 
-        # 2. Scan symmetric neighbors, create tunnels on WAPI STA links (10.0.x.x)
+        # 3. Scan symmetric neighbors, create GRE tunnels
         local_nr=0
         (echo /nhdpinfo link; sleep 0.5) | nc 127.0.0.1 2009 2>/dev/null | while read -r line; do
             iface=\$(echo \"\$line\" | awk '{print \$1}')
-            neighbor_ip=\$(echo \"\$line\" | awk '{print \$6}')
+            neighbor_ip=\$(echo \"\$line\" | awk '{print \$2}')
             status=\$(echo \"\$line\" | awk '{print \$8}')
 
             [ \"\$status\" != \"symmetric\" ] && continue
             [ -z \"\$neighbor_ip\" ] && continue
             [ \"\$neighbor_ip\" = \"-\" ] && continue
+            echo \"\$neighbor_ip\" | grep -qE ':' && continue
+            echo \"\$neighbor_ip\" | grep -qE '^169\.254\.' && continue
+            echo \"\$iface\" | grep -q \"^tgre\" && continue
             echo \"\$iface\" | grep -q \"^t_\" && continue
 
-            # Only create on WAPI STA links (10.0.x.x subnets)
-            echo \"\$neighbor_ip\" | grep -qE '^10\.0\.' || continue
-
-            our_ip=\$(ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v 169.254 | awk '{print \$2}' | head -1 | cut -d/ -f1)
+            # Get the best local IP on this iface (prefer 192.168.10.x, then non-link-local)
+            our_ip=\$(ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v 169.254 | grep -oE '192\.168\.[0-9]+\.[0-9]+' | head -1)
+            [ -z \"\$our_ip\" ] && our_ip=\$(ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v 169.254 | awk '{print \$2}' | head -1 | cut -d/ -f1)
             [ -z \"\$our_ip\" ] && continue
 
-            tun_name=\"t_ip\$(echo \$neighbor_ip | tr '.' '_')\"
             local_nr=\$((local_nr + 1))
 
+            # Check if a tunnel to this neighbor already exists
+            if ip tunnel show type gre 2>/dev/null | grep -q \"remote \$neighbor_ip\"; then
+                continue
+            fi
+
+            tun_name=\"tgre\$local_nr\"
+            tun_ip=\$((local_nr * 4 - 3))
+
             if ! ip link show \$tun_name >/dev/null 2>&1; then
-                ip tunnel add \$tun_name mode ipip remote \$neighbor_ip local \$our_ip ttl 64
+                ip tunnel add \$tun_name mode gre remote \$neighbor_ip local \$our_ip ttl 64
                 ip link set \$tun_name up
-                ip addr add 10.255.0.\$local_nr/30 dev \$tun_name 2>/dev/null
-                echo \"新建隧道: \$tun_name (\$our_ip -> \$neighbor_ip)\"
+                ip addr add 10.255.0.\$tun_ip/30 dev \$tun_name 2>/dev/null
+                echo \"新建GRE隧道: \$tun_name (\$our_ip -> \$neighbor_ip) IP:10.255.0.\$tun_ip/30\"
             fi
         done
 
-        # 3. Update olsrd2 config with tunnel interfaces, then restart
-        changed=0
-        for tun in \$(ip link show type ipip 2>/dev/null | grep -oE 't_ip[^:@ ]+'); do
-            grep -q \"interface=\$tun\" /etc/olsrd2/olsrd2.conf 2>/dev/null && continue
-            sed -i \"/^\[lan_import\]/ i [interface=\$tun]\" /etc/olsrd2/olsrd2.conf
-            changed=1
+        # 4. Hot-add GRE tunnels (003补丁v2已修复), then persist config
+        #    Remove physical STA ifaces to prevent OLSR preferring WAPI AP paths
+        for tun in \$(ip link show type gre 2>/dev/null | grep -oE 'tgre[[:digit:]]+'); do
+            (echo /add_iface \$tun; sleep 0.3) | nc 127.0.0.1 2009 2>/dev/null
+            echo \"热添加: \$tun\"
         done
 
-        if [ \$changed -eq 1 ]; then
+        # Rewrite config for persistence (GRE-only, no physical STA)
+        if [ \"$MODE\" = \"gw\" ]; then
+            printf '[interface=%s]\\n' \$(ip link show type gre 2>/dev/null | grep -oE 'tgre[[:digit:]]+') > $REMOTE_CONF.tmp
+            cat >> $REMOTE_CONF.tmp << EOF
+
+[lan_import=wan]
+    interface eth1
+EOF
+        else
+            cat > $REMOTE_CONF.tmp << EOF
+[interface=lo]
+[interface=eth0]
+EOF
+            for tun in \$(ip link show type gre 2>/dev/null | grep -oE 'tgre[[:digit:]]+'); do
+                echo \"[interface=\$tun]\" >> $REMOTE_CONF.tmp
+            done
+            cat >> $REMOTE_CONF.tmp << EOF
+
+[lan_import=downlink]
+    interface eth0
+EOF
+        fi
+
+        if ! diff $REMOTE_CONF $REMOTE_CONF.tmp >/dev/null 2>&1; then
+            mv $REMOTE_CONF.tmp $REMOTE_CONF
+            echo \"=== 新配置 (纯GRE模式) ===\"
+            cat $REMOTE_CONF
             killall olsrd2 2>/dev/null || true
             sleep 1
+            rm -f /var/run/OLSRd2.lock 2>/dev/null || true
             nohup $REMOTE_BIN -l $REMOTE_CONF > /var/log/olsrd2.log 2>&1 &
-            sleep 3
-            echo \"olsrd2 restarted with tunnels, PID: \$(pidof olsrd2)\"
+            sleep 4
+            echo \"olsrd2 restarted (纯GRE), PID: \$(pidof olsrd2)\"
+        else
+            rm -f $REMOTE_CONF.tmp
+            echo \"配置未变化，跳过重启\"
         fi
     " 2>&1 || true
-    say "隧道配置完成"
+    say "GRE 隧道配置完成"
 }
 
 # ---- SSH 辅助 ----
@@ -377,7 +420,7 @@ remove_auto_start() {
 
 deploy_files() {
     say "创建远程目录..."
-    do_ssh "mkdir -p $REMOTE_TMP /etc/olsrd2"
+    do_ssh "mkdir -p $REMOTE_TMP /etc/olsrd2 && chmod 777 $REMOTE_TMP"
 
     say "上传文件..."
     do_scp "$BIN_PATH" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2"
@@ -406,6 +449,8 @@ start_service() {
     do_ssh "
         killall olsrd2 2>/dev/null || true
         sleep 1
+
+        rm -f /var/run/OLSRd2.lock 2>/dev/null || true
 
         nohup $REMOTE_BIN -l $REMOTE_CONF > /var/log/olsrd2.log 2>&1 &
         sleep 4

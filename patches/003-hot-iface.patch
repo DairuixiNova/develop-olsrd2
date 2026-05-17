@@ -1,3 +1,25 @@
+diff --git a/src/nhdp/nhdp/nhdp_interfaces.c b/src/nhdp/nhdp/nhdp_interfaces.c
+index cec24151..3afd084c 100644
+--- a/src/nhdp/nhdp/nhdp_interfaces.c
++++ b/src/nhdp/nhdp/nhdp_interfaces.c
+@@ -226,6 +226,17 @@ nhdp_interface_add(const char *name) {
+     interf->os_if_listener.name = interf->rfc5444_if.interface->name;
+     os_interface_add(&interf->os_if_listener);
+ 
++    /* trigger socket application for hot-added interfaces */
++    {
++      struct oonf_packet_managed_config config;
++      memset(&config, 0, sizeof(config));
++      strscpy(config.interface, name, sizeof(config.interface));
++      netaddr_from_string(&config.multicast_v4, "224.0.0.109");
++      netaddr_from_string(&config.multicast_v6, "ff02::6d");
++      config.bindto.accept_default = true;
++      oonf_rfc5444_reconfigure_interface(interf->rfc5444_if.interface, &config);
++    }
++
+     /* initialize timers */
+     interf->_hello_timer.class = &_interface_hello_timer;
+ 
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
 index 61f59126..81966ac1 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
