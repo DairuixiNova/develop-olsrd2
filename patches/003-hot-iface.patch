@@ -21,7 +21,7 @@ index cec24151..3afd084c 100644
      interf->_hello_timer.class = &_interface_hello_timer;
  
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
-index 61f59126..81966ac1 100644
+index 61f59126..d910fea0 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
 +++ b/src/nhdp/nhdpinfo/nhdpinfo.c
 @@ -68,6 +68,8 @@ static void _cleanup(void);
@@ -60,7 +60,7 @@ index 61f59126..81966ac1 100644
  }
  
  /**
-@@ -518,6 +526,36 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
+@@ -518,6 +526,40 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
    return oonf_viewer_telnet_help(con->out, OONF_NHDPINFO_SUBSYSTEM, con->parameter, _templates, ARRAYSIZE(_templates));
  }
  
@@ -85,12 +85,16 @@ index 61f59126..81966ac1 100644
 +    return TELNET_RESULT_ACTIVE;
 +  }
 +  interf = nhdp_interface_get(con->parameter);
-+  if (interf) {
-+    nhdp_interface_remove(interf);
-+    abuf_puts(con->out, "Interface removed\n");
-+  } else {
++  if (!interf) {
 +    abuf_puts(con->out, "Interface not found\n");
++    return TELNET_RESULT_ACTIVE;
 +  }
++  if (interf->registered) {
++    abuf_puts(con->out, "Interface is managed by config, cannot hot-remove\n");
++    return TELNET_RESULT_ACTIVE;
++  }
++  nhdp_interface_remove(interf);
++  abuf_puts(con->out, "Interface removed\n");
 +  return TELNET_RESULT_ACTIVE;
 +}
 +
