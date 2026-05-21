@@ -1,16 +1,17 @@
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
-index 61f59126..34347a5c 100644
+index 61f59126..d6b5a820 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
 +++ b/src/nhdp/nhdpinfo/nhdpinfo.c
-@@ -50,6 +50,7 @@
- #include <oonf/libcore/oonf_logging.h>
+@@ -51,6 +51,8 @@
  #include <oonf/libcore/oonf_subsystem.h>
  #include <oonf/base/oonf_clock.h>
-+#include <oonf/base/oonf_packet_socket.h>
  #include <oonf/base/oonf_telnet.h>
++#include <oonf/libconfig/cfg_db.h>
++#include <oonf/libcore/oonf_cfg.h>
  #include <oonf/base/oonf_viewer.h>
  
-@@ -68,6 +69,8 @@ static void _cleanup(void);
+ #include <oonf/nhdp/nhdp/nhdp_db.h>
+@@ -68,6 +70,8 @@ static void _cleanup(void);
  
  static enum oonf_telnet_result _cb_nhdpinfo(struct oonf_telnet_data *con);
  static enum oonf_telnet_result _cb_nhdpinfo_help(struct oonf_telnet_data *con);
@@ -19,16 +20,20 @@ index 61f59126..34347a5c 100644
  
  static void _initialize_interface_values(struct nhdp_interface *nhdp_if);
  static void _initialize_interface_address_values(struct nhdp_interface_addr *if_addr);
-@@ -459,6 +462,8 @@ static struct oonf_viewer_template _templates[] = { {
- /* telnet command of this plugin */
+@@ -456,9 +460,11 @@ static struct oonf_viewer_template _templates[] = { {
+     .cb_function = _cb_create_text_neighbor_address,
+   } };
+ 
+-/* telnet command of this plugin */
++/* telnet commands of this plugin */
  static struct oonf_telnet_command _telnet_commands[] = {
    TELNET_CMD(OONF_NHDPINFO_SUBSYSTEM, _cb_nhdpinfo, "", .help_handler = _cb_nhdpinfo_help),
-+  TELNET_CMD("add_iface", _cb_add_iface, "Hot-add an interface to NHDP"),
-+  TELNET_CMD("del_iface", _cb_del_iface, "Hot-remove an interface from NHDP"),
++  TELNET_CMD("add_iface", _cb_add_iface, "Hot-add an interface via cfg"),
++  TELNET_CMD("del_iface", _cb_del_iface, "Hot-remove an interface via cfg"),
  };
  
  /* plugin declaration */
-@@ -486,6 +491,8 @@ DECLARE_OONF_PLUGIN(_olsrv2_nhdpinfo_subsystem);
+@@ -486,6 +492,8 @@ DECLARE_OONF_PLUGIN(_olsrv2_nhdpinfo_subsystem);
  static int
  _init(void) {
    oonf_telnet_add(&_telnet_commands[0]);
@@ -37,7 +42,7 @@ index 61f59126..34347a5c 100644
    return 0;
  }
  
-@@ -494,6 +501,8 @@ _init(void) {
+@@ -494,6 +502,8 @@ _init(void) {
   */
  static void
  _cleanup(void) {
@@ -46,60 +51,40 @@ index 61f59126..34347a5c 100644
    oonf_telnet_remove(&_telnet_commands[0]);
  }
  
-@@ -518,6 +527,60 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
+@@ -518,6 +528,40 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
    return oonf_viewer_telnet_help(con->out, OONF_NHDPINFO_SUBSYSTEM, con->parameter, _templates, ARRAYSIZE(_templates));
  }
  
 +static enum oonf_telnet_result
 +_cb_add_iface(struct oonf_telnet_data *con) {
-+  struct nhdp_interface *interf;
++  struct cfg_db *db;
 +  if (!con->parameter || !con->parameter[0]) {
 +    abuf_puts(con->out, "Usage: /add_iface <ifname>\n");
 +    return TELNET_RESULT_ACTIVE;
 +  }
-+  interf = nhdp_interface_add(con->parameter);
-+  if (!interf) {
++  db = oonf_cfg_get_rawdb();
++  if (!cfg_db_add_namedsection(db, "interface", con->parameter)) {
 +    abuf_puts(con->out, "Failed to add interface\n");
 +    return TELNET_RESULT_ACTIVE;
 +  }
-+  if (interf->_refcount == 1) {
-+    struct oonf_packet_managed_config config;
-+    memset(&config, 0, sizeof(config));
-+    strscpy(config.interface, con->parameter, sizeof(config.interface));
-+    netaddr_from_string(&config.multicast_v4, "224.0.0.109");
-+    netaddr_from_string(&config.multicast_v6, "ff02::6d");
-+    config.bindto.accept_default = true;
-+    oonf_rfc5444_reconfigure_interface(interf->rfc5444_if.interface, &config);
-+    interf->unicast_hello = true;
-+    if (interf->hello_interval == 0) {
-+      interf->hello_interval = 2000;
-+    }
-+    if (interf->validity_time == 0) {
-+      interf->validity_time = 20000;
-+    }
-+    nhdp_interface_apply_settings(interf);
-+  }
++  oonf_cfg_trigger_commit();
 +  abuf_appendf(con->out, "Added interface %s\n", con->parameter);
 +  return TELNET_RESULT_ACTIVE;
 +}
 +
 +static enum oonf_telnet_result
 +_cb_del_iface(struct oonf_telnet_data *con) {
-+  struct nhdp_interface *interf;
++  struct cfg_db *db;
 +  if (!con->parameter || !con->parameter[0]) {
 +    abuf_puts(con->out, "Usage: /del_iface <ifname>\n");
 +    return TELNET_RESULT_ACTIVE;
 +  }
-+  interf = nhdp_interface_get(con->parameter);
-+  if (!interf) {
-+    abuf_puts(con->out, "Interface not found\n");
++  db = oonf_cfg_get_rawdb();
++  if (cfg_db_remove_namedsection(db, "interface", con->parameter)) {
++    abuf_puts(con->out, "Interface not found in config\n");
 +    return TELNET_RESULT_ACTIVE;
 +  }
-+  if (interf->registered) {
-+    abuf_puts(con->out, "Interface is managed by config, cannot hot-remove\n");
-+    return TELNET_RESULT_ACTIVE;
-+  }
-+  nhdp_interface_remove(interf);
++  oonf_cfg_trigger_commit();
 +  abuf_puts(con->out, "Interface removed\n");
 +  return TELNET_RESULT_ACTIVE;
 +}
@@ -107,4 +92,4 @@ index 61f59126..34347a5c 100644
  /**
   * Initialize the value buffers for a NHDP interface
   * @param nhdp_if nhdp interface
-# PATCH_CHECKSUM: f955fef4324727a534710077409d01aca9a33c73db738e919ad60a33e84aa5b7
+# PATCH_CHECKSUM: 35fdb80450bfe9ce72694c41d01580b98aca11f49e4956969a60386aae1a81b3
