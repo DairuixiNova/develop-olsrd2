@@ -13,20 +13,20 @@ index 2253d7be..67941698 100644
    uint64_t hello_interval;
  
 diff --git a/src/nhdp/nhdp/nhdp.c b/src/nhdp/nhdp/nhdp.c
-index dd1609e5..3b11c350 100644
+index dd1609e5..e47cd979 100644
 --- a/src/nhdp/nhdp/nhdp.c
 +++ b/src/nhdp/nhdp/nhdp.c
 @@ -123,6 +123,8 @@ static struct cfg_schema_entry _interface_entries[] = {
      nhdp_interface, validity_time, "hello_validity", "20.0", "Validity time for NHDP Hello Messages", 100),
    CFG_MAP_CLOCK_MIN(
      nhdp_interface, hello_interval, "hello_interval", "2.0", "Time interval between two NHDP Hello Messages", 100),
-+  CFG_MAP_BOOL(nhdp_interface, unicast_hello, "unicast_hello", "false",
++  CFG_MAP_BOOL(nhdp_interface, unicast_hello, "unicast_hello", "true",
 +    "Use unicast NHDP Hellos to known neighbors, multicast only for cold start"),
  };
  
  static struct cfg_schema_section _interface_section = {
 diff --git a/src/nhdp/nhdp/nhdp_writer.c b/src/nhdp/nhdp/nhdp_writer.c
-index 0c702a8b..d45da844 100644
+index 0c702a8b..0f1da48f 100644
 --- a/src/nhdp/nhdp/nhdp_writer.c
 +++ b/src/nhdp/nhdp/nhdp_writer.c
 @@ -98,6 +98,7 @@ static struct oonf_rfc5444_protocol *_protocol;
@@ -37,20 +37,7 @@ index 0c702a8b..d45da844 100644
  
  /**
   * Initialize nhdp writer
-@@ -151,35 +152,61 @@ nhdp_writer_send_hello(struct nhdp_interface *ninterf) {
-   struct netaddr_str buf;
- 
-   if (_cleanedup) {
--    /* do not send more Hellos during shutdown */
-     return;
-   }
- 
-   interf = nhdp_interface_get_if_listener(ninterf);
-   if (interf->data->flags.loopback) {
--    /* no NHDP on loopback interface */
-     return;
-   }
- 
+@@ -164,22 +165,61 @@ nhdp_writer_send_hello(struct nhdp_interface *ninterf) {
    OONF_DEBUG(LOG_NHDP_W, "Sending Hello to interface %s", nhdp_interface_get_name(ninterf));
  
    nhdp_domain_recalculate_mpr();
@@ -64,28 +51,32 @@ index 0c702a8b..d45da844 100644
 -    OONF_WARN(LOG_NHDP_W, "Could not send NHDP message to %s: %s (%d)",
 -      netaddr_to_string(&buf, &ninterf->rfc5444_if.interface->multicast4->dst), rfc5444_strerror(result), result);
 -  }
-+  if (ninterf->unicast_hello) {
++  {
++    bool use_unicast = ninterf->unicast_hello || interf->data->flags.pointtopoint;
 +    bool has_any_link = false;
 +    struct nhdp_link *lnk;
 +    uint32_t seq = ++_unicast_seq;
 +
-+    list_for_each_element(&ninterf->_links, lnk, _if_node) {
-+      if (lnk->status == NHDP_LINK_LOST) {
-+        continue;
-+      }
-+      if (lnk->neigh->_process_count == seq) {
-+        continue;
-+      }
-+      lnk->neigh->_process_count = seq;
-+      has_any_link = true;
++    /* Send unicast to all known (non-lost) neighbors on this interface */
++    if (use_unicast) {
++      list_for_each_element(&ninterf->_links, lnk, _if_node) {
++        if (lnk->status == NHDP_LINK_LOST) {
++          continue;
++        }
++        if (lnk->neigh->_process_count == seq) {
++          continue;
++        }
++        lnk->neigh->_process_count = seq;
++        has_any_link = true;
 +
-+      struct oonf_rfc5444_target *utgt;
-+      utgt = oonf_rfc5444_add_target(ninterf->rfc5444_if.interface, &lnk->if_addr);
-+      if (utgt) {
-+        result = oonf_rfc5444_send_if(utgt, RFC6130_MSGTYPE_HELLO);
-+        if (result < 0) {
-+          OONF_DEBUG(LOG_NHDP_W, "Unicast Hello to %s failed: %s (%d)",
-+            netaddr_to_string(&buf, &lnk->if_addr), rfc5444_strerror(result), result);
++        struct oonf_rfc5444_target *utgt;
++        utgt = oonf_rfc5444_add_target(ninterf->rfc5444_if.interface, &lnk->if_addr);
++        if (utgt) {
++          result = oonf_rfc5444_send_if(utgt, RFC6130_MSGTYPE_HELLO);
++          if (result < 0) {
++            OONF_DEBUG(LOG_NHDP_W, "Unicast Hello to %s failed: %s (%d)",
++              netaddr_to_string(&buf, &lnk->if_addr), rfc5444_strerror(result), result);
++          }
 +        }
 +      }
 +    }
@@ -95,32 +86,40 @@ index 0c702a8b..d45da844 100644
 -  if (result < 0) {
 -    OONF_WARN(LOG_NHDP_W, "Could not send NHDP message to %s: %s (%d)",
 -      netaddr_to_string(&buf, &ninterf->rfc5444_if.interface->multicast6->dst), rfc5444_strerror(result), result);
-+    if (!has_any_link) {
++    if (!has_any_link && interf->data->flags.pointtopoint) {
++      /* P2P cold start: send unicast to /31 peer instead of multicast */
++      struct netaddr peer;
++      uint8_t peer_bin[4];
++
++      memcpy(peer_bin, netaddr_get_binptr(&ninterf->local_ipv4), 4);
++      peer_bin[3] ^= 1;  /* flip LSB to reach /31 peer */
++      netaddr_from_binary(&peer, peer_bin, 4, AF_INET);
++
++      struct oonf_rfc5444_target *utgt;
++      utgt = oonf_rfc5444_add_target(ninterf->rfc5444_if.interface, &peer);
++      if (utgt) {
++        result = oonf_rfc5444_send_if(utgt, RFC6130_MSGTYPE_HELLO);
++        if (result < 0) {
++          OONF_DEBUG(LOG_NHDP_W, "P2P unicast Hello to %s failed: %s (%d)",
++            netaddr_to_string(&buf, &peer), rfc5444_strerror(result), result);
++        }
++      }
++    } else if (!has_any_link) {
++      /* Multicast cold start (or unicast_hello without any link) */
 +      oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast4, RFC6130_MSGTYPE_HELLO);
 +      oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast6, RFC6130_MSGTYPE_HELLO);
-+    }
-+  } else {
-+    result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast4, RFC6130_MSGTYPE_HELLO);
-+    if (result < 0) {
-+      OONF_WARN(LOG_NHDP_W, "Could not send NHDP message to %s: %s (%d)",
-+        netaddr_to_string(&buf, &ninterf->rfc5444_if.interface->multicast4->dst), rfc5444_strerror(result), result);
-+    }
-+
-+    result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast6, RFC6130_MSGTYPE_HELLO);
-+    if (result < 0) {
-+      OONF_WARN(LOG_NHDP_W, "Could not send NHDP message to %s: %s (%d)",
-+        netaddr_to_string(&buf, &ninterf->rfc5444_if.interface->multicast6->dst), rfc5444_strerror(result), result);
 +    }
    }
  }
  
-@@ -210,8 +237,10 @@ _cb_addMessageHeader(struct rfc5444_writer *writer, struct rfc5444_writer_messag
+@@ -210,8 +250,11 @@ _cb_addMessageHeader(struct rfc5444_writer *writer, struct rfc5444_writer_messag
  
    target = oonf_rfc5444_get_target_from_writer(writer);
    if (target != target->interface->multicast6 && target != target->interface->multicast4) {
 -    OONF_WARN(LOG_NHDP_W, "Cannot generate unicast nhdp message to %s", netaddr_to_string(&buf, &target->dst));
 -    return RFC5444_DROP_MESSAGE;
-+    if (!_nhdp_if || !_nhdp_if->unicast_hello) {
++    if (!_nhdp_if || (!_nhdp_if->unicast_hello
++        && !nhdp_interface_get_if_listener(_nhdp_if)->data->flags.pointtopoint)) {
 +      OONF_WARN(LOG_NHDP_W, "Cannot generate unicast nhdp message to %s", netaddr_to_string(&buf, &target->dst));
 +      return RFC5444_DROP_MESSAGE;
 +    }
