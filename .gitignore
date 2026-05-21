@@ -9,3 +9,4 @@
 /tmp/
 /deploy/subnets.conf
 /toolchain/arm-linux-musleabihf-cross
+__pycache__/

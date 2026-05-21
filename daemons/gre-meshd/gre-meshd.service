@@ -1,0 +1,30 @@
+[Unit]
+Description=GRE Tunnel Manager for OLSRv2 Mesh
+After=olsrd2.service
+Requires=olsrd2.service
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/gre-meshd
+Restart=on-failure
+RestartSec=5
+
+# 安全限制
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+# 需要 root 权限执行 ip/route/sysctl 命令
+User=root
+Group=root
+
+# 日志输出到 journal
+StandardOutput=journal
+StandardError=journal
+
+# 优雅退出: SIGTERM 触发隧道清理
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
