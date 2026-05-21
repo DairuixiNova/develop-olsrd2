@@ -1,0 +1,37 @@
+diff --git a/src/nhdp/ff_dat_metric/ff_dat_metric.c b/src/nhdp/ff_dat_metric/ff_dat_metric.c
+index 59a54828..b8a02e50 100644
+--- a/src/nhdp/ff_dat_metric/ff_dat_metric.c
++++ b/src/nhdp/ff_dat_metric/ff_dat_metric.c
+@@ -1066,8 +1066,14 @@ _shall_process_packet(struct nhdp_interface *nhdpif, struct ff_dat_if_config *if
+   }
+ 
+   if_listener = nhdp_interface_get_if_listener(nhdpif);
+-  if (if_listener && if_listener->data && if_listener->data->flags.unicast_only) {
+-    /* accept unicast for unicast-only interfaces */
++  if (if_listener && if_listener->data
++      && (if_listener->data->flags.unicast_only || if_listener->data->flags.pointtopoint)) {
++    /* accept unicast for unicast-only and point-to-point interfaces */
++    return true;
++  }
++
++  /* accept unicast if NHDP interface is configured for unicast Hello */
++  if (nhdpif->unicast_hello) {
+     return true;
+   }
+ 
+@@ -1082,6 +1088,14 @@ _shall_process_packet(struct nhdp_interface *nhdpif, struct ff_dat_if_config *if
+   }
+ 
+   /* default to configuration */
++  OONF_WARN(LOG_FF_DAT, "shall_process(%s): mc=%d uo=%d ptp=%d uh=%d l2=%d ac=%d",
++    nhdp_interface_get_name(nhdpif),
++    (int)_protocol->input.is_multicast,
++    if_listener && if_listener->data ? (int)if_listener->data->flags.unicast_only : -1,
++    if_listener && if_listener->data ? (int)if_listener->data->flags.pointtopoint : -1,
++    (int)nhdpif->unicast_hello,
++    l2net ? 1 : 0,
++    (int)ifconfig->accept_unicast);
+   return ifconfig->accept_unicast;
+ }
+ 
+# PATCH_CHECKSUM: 3413ea01ee355aa6763d3c234c760739e8629f49ed9748294d70a19cc90a5f45

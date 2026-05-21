@@ -1,30 +1,16 @@
-diff --git a/src/nhdp/nhdp/nhdp_interfaces.c b/src/nhdp/nhdp/nhdp_interfaces.c
-index cec24151..3afd084c 100644
---- a/src/nhdp/nhdp/nhdp_interfaces.c
-+++ b/src/nhdp/nhdp/nhdp_interfaces.c
-@@ -226,6 +226,17 @@ nhdp_interface_add(const char *name) {
-     interf->os_if_listener.name = interf->rfc5444_if.interface->name;
-     os_interface_add(&interf->os_if_listener);
- 
-+    /* trigger socket application for hot-added interfaces */
-+    {
-+      struct oonf_packet_managed_config config;
-+      memset(&config, 0, sizeof(config));
-+      strscpy(config.interface, name, sizeof(config.interface));
-+      netaddr_from_string(&config.multicast_v4, "224.0.0.109");
-+      netaddr_from_string(&config.multicast_v6, "ff02::6d");
-+      config.bindto.accept_default = true;
-+      oonf_rfc5444_reconfigure_interface(interf->rfc5444_if.interface, &config);
-+    }
-+
-     /* initialize timers */
-     interf->_hello_timer.class = &_interface_hello_timer;
- 
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
-index 61f59126..d910fea0 100644
+index 61f59126..34347a5c 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
 +++ b/src/nhdp/nhdpinfo/nhdpinfo.c
-@@ -68,6 +68,8 @@ static void _cleanup(void);
+@@ -50,6 +50,7 @@
+ #include <oonf/libcore/oonf_logging.h>
+ #include <oonf/libcore/oonf_subsystem.h>
+ #include <oonf/base/oonf_clock.h>
++#include <oonf/base/oonf_packet_socket.h>
+ #include <oonf/base/oonf_telnet.h>
+ #include <oonf/base/oonf_viewer.h>
+ 
+@@ -68,6 +69,8 @@ static void _cleanup(void);
  
  static enum oonf_telnet_result _cb_nhdpinfo(struct oonf_telnet_data *con);
  static enum oonf_telnet_result _cb_nhdpinfo_help(struct oonf_telnet_data *con);
@@ -33,7 +19,7 @@ index 61f59126..d910fea0 100644
  
  static void _initialize_interface_values(struct nhdp_interface *nhdp_if);
  static void _initialize_interface_address_values(struct nhdp_interface_addr *if_addr);
-@@ -459,6 +461,8 @@ static struct oonf_viewer_template _templates[] = { {
+@@ -459,6 +462,8 @@ static struct oonf_viewer_template _templates[] = { {
  /* telnet command of this plugin */
  static struct oonf_telnet_command _telnet_commands[] = {
    TELNET_CMD(OONF_NHDPINFO_SUBSYSTEM, _cb_nhdpinfo, "", .help_handler = _cb_nhdpinfo_help),
@@ -42,7 +28,7 @@ index 61f59126..d910fea0 100644
  };
  
  /* plugin declaration */
-@@ -486,6 +490,8 @@ DECLARE_OONF_PLUGIN(_olsrv2_nhdpinfo_subsystem);
+@@ -486,6 +491,8 @@ DECLARE_OONF_PLUGIN(_olsrv2_nhdpinfo_subsystem);
  static int
  _init(void) {
    oonf_telnet_add(&_telnet_commands[0]);
@@ -51,16 +37,16 @@ index 61f59126..d910fea0 100644
    return 0;
  }
  
-@@ -495,6 +501,8 @@ _init(void) {
+@@ -494,6 +501,8 @@ _init(void) {
+  */
  static void
  _cleanup(void) {
-   oonf_telnet_remove(&_telnet_commands[0]);
-+  oonf_telnet_remove(&_telnet_commands[1]);
 +  oonf_telnet_remove(&_telnet_commands[2]);
++  oonf_telnet_remove(&_telnet_commands[1]);
+   oonf_telnet_remove(&_telnet_commands[0]);
  }
  
- /**
-@@ -518,6 +526,40 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
+@@ -518,6 +527,60 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
    return oonf_viewer_telnet_help(con->out, OONF_NHDPINFO_SUBSYSTEM, con->parameter, _templates, ARRAYSIZE(_templates));
  }
  
@@ -72,8 +58,28 @@ index 61f59126..d910fea0 100644
 +    return TELNET_RESULT_ACTIVE;
 +  }
 +  interf = nhdp_interface_add(con->parameter);
-+  abuf_appendf(con->out, "%s interface %s\n",
-+    interf ? "Added" : "Failed to add", con->parameter);
++  if (!interf) {
++    abuf_puts(con->out, "Failed to add interface\n");
++    return TELNET_RESULT_ACTIVE;
++  }
++  if (interf->_refcount == 1) {
++    struct oonf_packet_managed_config config;
++    memset(&config, 0, sizeof(config));
++    strscpy(config.interface, con->parameter, sizeof(config.interface));
++    netaddr_from_string(&config.multicast_v4, "224.0.0.109");
++    netaddr_from_string(&config.multicast_v6, "ff02::6d");
++    config.bindto.accept_default = true;
++    oonf_rfc5444_reconfigure_interface(interf->rfc5444_if.interface, &config);
++    interf->unicast_hello = true;
++    if (interf->hello_interval == 0) {
++      interf->hello_interval = 2000;
++    }
++    if (interf->validity_time == 0) {
++      interf->validity_time = 20000;
++    }
++    nhdp_interface_apply_settings(interf);
++  }
++  abuf_appendf(con->out, "Added interface %s\n", con->parameter);
 +  return TELNET_RESULT_ACTIVE;
 +}
 +
@@ -101,3 +107,4 @@ index 61f59126..d910fea0 100644
  /**
   * Initialize the value buffers for a NHDP interface
   * @param nhdp_if nhdp interface
+# PATCH_CHECKSUM: f955fef4324727a534710077409d01aca9a33c73db738e919ad60a33e84aa5b7
