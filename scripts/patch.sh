@@ -152,9 +152,11 @@ _upstream_dirty() {
 
 cmd_apply() {
     local force=false
+    local stop_after=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --force) force=true; shift ;;
+            --stop-after) stop_after="$2"; shift 2 ;;
             *) die "未知选项: $1";;
         esac
     done
@@ -163,6 +165,21 @@ cmd_apply() {
 
     local patches
     patches=($(_sorted_patches)) || { say "patches/ 目录为空，无需操作"; return 0; }
+
+    # --stop-after 校验
+    if [ -n "$stop_after" ]; then
+        # 支持 "002" 或 "002-xxx.patch" 两种格式
+        local stop_num; stop_num=$(echo "$stop_after" | grep -o '^[0-9][0-9][0-9]' || echo "$stop_after")
+        local found=false
+        for p in "${patches[@]}"; do
+            if echo "$(basename "$p")" | grep -q "^${stop_num}-"; then
+                found=true; break
+            fi
+        done
+        if ! $found; then
+            die "--stop-after: 找不到匹配的 patch: $stop_after"
+        fi
+    fi
 
     # 检查 stamp：如果全部已应用且非 force，直接退出
     if ! $force && [ -f "$STAMP_FILE" ]; then
@@ -194,23 +211,26 @@ cmd_apply() {
         if _applied_ok "$p"; then
             info "[skip] $bn — 已应用"
             applied+=("$p")
-            continue
+        else
+            local check_out
+            check_out=$(_can_apply_ok "$p") || {
+                err "$bn 无法应用："
+                echo "$check_out" | while IFS= read -r line; do info "  $line"; done
+                echo ""
+                err "建议: 先运行 'patch.sh revert' 清理，再检查 upstream 是否有意外修改"
+                failed=true
+                break
+            }
+            _apply_one "$p"
+            info "[apply] $bn"
+            applied+=("$p")
         fi
 
-        # 预检
-        local check_out
-        check_out=$(_can_apply_ok "$p") || {
-            err "$bn 无法应用："
-            echo "$check_out" | while IFS= read -r line; do info "  $line"; done
-            echo ""
-            err "建议: 先运行 'patch.sh revert' 清理，再检查 upstream 是否有意外修改"
-            failed=true
+        # --stop-after: 到此 patch 停止
+        if [ -n "$stop_after" ] && echo "$bn" | grep -q "^${stop_num}-"; then
+            info "[stop] 已停止在 $bn"
             break
-        }
-
-        _apply_one "$p"
-        info "[apply] $bn"
-        applied+=("$p")
+        fi
     done
 
     if $failed; then
@@ -466,6 +486,12 @@ _patch_files() {
     grep '^diff --git' "$1" 2>/dev/null | sed 's|diff --git a/||; s| b/.*||' || true
 }
 
+# 当前 upstream 改动涉及的文件列表
+_diff_files() {
+    (git -C "$UPSTREAM_DIR" diff --name-only 2>/dev/null || true)
+    (git -C "$UPSTREAM_DIR" diff --cached --name-only 2>/dev/null || true)
+}
+
 # 检查是否有其他 patch 和目标 patch 修改了同一文件
 # $1: 目标 patch 路径
 # $2: "all"    — 检查 patches/ 下所有 patch（新建模式）
@@ -512,23 +538,6 @@ cmd_create() {
     done
 
     _validate_env
-
-    # 检查是否有 patch 已应用（新建模式不允许，--force 跳过）
-    if ! $force; then
-        local applied_list=""
-        local all_patches
-        all_patches=($(_sorted_patches 2>/dev/null || true))
-        for p in "${all_patches[@]}"; do
-            if _applied_ok "$p"; then
-                applied_list="$applied_list $(basename "$p")"
-            fi
-        done
-        if [ -n "$applied_list" ]; then
-            die "以下 patch 仍处于应用状态:$applied_list"$'\n'\
-                "请先运行 'patch.sh revert' 还原，再创建新 patch。"$'\n'\
-                "（用 --force 跳过此检查）"
-        fi
-    fi
 
     # 收集上游改动
     local diff_text=""
@@ -584,17 +593,18 @@ cmd_create() {
         fi
         is_overwrite=true
 
-        # 检查文件冲突：仅检查已应用的 patch
-        local conflict_info; conflict_info=$(_check_file_conflict "$output_path" "applied" 2>&1) || {
-            die "目标 patch 与其他【已应用】的 patch 修改了同一文件：$final_name"$'\n'\
+        # 同文件冲突检测（静态对比 patches/ 目录下 patch 文件列表）
+        local conflict_info; conflict_info=$(_check_file_conflict "$output_path" "all" 2>&1) || {
+            die "多个 patch 修改了同一文件：$final_name"$'\n'\
                 "$conflict_info"$'\n'\
-                "解决流程："$'\n'\
-                "  1. mv patches/<冲突patch> tmp/          # 临时移走冲突 patch"$'\n'\
+                "无法自动解决（类似 git merge 冲突）。请手动处理："$'\n'\
+                "  1. mv patches/<冲突patch> tmp/          # 临时移走冲突的 patch"$'\n'\
                 "  2. ./scripts/patch.sh revert && ./scripts/patch.sh apply"$'\n'\
                 "  3. 修改 upstream/OONF/ 源码"$'\n'\
                 "  4. ./scripts/patch.sh create --name <本patch> --force"$'\n'\
-                "  5. mv tmp/<冲突patch> patches/          # 恢复冲突 patch"$'\n'\
-                "  6. ./scripts/patch.sh revert && ./scripts/patch.sh apply && ./scripts/patch.sh verify"
+                "  5. mv tmp/<冲突patch> patches/          # 恢复"$'\n'\
+                "  6. ./scripts/patch.sh revert && ./scripts/patch.sh apply && ./scripts/patch.sh verify"$'\n'\
+                "如果恢复后冲突 patch 无法 apply，说明修改区域有交集，需同样流程更新它。"
         }
 
         # 只 diff 目标 patch 涉及的文件
@@ -606,11 +616,173 @@ cmd_create() {
                 filtered_diff+="$(git -C "$UPSTREAM_DIR" diff -- "$f" 2>/dev/null || true)"$'\n'
             done <<< "$target_files"
             diff_text="$(echo "$filtered_diff" | grep -v '^$' || true)"
+
+            # 检测文件集变化：全量 diff 是否有不在目标文件列表中的文件
+            local full_files; full_files=$(_diff_files | sort -u)
+            local extra_files=""
+            while IFS= read -r f; do
+                [ -z "$f" ] && continue
+                echo "$target_files" | grep -qF "$f" || extra_files="$extra_files $f"
+            done <<< "$full_files"
+            if [ -n "$extra_files" ]; then
+                # 收集属于其他 patch 的文件（静态对比，需排除，避免混入）
+                local other_patch_files=""
+                local all_p; all_p=($(_sorted_patches 2>/dev/null || true))
+                for op in "${all_p[@]}"; do
+                    [ "$op" == "$output_path" ] && continue
+                    other_patch_files+="$(_patch_files "$op")"$'\n'
+                done
+                other_patch_files="$(echo "$other_patch_files" | sort -u | grep -v '^$' || true)"
+
+                # 重构 diff：排除属于其他 patch 的文件，但保留目标 patch 自身的文件
+                local expanded_diff=""
+                while IFS= read -r f; do
+                    [ -z "$f" ] && continue
+                    # 属于目标 patch 自身的文件 → 始终保留
+                    if echo "$target_files" | grep -qF "$f"; then
+                        expanded_diff+="$(git -C "$UPSTREAM_DIR" diff -- "$f" 2>/dev/null || true)"$'\n'
+                        continue
+                    fi
+                    # 属于其他 patch 的文件 → 排除
+                    [ -n "$other_patch_files" ] && echo "$other_patch_files" | grep -qF "$f" && continue
+                    expanded_diff+="$(git -C "$UPSTREAM_DIR" diff -- "$f" 2>/dev/null || true)"$'\n'
+                done <<< "$full_files"
+                expanded_diff="$(echo "$expanded_diff" | grep -v '^$' || true)"
+                if [ -n "$expanded_diff" ]; then
+                    warn "$final_name 文件集已变化，新增文件: $extra_files"
+                    diff_text="$expanded_diff"
+                fi
+            fi
+        fi
+    fi
+
+    # 新建 patch（非覆盖）：处理已应用 patch 的文件
+    if ! $is_overwrite && [ -n "$diff_text" ]; then
+        # 收集所有 patch 的文件（静态对比，不依赖 _applied_ok）
+        local applied_files=""
+        local all_p; all_p=($(_sorted_patches 2>/dev/null || true))
+        for ap in "${all_p[@]}"; do
+            applied_files+="$(_patch_files "$ap")"$'\n'
+        done
+        applied_files="$(echo "$applied_files" | sort -u | grep -v '^$' || true)"
+
+        if [ -n "$applied_files" ]; then
+            # 检查 diff 中有哪些文件属于已应用 patch
+            local owned_files=""
+            local free_files=""
+            while IFS= read -r f; do
+                [ -z "$f" ] && continue
+                if echo "$applied_files" | grep -qF "$f"; then
+                    owned_files="$owned_files $f"
+                else
+                    free_files="$free_files $f"
+                fi
+            done <<< "$(_diff_files)"
+
+            if [ -n "$owned_files" ]; then
+                if $force; then
+                    # --force：自动隔离冲突 patch（静态对比，不依赖 _applied_ok）
+                    local iso_patches=()
+                    for ap in "${all_p[@]}"; do
+                        local ap_files; ap_files=$(_patch_files "$ap")
+                        for of in $owned_files; do
+                            if echo "$ap_files" | grep -qF "$of"; then
+                                iso_patches+=("$ap")
+                                break
+                            fi
+                        done
+                    done
+
+                    # 反向回滚冲突 patch（失败不中止，但标记状态）
+                    local iso_revert_failed=false
+                    for ((i = ${#iso_patches[@]} - 1; i >= 0; i--)); do
+                        local ip="${iso_patches[i]}"
+                        if _revert_one "$ip" 2>/dev/null; then
+                            info "[isolate] 临时回滚 $(basename "$ip")"
+                        else
+                            warn "$(basename "$ip") 回滚失败（文件可能已被修改），跳过"
+                            iso_revert_failed=true
+                        fi
+                    done
+
+                    if $iso_revert_failed; then
+                        # 恢复已回滚的 patch
+                        for ip in "${iso_patches[@]}"; do
+                            _apply_one "$ip" 2>/dev/null || true
+                        done
+                        die "自动隔离失败：部分 patch 无法回滚（修改区域可能有重叠）。请使用手动流程："$'\n'\
+                            "  ./scripts/patch.sh isolate <拥有该文件的patch>"$'\n'\
+                            "  修改 upstream/OONF/ 源码"$'\n'\
+                            "  ./scripts/patch.sh create --name <新patch> --force"$'\n'\
+                            "  ./scripts/patch.sh restore"
+                    fi
+
+                    # 清理回滚产生的纯空白残留
+                    local dirty_after_revert; dirty_after_revert=($(git -C "$UPSTREAM_DIR" diff --name-only 2>/dev/null || true))
+                    for df in "${dirty_after_revert[@]}"; do
+                        [ -z "$df" ] && continue
+                        if git -C "$UPSTREAM_DIR" diff -w --quiet -- "$df" 2>/dev/null; then
+                            git -C "$UPSTREAM_DIR" checkout -- "$df" 2>/dev/null || true
+                        fi
+                    done
+
+                    # 重新捕获全量 diff（无冲突 patch 干扰，无空白残留）
+                    local iso_diff=""
+                    while IFS= read -r f; do
+                        [ -z "$f" ] && continue
+                        iso_diff+="$(git -C "$UPSTREAM_DIR" diff -- "$f" 2>/dev/null || true)"$'\n'
+                    done <<< "$(_diff_files)"
+                    diff_text="$(echo "$iso_diff" | grep -v '^$' || true)"
+
+                    # 正向重新应用隔离的 patch
+                    local iso_failed=false
+                    for ip in "${iso_patches[@]}"; do
+                        if _apply_one "$ip" 2>/dev/null; then
+                            info "[restore] 重新应用 $(basename "$ip")"
+                        else
+                            warn "重新应用 $(basename "$ip") 失败 — 此 patch 可能需要更新"
+                            iso_failed=true
+                        fi
+                    done
+
+                    # 更新 stamp
+                    local all_p2; all_p2=($(_sorted_patches 2>/dev/null || true))
+                    _write_stamp "${all_p2[@]}"
+
+                    if $iso_failed; then
+                        warn "部分 patch 重新应用失败，建议运行 'patch.sh verify' 检查"
+                    fi
+                else
+                    # 无 --force：排除已应用 patch 的文件
+                    local new_only=""
+                    while IFS= read -r f; do
+                        [ -z "$f" ] && continue
+                        if echo "$applied_files" | grep -qF "$f"; then
+                            info "[skip-file] $f (属于其他 patch，已排除。用 --force 自动隔离)"
+                            continue
+                        fi
+                        new_only+="$(git -C "$UPSTREAM_DIR" diff -- "$f" 2>/dev/null || true)"$'\n'
+                    done <<< "$(_diff_files)"
+                    diff_text="$(echo "$new_only" | grep -v '^$' || true)"
+                fi
+            fi
         fi
     fi
 
     if [ -z "$diff_text" ]; then
-        die "目标 patch 涉及的文件没有被修改。"
+        if $is_overwrite; then
+            # 过滤后无改动 → 可能文件集变了（如旧 patch 改 A，新版本改 B）
+            # 回退到全量 diff，但 warn
+            diff_text="$(git -C "$UPSTREAM_DIR" diff 2>/dev/null || true)"$'\n'
+            diff_text+="$(git -C "$UPSTREAM_DIR" diff --cached 2>/dev/null || true)"
+            diff_text="$(echo "$diff_text" | grep -v '^$' || true)"
+            if [ -n "$diff_text" ]; then
+                warn "$final_name 文件集已变化，使用全量 diff"
+            fi
+        fi
+        if [ -z "$diff_text" ]; then
+            die "upstream/OONF 中没有检测到未提交的改动。"
+        fi
     fi
 
     # 写入 diff
@@ -626,9 +798,131 @@ cmd_create() {
 
     # 更新状态文件
     if $is_overwrite; then
-        local all_p; all_p=($(_sorted_patches))
-        _write_stamp "${all_p[@]}"
+        local all_p2; all_p2=($(_sorted_patches))
+        _write_stamp "${all_p2[@]}"
     fi
+}
+
+# ============================================================================
+# isolate — 隔离冲突 patch，准备修改
+# ============================================================================
+cmd_isolate() {
+    local target_name="${1:-}"
+    [ -z "$target_name" ] && die "用法: patch.sh isolate <patch名称或编号>"
+
+    _validate_env
+
+    # 找到目标 patch
+    local target_path=""
+    local stop_num; stop_num=$(echo "$target_name" | grep -o '^[0-9][0-9][0-9]' || echo "$target_name")
+    local all_p; all_p=($(_sorted_patches 2>/dev/null || true))
+    for ap in "${all_p[@]}"; do
+        if echo "$(basename "$ap")" | grep -q "^${stop_num}-"; then
+            target_path="$ap"; break
+        fi
+    done
+    [ -z "$target_path" ] && die "找不到 patch: $target_name"
+
+    say "隔离 $(basename "$target_path") — 检测同文件冲突..."
+
+    # 静态检测：哪些 patch 和 target 改了同一文件
+    local conflicts=()
+    local target_files; target_files=$(_patch_files "$target_path")
+    for ap in "${all_p[@]}"; do
+        [ "$ap" == "$target_path" ] && continue
+        local ap_files; ap_files=$(_patch_files "$ap")
+        local shares=false
+        for tf in $target_files; do
+            echo "$ap_files" | grep -qF "$tf" && { shares=true; break; }
+        done
+        if $shares; then
+            conflicts+=("$ap")
+            info "冲突: $(basename "$ap") 也修改了 $(echo "$ap_files" | grep -F "$tf" | head -1)"
+        fi
+    done
+
+    if [ ${#conflicts[@]} -eq 0 ]; then
+        say "无同文件冲突，不需要隔离。直接使用 create --force 即可。"
+        return 0
+    fi
+
+    # 移走冲突 patch
+    mkdir -p "$PROJECT_DIR/tmp"
+    for cp in "${conflicts[@]}"; do
+        mv "$cp" "$PROJECT_DIR/tmp/"
+        info "已移走: $(basename "$cp") → tmp/"
+    done
+
+    # revert + apply
+    cmd_revert > /dev/null 2>&1
+    rm -f "$STAMP_FILE"
+    git -C "$UPSTREAM_DIR" checkout -- . > /dev/null 2>&1
+    _validate_env
+    cmd_apply
+
+    say "隔离完成。目标 patch: $(basename "$target_path")"
+    info "现在可以修改 upstream/OONF/ 源码，然后运行："
+    info "  ./scripts/patch.sh create --name $(basename "$target_path") --force"
+    info "  ./scripts/patch.sh restore"
+}
+
+# ============================================================================
+# restore — 恢复被 isolate 移走的 patch
+# ============================================================================
+cmd_restore() {
+    _validate_env
+
+    local tmp_dir="$PROJECT_DIR/tmp"
+    if [ ! -d "$tmp_dir" ] || [ -z "$(ls -A "$tmp_dir" 2>/dev/null)" ]; then
+        say "tmp/ 目录为空，无需恢复"
+        return 0
+    fi
+
+    # 恢复 patch
+    local restored=()
+    for tp in "$tmp_dir"/*.patch; do
+        [ -f "$tp" ] || continue
+        mv "$tp" "$PATCHES_DIR/"
+        restored+=("$(basename "$tp")")
+        info "已恢复: $(basename "$tp") → patches/"
+    done
+
+    say "已恢复 ${#restored[@]} 个 patch。重新应用全部..."
+
+    # revert + apply
+    cmd_revert > /dev/null 2>&1
+    rm -f "$STAMP_FILE"
+    git -C "$UPSTREAM_DIR" checkout -- . > /dev/null 2>&1
+    _validate_env
+
+    local sorted; sorted=($(_sorted_patches))
+    local failed_list=""
+    for sp in "${sorted[@]}"; do
+        local bn; bn="$(basename "$sp")"
+        # 用正向 check 判断是否已应用（比 _applied_ok 可靠）
+        if ! _can_apply_ok "$sp" > /dev/null 2>&1; then
+            info "[skip] $bn (已应用)"
+            continue
+        fi
+        if _apply_one "$sp" 2>/dev/null; then
+            info "[apply] $bn"
+        else
+            warn "应用失败: $bn"
+            failed_list="$failed_list $bn"
+        fi
+    done
+
+    if [ -n "$failed_list" ]; then
+        warn "以下 patch 无法 apply:$failed_list"
+        warn "这些 patch 可能依赖被修改的上下文，需要同样流程隔离更新。"
+    fi
+
+    # 更新 stamp
+    local all_p2; all_p2=($(_sorted_patches))
+    _write_stamp "${all_p2[@]}"
+
+    say "恢复完成"
+    cmd_verify
 }
 
 cmd_help() {
@@ -637,14 +931,23 @@ cmd_help() {
 
 子命令:
   apply     按顺序应用所有 patch 到 upstream/OONF
-            选项: --force  强制重新应用
+            选项: --force           强制重新应用
+                  --stop-after <N>  只应用到指定编号的 patch
   revert    按反向顺序回滚所有已应用的 patch
   status    查看每个 patch 的应用状态
             选项: --porcelain  机器可读格式
   create    从 upstream 未提交改动创建或更新 patch
             选项: --name <名称>  指定文件名 (自动编号)
-                  --force        跳过状态检查 + 覆盖已有文件
+                  --force        覆盖已有 patch / 新建时自动隔离（隔离失败则拒绝）
+  isolate   <patch名>  隔离冲突 patch 到 tmp/（同文件冲突时的安全流程）
+  restore   恢复被 isolate 移走的 patch 并全量验证
+            说明:
+            新建: 自动排除其他 patch 的文件，--force 自动隔离（失败则提示 isolate）
+            覆盖: 同文件冲突拒绝（提示 isolate 手动流程）
+            安全: 同文件不同区域 → isolate + create --force + restore
   verify    完整性验证：checksum、状态一致性、可应用性
+  isolate   <patch名>  隔离冲突 patch 到 tmp/，准备修改同文件 patch
+  restore   恢复被 isolate 移走的 patch 并全量验证
   help      显示本帮助
 
 说明:
@@ -652,6 +955,7 @@ cmd_help() {
   - 每个 patch 末尾包含 checksum，防止直接编辑
   - 新建补丁流程: apply → 改 upstream 源码 → create → verify
   - 修改补丁流程: apply → 改 upstream 源码 → create --force --name <已有补丁>
+  - 同文件冲突流程: isolate <目标patch> → 改源码 → create --force → restore
   - 切勿直接编辑 patches/ 目录下的 .patch 文件！
 EOF
 }
@@ -666,8 +970,10 @@ main() {
         apply)  cmd_apply "$@" ;;
         revert) cmd_revert "$@" ;;
         status) cmd_status "$@" ;;
-        create) cmd_create "$@" ;;
-        verify) cmd_verify "$@" ;;
+        create)  cmd_create "$@" ;;
+        verify)  cmd_verify "$@" ;;
+        isolate) cmd_isolate "$@" ;;
+        restore) cmd_restore "$@" ;;
         -h|--help|help) cmd_help ;;
         *) err "未知子命令: $cmd"; echo ""; cmd_help; exit 1 ;;
     esac
