@@ -11,19 +11,19 @@ PLATFORM="${1:-native}"
 
 case "$PLATFORM" in
     node)
-        BUILD_DIR="$PROJECT_DIR/build-node"
+        BUILD_DIR="$PROJECT_DIR/build/node"
         TOOLCHAIN_FILE="$TOOLCHAIN_DIR/t153-armv7.cmake"
         OUTPUT_DIR="$PROJECT_DIR/output/node"
         BUILD_TARGET="olsrd2_static"
         ;;
     gw)
-        BUILD_DIR="$PROJECT_DIR/build-gw"
+        BUILD_DIR="$PROJECT_DIR/build/gw"
         TOOLCHAIN_FILE="$TOOLCHAIN_DIR/rk3568-aarch64.cmake"
         OUTPUT_DIR="$PROJECT_DIR/output/gw"
         BUILD_TARGET="olsrd2_static"
         ;;
     native)
-        BUILD_DIR="$PROJECT_DIR/build-native"
+        BUILD_DIR="$PROJECT_DIR/build/native"
         TOOLCHAIN_FILE=""
         OUTPUT_DIR=""
         BUILD_TARGET=""
