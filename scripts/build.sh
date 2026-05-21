@@ -14,7 +14,7 @@ case "$PLATFORM" in
         BUILD_DIR="$PROJECT_DIR/build-node"
         TOOLCHAIN_FILE="$TOOLCHAIN_DIR/t153-armv7.cmake"
         OUTPUT_DIR="$PROJECT_DIR/output/node"
-        BUILD_TARGET=""
+        BUILD_TARGET="olsrd2_static"
         ;;
     gw)
         BUILD_DIR="$PROJECT_DIR/build-gw"
