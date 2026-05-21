@@ -55,3 +55,4 @@ index 67a38050..5f478dd1 100644
    abuf_puts(abuf, _appdata->versionstring_trailer);
  }
  
+# PATCH_CHECKSUM: d90f99d0152176469f1a2290d7f6c64b16d00b0e7604777976a8a687dad405ce

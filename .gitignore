@@ -5,4 +5,6 @@
 /toolchain/aarch64-linux-musl-cross/
 /toolchain/gcc-linaro-*/
 /version.cmake
+.patches-applied
 /deploy/subnets.conf
+/toolchain/arm-linux-musleabihf-cross
