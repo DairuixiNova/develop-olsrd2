@@ -36,17 +36,7 @@ esac
 
 # ---- Apply patches to upstream ----
 apply_patches() {
-    if [ -d "$PATCHES_DIR" ] && compgen -G "$PATCHES_DIR/*.patch" > /dev/null 2>&1; then
-        echo "[build] Applying patches..."
-        for patch in "$PATCHES_DIR"/*.patch; do
-            echo "  -> $(basename "$patch")"
-            git -C "$UPSTREAM_DIR" apply --whitespace=fix --check "$patch" 2>/dev/null \
-                && git -C "$UPSTREAM_DIR" apply --whitespace=fix "$patch" \
-                || echo "  (already applied, skipping)"
-        done
-    else
-        echo "[build] No patches to apply."
-    fi
+    "$SCRIPT_DIR/patch.sh" apply
 }
 
 # ---- Generate version info (before patches, to get clean state) ----
@@ -126,8 +116,7 @@ main() {
 
 # ---- Revert patches ----
 revert_patches() {
-    echo "[build] Reverting patches..."
-    git -C "$UPSTREAM_DIR" checkout -- . 2>/dev/null || true
+    "$SCRIPT_DIR/patch.sh" revert
 }
 
 main

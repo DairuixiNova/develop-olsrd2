@@ -461,6 +461,44 @@ cmd_verify() {
     fi
 }
 
+# 提取 patch 涉及的文件列表
+_patch_files() {
+    grep '^diff --git' "$1" 2>/dev/null | sed 's|diff --git a/||; s| b/.*||' || true
+}
+
+# 检查是否有其他 patch 和目标 patch 修改了同一文件
+# $1: 目标 patch 路径
+# $2: "all"    — 检查 patches/ 下所有 patch（新建模式）
+#     "applied"— 仅检查已应用的 patch（覆盖模式）
+# 返回: 0 无冲突, 1 有冲突 (冲突列表输出到 stdout)
+_check_file_conflict() {
+    local target="$1"
+    local mode="${2:-all}"
+    local target_files; target_files=$(_patch_files "$target")
+    [ -z "$target_files" ] && return 0
+
+    local all_patches
+    all_patches=($(_sorted_patches 2>/dev/null || true))
+    local has_conflict=false
+
+    for p in "${all_patches[@]}"; do
+        [ "$p" == "$target" ] && continue
+        # 覆盖模式：只检查已应用的 patch
+        [ "$mode" == "applied" ] && ! _applied_ok "$p" && continue
+
+        local p_files; p_files=$(_patch_files "$p")
+        for tf in $target_files; do
+            if echo "$p_files" | grep -qF "$tf"; then
+                echo "  $(basename "$p") 也修改了 $tf"
+                has_conflict=true
+                break
+            fi
+        done
+    done
+
+    $has_conflict && return 1 || return 0
+}
+
 cmd_create() {
     local patch_name=""
     local force=false
@@ -475,12 +513,12 @@ cmd_create() {
 
     _validate_env
 
-    # 检查是否有 patch 已应用
+    # 检查是否有 patch 已应用（新建模式不允许，--force 跳过）
     if ! $force; then
         local applied_list=""
-        local patches
-        patches=($(_sorted_patches 2>/dev/null || true))
-        for p in "${patches[@]}"; do
+        local all_patches
+        all_patches=($(_sorted_patches 2>/dev/null || true))
+        for p in "${all_patches[@]}"; do
             if _applied_ok "$p"; then
                 applied_list="$applied_list $(basename "$p")"
             fi
@@ -535,13 +573,44 @@ cmd_create() {
         next_num=$(($(ls "$PATCHES_DIR"/*.patch 2>/dev/null | wc -l || echo 0) + 1))
         final_name="$(printf '%03d' "$next_num")-${patch_name}"
     fi
-    # 确保 .patch 后缀
     [[ "$final_name" == *.patch ]] || final_name="${final_name}.patch"
 
     local output_path="$PATCHES_DIR/$final_name"
+    local is_overwrite=false
 
     if [ -f "$output_path" ]; then
-        die "文件已存在: $final_name。请使用不同的名称。"
+        if ! $force; then
+            die "文件已存在: $final_name。用 --force 覆盖已有 patch。"
+        fi
+        is_overwrite=true
+
+        # 检查文件冲突：仅检查已应用的 patch
+        local conflict_info; conflict_info=$(_check_file_conflict "$output_path" "applied" 2>&1) || {
+            die "目标 patch 与其他【已应用】的 patch 修改了同一文件：$final_name"$'\n'\
+                "$conflict_info"$'\n'\
+                "解决流程："$'\n'\
+                "  1. mv patches/<冲突patch> tmp/          # 临时移走冲突 patch"$'\n'\
+                "  2. ./scripts/patch.sh revert && ./scripts/patch.sh apply"$'\n'\
+                "  3. 修改 upstream/OONF/ 源码"$'\n'\
+                "  4. ./scripts/patch.sh create --name <本patch> --force"$'\n'\
+                "  5. mv tmp/<冲突patch> patches/          # 恢复冲突 patch"$'\n'\
+                "  6. ./scripts/patch.sh revert && ./scripts/patch.sh apply && ./scripts/patch.sh verify"
+        }
+
+        # 只 diff 目标 patch 涉及的文件
+        local target_files; target_files=$(_patch_files "$output_path")
+        if [ -n "$target_files" ]; then
+            local filtered_diff=""
+            while IFS= read -r f; do
+                [ -z "$f" ] && continue
+                filtered_diff+="$(git -C "$UPSTREAM_DIR" diff -- "$f" 2>/dev/null || true)"$'\n'
+            done <<< "$target_files"
+            diff_text="$(echo "$filtered_diff" | grep -v '^$' || true)"
+        fi
+    fi
+
+    if [ -z "$diff_text" ]; then
+        die "目标 patch 涉及的文件没有被修改。"
     fi
 
     # 写入 diff
@@ -554,6 +623,12 @@ cmd_create() {
 
     say "已创建 patch: $final_name"
     info "路径: $output_path"
+
+    # 更新状态文件
+    if $is_overwrite; then
+        local all_p; all_p=($(_sorted_patches))
+        _write_stamp "${all_p[@]}"
+    fi
 }
 
 cmd_help() {
@@ -566,16 +641,17 @@ cmd_help() {
   revert    按反向顺序回滚所有已应用的 patch
   status    查看每个 patch 的应用状态
             选项: --porcelain  机器可读格式
-  create    从 upstream 未提交改动创建新 patch
+  create    从 upstream 未提交改动创建或更新 patch
             选项: --name <名称>  指定文件名 (自动编号)
-                  --force        跳过状态检查
+                  --force        跳过状态检查 + 覆盖已有文件
   verify    完整性验证：checksum、状态一致性、可应用性
   help      显示本帮助
 
 说明:
   - 所有操作自动限定在 upstream/OONF 目录，从任意目录运行均安全
   - 每个 patch 末尾包含 checksum，防止直接编辑
-  - 正确修改流程: apply → 改 upstream 源码 → create → verify
+  - 新建补丁流程: apply → 改 upstream 源码 → create → verify
+  - 修改补丁流程: apply → 改 upstream 源码 → create --force --name <已有补丁>
   - 切勿直接编辑 patches/ 目录下的 .patch 文件！
 EOF
 }

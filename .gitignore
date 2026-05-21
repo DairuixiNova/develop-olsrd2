@@ -6,5 +6,6 @@
 /toolchain/gcc-linaro-*/
 /version.cmake
 .patches-applied
+/tmp/
 /deploy/subnets.conf
 /toolchain/arm-linux-musleabihf-cross
