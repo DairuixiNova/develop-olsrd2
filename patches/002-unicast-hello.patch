@@ -26,7 +26,7 @@ index dd1609e5..e47cd979 100644
  
  static struct cfg_schema_section _interface_section = {
 diff --git a/src/nhdp/nhdp/nhdp_writer.c b/src/nhdp/nhdp/nhdp_writer.c
-index 0c702a8b..0f1da48f 100644
+index 0c702a8b..c184a17a 100644
 --- a/src/nhdp/nhdp/nhdp_writer.c
 +++ b/src/nhdp/nhdp/nhdp_writer.c
 @@ -98,6 +98,7 @@ static struct oonf_rfc5444_protocol *_protocol;
@@ -126,4 +126,20 @@ index 0c702a8b..0f1da48f 100644
    }
  
    /* get originator */
-# PATCH_CHECKSUM: 058ec5263d019b1ed03a9c68a2dcf7553e288fa1104880b55ea75b81f1727aae
+@@ -255,8 +298,13 @@ _cb_addMessageTLVs(struct rfc5444_writer *writer) {
+ 
+   target = oonf_rfc5444_get_target_from_writer(writer);
+ 
+-  OONF_ASSERT(target == target->interface->multicast4 || target == target->interface->multicast6,
+-                LOG_NHDP_W, "target for NHDP is no interface multicast: %s", netaddr_to_string(&buf, &target->dst));
++  if (target != target->interface->multicast4 && target != target->interface->multicast6) {
++    if (!_nhdp_if || (!_nhdp_if->unicast_hello
++        && !nhdp_interface_get_if_listener(_nhdp_if)->data->flags.pointtopoint)) {
++      OONF_DEBUG(LOG_NHDP_W, "target for NHDP is no interface multicast: %s",
++        netaddr_to_string(&buf, &target->dst));
++    }
++  }
+ 
+   itime_encoded = rfc5497_timetlv_encode(_nhdp_if->refresh_interval);
+   vtime_encoded = rfc5497_timetlv_encode(_nhdp_if->h_hold_time);
+# PATCH_CHECKSUM: 1fceee3f2f597c57554410d29a8bb624bae68d3cfdaaa538f206dddb38aff5e9
