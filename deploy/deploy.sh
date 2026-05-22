@@ -399,10 +399,12 @@ start_service() {
         fi
         echo \"olsrd2 已启动 (PID: \$PID)\"
 
-        # Remove DHCP default routes, let olsrd2 handle routing
-        ip route show default | grep dhcp | while read r; do
-            ip route del \$r 2>/dev/null && echo \"已删DHCP默认路由\"
-        done
+        if [ \"$MODE\" != \"gw\" ]; then
+            # Remove DHCP default routes on node, let olsrd2 handle routing
+            ip route show default | grep dhcp | while read r; do
+                ip route del \$r 2>/dev/null && echo \"已删DHCP默认路由\"
+            done
+        fi
     "
 }
 
