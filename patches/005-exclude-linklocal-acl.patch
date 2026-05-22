@@ -1,0 +1,22 @@
+diff --git a/src/base/os_linux/os_interface_linux.c b/src/base/os_linux/os_interface_linux.c
+index bade2e52..e442d985 100644
+--- a/src/base/os_linux/os_interface_linux.c
++++ b/src/base/os_linux/os_interface_linux.c
+@@ -1114,6 +1114,16 @@ _address_parse_nlmsg(const char *ifname, struct nlmsghdr *msg) {
+     }
+   }
+ 
++  /* 跳过 169.254.0.0/16 link-local 地址
++   * 内核 IPv4LL (RFC3927) 自动分配, 不应被路由协议使用 */
++  if (!netaddr_is_unspec(&ifa_local)) {
++    struct netaddr_str nbuf;
++    netaddr_to_string(&nbuf, &ifa_local);
++    if (strncmp(nbuf.buf, "169.254.", 8) == 0) {
++      return;
++    }
++  }
++
+   if (!netaddr_is_unspec(&ifa_local)) {
+     if (msg->nlmsg_type == RTM_NEWADDR) {
+       _add_address(ifdata, &ifa_local, false);
+# PATCH_CHECKSUM: 43642e258d2ff01c645dcd3c28b7f755a4aec5e16bfb9d0aa37fa7a785f6b853

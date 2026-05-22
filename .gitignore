@@ -8,5 +8,6 @@
 .patches-applied
 /tmp/
 /deploy/subnets.conf
+/deploy/deploy.conf
 /toolchain/arm-linux-musleabihf-cross
 __pycache__/

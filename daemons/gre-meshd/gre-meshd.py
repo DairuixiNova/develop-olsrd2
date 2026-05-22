@@ -38,6 +38,8 @@ ORIGINATOR_PREFIX = "10.255."  # 节点 originator 前缀
 WAPI_SUBNET = IPv4Network("192.168.10.0/24")  # WAPI AP 骨干网
 GW_ORIGINATOR_OCTET = 2    # GW 的 originator 末位 (10.255.0.2)
 
+DOWNLINK_CONF = "/etc/gre-meshd-downlink"  # 下行口配置文件 (格式: eth0=10.0.0.1/24)
+
 # ============================================================
 # 数据结构
 # ============================================================
@@ -566,6 +568,163 @@ def setup_tcp_cc():
         log_info("TCP CC: CUBIC (BBR not available)")
 
 # ============================================================
+# 下行口配置
+# ============================================================
+def _persist_iface_stanza(iface, ip, prefix):
+    """幂等写入 /etc/network/interfaces"""
+    try:
+        with open("/etc/network/interfaces") as f:
+            content = f.read()
+    except FileNotFoundError:
+        content = ""
+
+    if f"iface {iface} inet static" in content:
+        log_info("%s already in /etc/network/interfaces, skip", iface)
+        return
+
+    mask = str(IPv4Network(f"0.0.0.0/{prefix}").netmask)
+    stanza = f"""
+
+auto {iface}
+iface {iface} inet static
+    address {ip}
+    netmask {mask}
+"""
+    try:
+        with open("/etc/network/interfaces", "a") as f:
+            f.write(stanza)
+        log_info("persisted %s to /etc/network/interfaces", iface)
+    except OSError as e:
+        log_warn("write /etc/network/interfaces failed: %s", e)
+
+
+def setup_downlink():
+    """配置下行口
+
+    从 /etc/gre-meshd-downlink 读取配置 (格式: eth0=10.0.0.1/24),
+    无配置文件则跳过 (GW 不需要下行口, 不创建此文件即可)。包括:
+    0. 删除 dummy0 黑洞接口 (干扰默认路由)
+    1. 配置 IP 并持久化到 /etc/network/interfaces
+    2. 删除 169.254 link-local 地址 (避免干扰 NHDP)
+    3. 确保 dnsmasq 运行
+    4. 在 dhcpcd.conf 中 deny downlink 接口, 防止 IPv4LL
+    """
+    # 0. 删除 dummy0 (黑洞接口, 会生成错误的默认路由)
+    run(["ip", "link", "del", "dummy0"])
+
+    try:
+        with open(DOWNLINK_CONF) as f:
+            line = f.read().strip()
+    except FileNotFoundError:
+        return
+
+    m = re.match(r'^(\S+)=(\d+\.\d+\.\d+\.\d+)/(\d+)$', line)
+    if not m:
+        log_warn("invalid downlink config: %s", line)
+        return
+
+    iface = m.group(1)
+    ip = m.group(2)
+    prefix = m.group(3)
+
+    log_info("setting up downlink: %s %s/%s", iface, ip, prefix)
+
+    # 1. 配置 IP
+    ok, out, _ = run(["ip", "-4", "addr", "show", "dev", iface])
+    if ok and f"{ip}/{prefix}" in out:
+        log_info("downlink %s already configured, skip", iface)
+    else:
+        # 清除旧的非 link-local 地址
+        if ok:
+            for old_ip in re.findall(r'inet\s+(\d+\.\d+\.\d+\.\d+/\d+)', out):
+                if not old_ip.startswith("169.254."):
+                    run(["ip", "addr", "del", old_ip, "dev", iface])
+        ok, _, err = run(["ip", "addr", "add", f"{ip}/{prefix}", "dev", iface])
+        if not ok:
+            log_error("failed to set %s IP: %s", iface, err)
+            return
+        _persist_iface_stanza(iface, ip, prefix)
+
+    # 2. 删除 169.254 link-local 地址
+    ok, out, _ = run(["ip", "-4", "addr", "show", "dev", iface])
+    if ok:
+        for link_local in re.findall(r'inet\s+(169\.254\.\d+\.\d+)/\d+', out):
+            run(["ip", "addr", "del", f"{link_local}/16", "dev", iface])
+            log_info("removed link-local %s from %s", link_local, iface)
+
+    # 3. 确保 dnsmasq 运行
+    ok, out, _ = run_sh("pgrep -x dnsmasq")
+    if ok and out.strip():
+        log_info("dnsmasq already running")
+    else:
+        ok, _, _ = run_sh("systemctl start dnsmasq 2>/dev/null || dnsmasq")
+        if ok:
+            log_info("dnsmasq started")
+        else:
+            log_warn("dnsmasq start failed")
+
+    # 4. 在 dhcpcd.conf 中 deny downlink 接口, 防止 IPv4LL 分配 169.254
+    deny_rule = f"denyinterfaces {iface}"
+    ok, out, _ = run_sh("cat /etc/dhcpcd.conf 2>/dev/null")
+    if ok and deny_rule not in out:
+        run_sh(f"echo '{deny_rule}' >> /etc/dhcpcd.conf")
+        run_sh("killall dhcpcd 2>/dev/null; dhcpcd")
+        log_info("dhcpcd: added %s, restarted", deny_rule)
+
+# ============================================================
+# dhcpcd.conf 修复
+# ============================================================
+def fix_dhcpcd_config():
+    """检查并修复 dhcpcd 配置
+
+    添加 noipv4ll 抑制 dhcpcd 的 IPv4LL 行为 (内核仍可能生成,
+    C patch 在 OS 层额外过滤)。清理残留的 169.254 地址和旧租约后
+    重启 dhcpcd, 确保每个接口只有一个干净租约。
+    """
+    conf = "/etc/dhcpcd.conf"
+    try:
+        with open(conf) as f:
+            content = f.read()
+    except FileNotFoundError:
+        return
+
+    need_restart = False
+
+    # 添加 noipv4ll (抑制 dhcpcd 自身的 IPv4LL)
+    if "noipv4ll" not in content:
+        content += "\nnoipv4ll\n"
+        log_info("dhcpcd.conf: added noipv4ll")
+        need_restart = True
+
+    if need_restart:
+        try:
+            with open(conf, "w") as f:
+                f.write(content)
+        except OSError:
+            log_warn("failed to write %s", conf)
+
+    # 清理 169.254 地址 + 旧租约 + 重启 dhcpcd
+    ok, out, _ = run(["ip", "-4", "addr", "show"])
+    has_linklocal = False
+    if ok:
+        current_iface = None
+        for line in out.splitlines():
+            m = re.match(r'^\d+:\s+(\S+):', line)
+            if m:
+                current_iface = m.group(1)
+                continue
+            m = re.search(r'inet\s+(169\.254\.\d+\.\d+)', line)
+            if m and current_iface:
+                run(["ip", "addr", "del", f"{m.group(1)}/16",
+                     "dev", current_iface])
+                has_linklocal = True
+
+    if need_restart or has_linklocal:
+        run_sh("killall dhcpcd 2>/dev/null; sleep 1; "
+               "rm -f /var/lib/dhcpcd/*.lease; dhcpcd")
+        log_info("dhcpcd restarted")
+
+# ============================================================
 # 主循环
 # ============================================================
 should_exit = False
@@ -593,6 +752,12 @@ def main_loop():
 
     # 配置 TCP CC
     setup_tcp_cc()
+
+    # 修复 dhcpcd.conf
+    fix_dhcpcd_config()
+
+    # 配置下行口
+    setup_downlink()
 
     # 启动恢复
     known_tunnels = scan_existing_tunnels(local_originator)
