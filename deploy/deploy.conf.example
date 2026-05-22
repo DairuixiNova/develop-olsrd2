@@ -1,0 +1,22 @@
+# olsrd2 部署配置文件
+# 复制为 deploy.conf 并修改 GW 连接信息以匹配实际环境:
+#   cp deploy/deploy.conf.example deploy/deploy.conf
+#
+# 部署用法:
+#   ./deploy/deploy.sh gw                          # 部署 GW
+#   ./deploy/deploy.sh node --ip 192.168.10.194    # 部署 L2 (GW→WAPI 直连)
+#   ./deploy/deploy.sh node --ip 10.0.0.110 \      # 部署 L3+ (通过跳板)
+#       --subnet 10.0.2.0/24 --via root@192.168.10.194
+#
+# 选项:
+#   --ip      目标 IP
+#   --user    SSH 用户名 (默认 root)
+#   --pass    SSH 密码
+#   --subnet  下行子网 (自动分配或手动指定)
+#   --via     GW→VIA→TARGET 跳板, L3+ 首次部署必需
+#   --dry-run 仅显示操作不执行
+
+# Gateway (RK3568) 连接信息
+GW_IP=172.30.154.63
+GW_USER=cat
+GW_PASS=temppwd

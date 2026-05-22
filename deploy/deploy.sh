@@ -1,20 +1,29 @@
 #!/usr/bin/env bash
 # olsrd2 一键部署脚本
 #
-# 用法:
-#   ./deploy/deploy.sh gw    [--ip 192.168.10.1]      部署 Gateway (RK3568)
-#   ./deploy/deploy.sh node  [--ip 192.168.10.129]    部署 Mesh 节点 (T153)
-#   ./deploy/deploy.sh node  --ip 192.168.10.130      部署指定 IP 的节点
+# 部署顺序 (拓扑: GW → 所有 mesh 节点, 星型):
+#   1. ./deploy/deploy.sh gw                        # 先部署 GW
+#   2. ./deploy/deploy.sh node --ip 192.168.10.194  # L2/L2B (GW→WAPI 直连)
+#   3. ./deploy/deploy.sh node --ip 10.0.0.109     # L3+ (GW→mesh, 需 mesh 已建立)
 #
-# 拓扑:
-#   GW  (RK3568):       eth0 管理网 (WAPI AP), eth1 WAN → lan_import
-#   L2  (T153):         eth0 下行 AP, eth1 上行 STA
-#   L3+ (T153):         eth0 下行 AP, eth1/eth2 双上行 STA
+# 非 GW 节点统一通过 GW 作为跳板 (deploy.conf 中配置 GW 连接信息)。
+# GW 可通过 WAPI AP (192.168.10.x) 或 mesh 路由 (10.x.x.x) 到达目标。
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+
+# ---- 加载 GW 配置 ----
+DEPLOY_CONF="$SCRIPT_DIR/deploy.conf"
+if [ -f "$DEPLOY_CONF" ]; then
+    source "$DEPLOY_CONF"
+else
+    echo "[deploy] 警告: 未找到 $DEPLOY_CONF, 使用默认值"
+    GW_IP="${GW_IP:-172.30.154.63}"
+    GW_USER="${GW_USER:-cat}"
+    GW_PASS="${GW_PASS:-temppwd}"
+fi
 
 print_usage() {
     echo "用法: $0 <gw|node> [--ip <ip>] [--user <user>] [--pass <pass>] [--dry-run]"
@@ -26,6 +35,7 @@ print_usage() {
     echo "  --ip      目标 IP (覆盖默认值)"
     echo "  --user    SSH 用户名"
     echo "  --pass    SSH 密码"
+    echo "  --via     GW→VIA→TARGET 链路, L3+首次部署用: --via root@192.168.10.194"
     echo "  --dry-run 仅显示操作，不执行"
     exit 1
 }
@@ -37,6 +47,7 @@ TARGET_USER=""
 TARGET_PASS=""
 DRY_RUN=false
 SUBNET=""
+VIA_HOST=""  # L3+ 首次部署: GW→VIA→TARGET (如 root@192.168.10.194)
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -60,6 +71,10 @@ while [[ $# -gt 0 ]]; do
             SUBNET="$2"
             shift 2
             ;;
+        --via)
+            VIA_HOST="$2"
+            shift 2
+            ;;
         --dry-run)
             DRY_RUN=true
             shift
@@ -81,23 +96,23 @@ fi
 # ---- 默认值 ----
 if [ -z "$TARGET_IP" ]; then
     if [ "$MODE" = "gw" ]; then
-        TARGET_IP="192.168.10.1"
+        TARGET_IP="$GW_IP"
     else
         TARGET_IP="192.168.10.129"
     fi
 fi
 
 if [ -z "$TARGET_USER" ]; then
-    if [ "$TARGET_IP" = "192.168.10.1" ]; then
-        TARGET_USER="cat"
+    if [ "$MODE" = "gw" ]; then
+        TARGET_USER="$GW_USER"
     else
         TARGET_USER="root"
     fi
 fi
 
 if [ -z "$TARGET_PASS" ]; then
-    if [ "$TARGET_IP" = "192.168.10.1" ]; then
-        TARGET_PASS="temppwd"
+    if [ "$MODE" = "gw" ]; then
+        TARGET_PASS="$GW_PASS"
     else
         TARGET_PASS=""
     fi
@@ -159,7 +174,7 @@ save_subnet() {
     fi
     if grep -q "^$TARGET_IP " "$SUBNET_CONF" 2>/dev/null; then
         # Update existing
-        sed -i "s/^$TARGET_IP .*/$TARGET_IP node $SUBNET $MODE/" "$SUBNET_CONF"
+        sed -i "s|^$TARGET_IP .*|$TARGET_IP node $SUBNET $MODE|" "$SUBNET_CONF"
     else
         echo "$TARGET_IP node $SUBNET" >> "$SUBNET_CONF"
     fi
@@ -222,143 +237,58 @@ EOF
     say "下行已配置: $net_ip/${SUBNET#*/}, DHCP ${a}.${b}.${c}.100-200"
 }
 
-# ---- GRE 隧道自动配置 ----
-# GW: 对所有对称邻居建 GRE 隧道 (所有链路都经过 WAPI AP，需封装)
-# Node: 仅在 WAPI STA 链路 (10.0.x.x) 上建隧道，192.168.10.x 直连 WAPI AP 不需要
-configure_tunnels() {
-    say "配置 GRE 隧道..."
-    do_ssh "
-        # Wait for NHDP convergence
-        for i in \$(seq 1 10); do
-            count=\$( (echo /nhdpinfo link; sleep 0.5) | nc 127.0.0.1 2009 2>/dev/null | grep -c symmetric )
-            [ \"\$count\" -gt 0 ] && break
-            sleep 3
-        done
-
-        # 1. Clean old IPIP and long-name GRE tunnels (migration)
-        for oldtun in \$(ip link show type ipip 2>/dev/null | grep -oE 't_ip[^:@ ]+'); do
-            ip link del \$oldtun 2>/dev/null && echo \"清理旧IPIP隧道: \$oldtun\"
-        done
-        for oldtun in \$(ip link show type gre 2>/dev/null | grep -oE 't_gre[^:@ ]+'); do
-            ip link del \$oldtun 2>/dev/null && echo \"清理旧GRE隧道: \$oldtun\"
-        done
-
-        # 2. Clean stale tgre* tunnels whose remote is no longer a symmetric neighbor
-        for oldtun in \$(ip link show type gre 2>/dev/null | grep -oE 'tgre[[:digit:]]+'); do
-            remote=\$(ip tunnel show \$oldtun 2>/dev/null | grep -oE 'remote [0-9.]+' | awk '{print \$2}')
-            if [ -z \"\$remote\" ]; then
-                ip link del \$oldtun 2>/dev/null && echo \"清理无效隧道: \$oldtun\"
-                continue
-            fi
-            if ! (echo /nhdpinfo link; sleep 0.3) | nc 127.0.0.1 2009 2>/dev/null | \
-                awk '\$8==\"symmetric\" && \$2==\"'\$remote'\" {found=1} END{exit found?0:1}'; then
-                ip link del \$oldtun 2>/dev/null && echo \"清理旧隧道: \$oldtun (remote \$remote gone)\"
-            fi
-        done
-
-        # 3. Scan symmetric neighbors, create GRE tunnels
-        local_nr=0
-        (echo /nhdpinfo link; sleep 0.5) | nc 127.0.0.1 2009 2>/dev/null | while read -r line; do
-            iface=\$(echo \"\$line\" | awk '{print \$1}')
-            neighbor_ip=\$(echo \"\$line\" | awk '{print \$2}')
-            status=\$(echo \"\$line\" | awk '{print \$8}')
-
-            [ \"\$status\" != \"symmetric\" ] && continue
-            [ -z \"\$neighbor_ip\" ] && continue
-            [ \"\$neighbor_ip\" = \"-\" ] && continue
-            echo \"\$neighbor_ip\" | grep -qE ':' && continue
-            echo \"\$neighbor_ip\" | grep -qE '^169\.254\.' && continue
-            echo \"\$iface\" | grep -q \"^tgre\" && continue
-            echo \"\$iface\" | grep -q \"^t_\" && continue
-
-            # Get the best local IP on this iface (prefer 192.168.10.x, then non-link-local)
-            our_ip=\$(ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v 169.254 | grep -oE '192\.168\.[0-9]+\.[0-9]+' | head -1)
-            [ -z \"\$our_ip\" ] && our_ip=\$(ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v 169.254 | awk '{print \$2}' | head -1 | cut -d/ -f1)
-            [ -z \"\$our_ip\" ] && continue
-
-            local_nr=\$((local_nr + 1))
-
-            # Check if a tunnel to this neighbor already exists
-            if ip tunnel show type gre 2>/dev/null | grep -q \"remote \$neighbor_ip\"; then
-                continue
-            fi
-
-            tun_name=\"tgre\$local_nr\"
-            tun_ip=\$((local_nr * 4 - 3))
-
-            if ! ip link show \$tun_name >/dev/null 2>&1; then
-                ip tunnel add \$tun_name mode gre remote \$neighbor_ip local \$our_ip ttl 64
-                ip link set \$tun_name up
-                ip addr add 10.255.0.\$tun_ip/30 dev \$tun_name 2>/dev/null
-                echo \"新建GRE隧道: \$tun_name (\$our_ip -> \$neighbor_ip) IP:10.255.0.\$tun_ip/30\"
-            fi
-        done
-
-        # 4. Hot-add GRE tunnels (003补丁v2已修复), then persist config
-        #    Remove physical STA ifaces to prevent OLSR preferring WAPI AP paths
-        for tun in \$(ip link show type gre 2>/dev/null | grep -oE 'tgre[[:digit:]]+'); do
-            (echo /add_iface \$tun; sleep 0.3) | nc 127.0.0.1 2009 2>/dev/null
-            echo \"热添加: \$tun\"
-        done
-
-        # Rewrite config for persistence (GRE-only, no physical STA)
-        if [ \"$MODE\" = \"gw\" ]; then
-            printf '[interface=%s]\\n' \$(ip link show type gre 2>/dev/null | grep -oE 'tgre[[:digit:]]+') > $REMOTE_CONF.tmp
-            cat >> $REMOTE_CONF.tmp << EOF
-
-[lan_import=wan]
-    interface eth1
-EOF
-        else
-            cat > $REMOTE_CONF.tmp << EOF
-[interface=lo]
-[interface=eth0]
-EOF
-            for tun in \$(ip link show type gre 2>/dev/null | grep -oE 'tgre[[:digit:]]+'); do
-                echo \"[interface=\$tun]\" >> $REMOTE_CONF.tmp
-            done
-            cat >> $REMOTE_CONF.tmp << EOF
-
-[lan_import=downlink]
-    interface eth0
-EOF
-        fi
-
-        if ! diff $REMOTE_CONF $REMOTE_CONF.tmp >/dev/null 2>&1; then
-            mv $REMOTE_CONF.tmp $REMOTE_CONF
-            echo \"=== 新配置 (纯GRE模式) ===\"
-            cat $REMOTE_CONF
-            killall olsrd2 2>/dev/null || true
-            sleep 1
-            rm -f /var/run/OLSRd2.lock 2>/dev/null || true
-            nohup $REMOTE_BIN -l $REMOTE_CONF > /var/log/olsrd2.log 2>&1 &
-            sleep 4
-            echo \"olsrd2 restarted (纯GRE), PID: \$(pidof olsrd2)\"
-        else
-            rm -f $REMOTE_CONF.tmp
-            echo \"配置未变化，跳过重启\"
-        fi
-    " 2>&1 || true
-    say "GRE 隧道配置完成"
-}
-
 # ---- SSH 辅助 ----
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5"
 
+_ssh_cmd() {
+    # GW: 直连. Node: GW 单跳 -J
+    if [ "$MODE" = "gw" ]; then
+        echo "sshpass -p $TARGET_PASS ssh -T -n $SSH_OPTS ${TARGET_USER}@${TARGET_IP}"
+    else
+        echo "sshpass -p $GW_PASS ssh -T -n $SSH_OPTS -J ${GW_USER}@${GW_IP} ${TARGET_USER}@${TARGET_IP}"
+    fi
+}
+
+_scp_cmd() {
+    if [ "$MODE" = "gw" ]; then
+        echo "sshpass -p $TARGET_PASS scp $SSH_OPTS"
+    else
+        echo "sshpass -p $GW_PASS scp $SSH_OPTS -o ProxyJump=${GW_USER}@${GW_IP}"
+    fi
+}
+
 do_ssh() {
+    if [ -n "$VIA_HOST" ]; then
+        # GW → VIA → TARGET: cat 管道直接传命令, 比 base64 更可靠
+        echo "$1" | sshpass -p "$GW_PASS" ssh -T $SSH_OPTS "${GW_USER}@${GW_IP}" \
+            "cat | ssh -T $SSH_OPTS -J $VIA_HOST ${TARGET_USER}@${TARGET_IP} sh"
+        return
+    fi
+    local ssh_cmd
+    ssh_cmd=$(_ssh_cmd)
     if [ -n "$SUDO" ]; then
-        # Use base64 to avoid nested quoting hell with sudo sh -c
         local encoded
         encoded=$(echo "$1" | base64 -w0)
-        sshpass -p "$TARGET_PASS" ssh $SSH_OPTS "${TARGET_USER}@${TARGET_IP}" \
-            "echo $encoded | base64 -d | sudo sh"
+        $ssh_cmd "echo $encoded | base64 -d | sudo sh"
     else
-        sshpass -p "$TARGET_PASS" ssh $SSH_OPTS "${TARGET_USER}@${TARGET_IP}" "$@"
+        $ssh_cmd "$@"
     fi
 }
 
 do_scp() {
-    sshpass -p "$TARGET_PASS" scp $SSH_OPTS "$@"
+    if [ -n "$VIA_HOST" ]; then
+        # VIA 模式: 管道传文件. 提取 dst 中的远程路径 (user@host:path → path)
+        local src="$1" remote="${2#*:}"
+        say "    管道传输: \$(basename "$src") → $remote"
+        local remote_dir
+        remote_dir="$(dirname "$remote")"
+        sshpass -p "$GW_PASS" ssh -T $SSH_OPTS "${GW_USER}@${GW_IP}" \
+            "cat | sshpass -p '' ssh -T $SSH_OPTS -J $VIA_HOST ${TARGET_USER}@${TARGET_IP} \"mkdir -p $remote_dir && cat > $remote\"" < "$src"
+    else
+        local scp_cmd
+        scp_cmd=$(_scp_cmd)
+        $scp_cmd "$@"
+    fi
 }
 
 say() { echo -e "\033[1;32m[deploy]\033[0m $*"; }
@@ -390,10 +320,11 @@ check_connectivity() {
 stop_old_service() {
     say "停止旧 olsrd/olsrd2 进程..."
     do_ssh "
-        killall olsrd  2>/dev/null || true
-        killall olsrd2 2>/dev/null || true
-        sleep 1
-        pidof olsrd olsrd2 2>/dev/null && echo '(still running!)' || echo '(stopped)'
+        killall -9 olsrd  2>/dev/null || true
+        killall -9 olsrd2 2>/dev/null || true
+        killall -9 python3 2>/dev/null || true
+        sleep 2
+        pidof olsrd olsrd2 python3 2>/dev/null && echo '(still running!)' || echo '(stopped)'
     " || true
 }
 
@@ -420,7 +351,7 @@ remove_auto_start() {
 
 deploy_files() {
     say "创建远程目录..."
-    do_ssh "mkdir -p $REMOTE_TMP /etc/olsrd2 && chmod 777 $REMOTE_TMP"
+    do_ssh "mkdir -p $REMOTE_TMP /etc/olsrd2 && chmod 777 $REMOTE_TMP 2>/dev/null || true"
 
     say "上传文件..."
     do_scp "$BIN_PATH" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2"
@@ -447,10 +378,15 @@ deploy_files() {
 start_service() {
     say "启动 olsrd2 ($MODE 模式)..."
     do_ssh "
-        killall olsrd2 2>/dev/null || true
-        sleep 1
+        killall -9 olsrd2 python3 2>/dev/null || true
+        sleep 2
 
         rm -f /var/run/OLSRd2.lock 2>/dev/null || true
+
+        # 清理旧 GRE 隧道, 确保 gre-meshd 全新启动
+        ip link show 2>/dev/null | grep -oE 'tgre[0-9]+' | while read t; do
+            ip link del \$t 2>/dev/null && echo \"旧隧道 \$t 已删除\"
+        done
 
         nohup $REMOTE_BIN -l $REMOTE_CONF > /var/log/olsrd2.log 2>&1 &
         sleep 4
@@ -471,6 +407,42 @@ start_service() {
 }
 
 # ---- 主流程 ----
+deploy_gre_meshd() {
+    local gre_meshd_py="$PROJECT_DIR/daemons/gre-meshd/gre-meshd.py"
+    local gre_meshd_service="$PROJECT_DIR/daemons/gre-meshd/gre-meshd.service"
+
+    say "部署 gre-meshd..."
+    # 先传到 /tmp, 再 sudo cp (GW 的 /usr/sbin 需要 sudo)
+    do_scp "$gre_meshd_py" "${TARGET_USER}@${TARGET_IP}:/tmp/gre-meshd"
+    if [ -f "$gre_meshd_service" ]; then
+        do_scp "$gre_meshd_service" "${TARGET_USER}@${TARGET_IP}:/tmp/gre-meshd.service" || true
+    fi
+
+    if [ "$MODE" = "gw" ]; then
+        do_ssh "
+            sudo cp /tmp/gre-meshd /usr/sbin/gre-meshd
+            sudo chmod +x /usr/sbin/gre-meshd
+            killall python3 2>/dev/null || true; sleep 1
+            sudo python3 /usr/sbin/gre-meshd > /dev/null 2>&1 &
+            sleep 2
+            echo \"gre-meshd PID: \$(pidof python3 2>/dev/null || echo 'pending')\"
+        "
+    else
+        local downlink_ip="${SUBNET%.0/24}.1"
+        do_ssh "
+            cp /tmp/gre-meshd /usr/sbin/gre-meshd
+            chmod +x /usr/sbin/gre-meshd
+            echo \"eth0=$downlink_ip/24\" > /etc/gre-meshd-downlink
+            echo 'gre-meshd downlink: eth0=$downlink_ip/24'
+            killall python3 2>/dev/null || true; sleep 1
+            python3 /usr/sbin/gre-meshd > /dev/null 2>&1 &
+            sleep 2
+            echo \"gre-meshd PID: \$(pidof python3 2>/dev/null || echo 'pending')\"
+        "
+    fi
+    say "gre-meshd 部署完成"
+}
+
 main() {
     echo ""
     say "============================================"
@@ -492,7 +464,7 @@ main() {
     deploy_files
     configure_downlink
     start_service
-    configure_tunnels
+    deploy_gre_meshd
     save_subnet
 
     echo ""
