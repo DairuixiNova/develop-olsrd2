@@ -93,8 +93,37 @@ collect_output() {
             mv "$OUTPUT_DIR/olsrd2_static" "$OUTPUT_DIR/olsrd2"
             echo "'olsrd2_static' -> 'olsrd2'"
         fi
+        build_go_binary
         echo "[build] Output: $OUTPUT_DIR"
     fi
+}
+
+# ---- Build Go binary (gre-meshd) ----
+build_go_binary() {
+    [ -n "$OUTPUT_DIR" ] || return 0
+
+    local go_src="$PROJECT_DIR/daemons/gre-meshd/gre-meshd.go"
+    [ -f "$go_src" ] || return 0
+
+    local goos="linux"
+    local goarch=""
+    local goarm=""
+
+    case "$PLATFORM" in
+        gw)   goarch="arm64" ;;
+        node) goarch="arm"; goarm="7" ;;
+    esac
+
+    echo "[build] Building gre-meshd (Go) for $PLATFORM ($goarch)..."
+    (
+        cd "$PROJECT_DIR/daemons/gre-meshd"
+        export CGO_ENABLED=0
+        export GOOS="$goos"
+        export GOARCH="$goarch"
+        [ -n "$goarm" ] && export GOARM="$goarm"
+        go build -ldflags="-s -w" -o "$OUTPUT_DIR/gre-meshd" .
+    )
+    echo "[build] gre-meshd: $(du -h "$OUTPUT_DIR/gre-meshd" | cut -f1)"
 }
 
 # ---- Main ----

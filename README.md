@@ -38,14 +38,26 @@ OLSRv2 路由协议嵌入式部署，基于 OONF 框架。
 ├── upstream/OONF/     # 上游源码 (git submodule)
 ├── patches/           # 自定义补丁 (.patch)，含 checksum 防篡改
 ├── toolchain/         # 交叉编译 CMake 工具链
+├── daemons/
+│   └── gre-meshd/     # GRE 隧道自动管理 (Go)
 ├── deploy/            # 部署脚本及配置
-│   └── config/        # gw / node 配置文件
+│   ├── config/        # gw / node 配置文件
+│   └── deploy.sh      # 一键部署
 ├── scripts/
-│   ├── build.sh       # 构建脚本
+│   ├── build.sh       # 构建脚本 (含 Go 编译)
 │   └── patch.sh       # 补丁管理工具
 ├── CMakeLists.txt     # 顶层构建入口
 └── output/            # 编译产物（自动生成）
 ```
+
+## GRE 隧道管理 (gre-meshd)
+
+Go 实现的守护进程，每 2s 轮询 olsrd2 NHDP JSON API，自动为 symmetric 邻居创建/删除 GRE 隧道。隧道 IP 基于 originator 用 Szudzik 配对函数确定性分配 /31 子网。
+
+- 自动检测下行口并配置 IP/dnsmasq/dhcpcd (`/etc/gre-meshd-downlink`)
+- 启动时修复 dhcpcd.conf (noipv4ll) + 清理 169.254 地址
+- 周期性复检 originator，处理 olsrd2 冷启动滞后
+- 信号优雅退出，SIGTERM 触发隧道清理
 
 ## 首次克隆
 
@@ -89,9 +101,10 @@ git submodule update --remote upstream/OONF
 | 补丁 | 说明 |
 |------|------|
 | `001-version-from-build.patch` | 从预生成的 version.cmake 加载版本号，支持 `/` 字符的 SOVERSION |
-| `002-unicast-hello.patch` | NHDP Hello 单播支持：P2P 接口强制单播，已知邻居单播发送，冷启动组播回退 |
+| `002-unicast-hello.patch` | NHDP Hello 单播支持：P2P 接口强制单播，已知邻居单播发送，冷启动组播回退，兼容缺陷 WAPI AP 的组播过滤 |
 | `003-hot-iface.patch` | 接口热添加/热删除：telnet `/add_iface` `/del_iface`，通过 cfg 配置系统运行时接口管理 |
 | `004-accept-unicast-ptp.patch` | P2P 接口单播包 metric 计算修复：pointtopoint flag + unicast_hello 兜底检查 |
+| `005-exclude-linklocal-acl.patch` | OS 层过滤 169.254.0.0/16 link-local 地址，防止内核 IPv4LL 地址干扰 olsrd2 socket 绑定 |
 
 ## 接口热添加/热删除
 
@@ -177,10 +190,3 @@ unicast_hello   true
 
 `isolate` 会将冲突的 patch 移到 `tmp/`（已 gitignore），`restore` 恢复并重新 apply 全部。如果 `restore` 时报 warn（patch 无法 apply），说明修改区域有重叠，需要同样流程更新冲突的 patch。
 
-### 限制与约束
-
-1. **禁止直接编辑 `.patch` 文件**：checksum 会拦截，必须先 `apply` → 改 upstream 源码 → `create` 重新生成
-2. **禁止在未 apply 状态下修改 upstream**：修改 upstream 前必须先 `apply`，否则改动会丢失
-3. **禁止对 upstream/OONF 手动运行 `git checkout` 或 `git reset`**：会绕过 `.patches-applied` 状态追踪
-4. **禁止多个 patch 修改同一文件**：违反会被拒绝，用 `isolate` 流程解决
-5. **从任意目录运行 `patch.sh` 均安全**：所有路径基于脚本位置自动计算

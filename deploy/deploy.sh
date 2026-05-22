@@ -308,6 +308,30 @@ build_binary() {
     say "二进制: $BIN_PATH ($(du -h "$BIN_PATH" | cut -f1))"
 }
 
+build_gre_meshd() {
+    local gre_meshd_bin="$OUTPUT_DIR/gre-meshd"
+    local gre_meshd_src="$PROJECT_DIR/daemons/gre-meshd"
+
+    # 检查是否需要重新编译 (源码比二进制新, 或二进制不存在)
+    local newest_src
+    newest_src=$(find "$gre_meshd_src" -name "*.go" -newer "$gre_meshd_bin" 2>/dev/null | head -1)
+    if [ -n "$newest_src" ] || [ ! -f "$gre_meshd_bin" ]; then
+        say "编译 gre-meshd (Go)..."
+        local goos="" goarch="" goarm=""
+        case "$BUILD_PLATFORM" in
+            gw) goos="linux"; goarch="arm64" ;;
+            node) goos="linux"; goarch="arm"; goarm="7" ;;
+            native) goos="linux"; goarch="amd64" ;;
+        esac
+        CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch GOARM=$goarm \
+            go build -ldflags="-s -w" -o "$gre_meshd_bin" "$gre_meshd_src/gre-meshd.go"
+        if [ ! -f "$gre_meshd_bin" ]; then
+            err "gre-meshd Go 编译失败"
+        fi
+        say "gre-meshd: $gre_meshd_bin ($(du -h "$gre_meshd_bin" | cut -f1))"
+    fi
+}
+
 check_connectivity() {
     say "检查连接 $TARGET_USER@$TARGET_IP ..."
     if do_ssh "echo ok" > /dev/null 2>&1; then
@@ -323,8 +347,9 @@ stop_old_service() {
         killall -9 olsrd  2>/dev/null || true
         killall -9 olsrd2 2>/dev/null || true
         killall -9 python3 2>/dev/null || true
+        killall -9 gre-meshd 2>/dev/null || true
         sleep 2
-        pidof olsrd olsrd2 python3 2>/dev/null && echo '(still running!)' || echo '(stopped)'
+        pidof olsrd olsrd2 python3 gre-meshd 2>/dev/null && echo '(still running!)' || echo '(stopped)'
     " || true
 }
 
@@ -378,7 +403,7 @@ deploy_files() {
 start_service() {
     say "启动 olsrd2 ($MODE 模式)..."
     do_ssh "
-        killall -9 olsrd2 python3 2>/dev/null || true
+        killall -9 olsrd2 python3 gre-meshd 2>/dev/null || true
         sleep 2
 
         rm -f /var/run/OLSRd2.lock 2>/dev/null || true
@@ -410,12 +435,11 @@ start_service() {
 
 # ---- 主流程 ----
 deploy_gre_meshd() {
-    local gre_meshd_py="$PROJECT_DIR/daemons/gre-meshd/gre-meshd.py"
+    local gre_meshd_bin="$OUTPUT_DIR/gre-meshd"
     local gre_meshd_service="$PROJECT_DIR/daemons/gre-meshd/gre-meshd.service"
 
     say "部署 gre-meshd..."
-    # 先传到 /tmp, 再 sudo cp (GW 的 /usr/sbin 需要 sudo)
-    do_scp "$gre_meshd_py" "${TARGET_USER}@${TARGET_IP}:/tmp/gre-meshd"
+    do_scp "$gre_meshd_bin" "${TARGET_USER}@${TARGET_IP}:/tmp/gre-meshd"
     if [ -f "$gre_meshd_service" ]; then
         do_scp "$gre_meshd_service" "${TARGET_USER}@${TARGET_IP}:/tmp/gre-meshd.service" || true
     fi
@@ -424,10 +448,10 @@ deploy_gre_meshd() {
         do_ssh "
             sudo cp /tmp/gre-meshd /usr/sbin/gre-meshd
             sudo chmod +x /usr/sbin/gre-meshd
-            killall python3 2>/dev/null || true; sleep 1
-            sudo python3 /usr/sbin/gre-meshd > /dev/null 2>&1 &
+            killall gre-meshd 2>/dev/null || true; sleep 1
+            sudo /usr/sbin/gre-meshd > /dev/null 2>&1 &
             sleep 2
-            echo \"gre-meshd PID: \$(pidof python3 2>/dev/null || echo 'pending')\"
+            echo \"gre-meshd PID: \$(pidof gre-meshd 2>/dev/null || echo 'pending')\"
         "
     else
         local downlink_ip="${SUBNET%.0/24}.1"
@@ -436,10 +460,10 @@ deploy_gre_meshd() {
             chmod +x /usr/sbin/gre-meshd
             echo \"eth0=$downlink_ip/24\" > /etc/gre-meshd-downlink
             echo 'gre-meshd downlink: eth0=$downlink_ip/24'
-            killall python3 2>/dev/null || true; sleep 1
-            python3 /usr/sbin/gre-meshd > /dev/null 2>&1 &
+            killall gre-meshd 2>/dev/null || true; sleep 1
+            /usr/sbin/gre-meshd > /dev/null 2>&1 &
             sleep 2
-            echo \"gre-meshd PID: \$(pidof python3 2>/dev/null || echo 'pending')\"
+            echo \"gre-meshd PID: \$(pidof gre-meshd 2>/dev/null || echo 'pending')\"
         "
     fi
     say "gre-meshd 部署完成"
@@ -453,6 +477,7 @@ main() {
     echo ""
 
     build_binary
+    build_gre_meshd
     auto_assign_subnet
 
     if $DRY_RUN; then
