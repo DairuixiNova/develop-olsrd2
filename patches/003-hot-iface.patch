@@ -1,8 +1,8 @@
 diff --git a/src/base/oonf_packet_socket.c b/src/base/oonf_packet_socket.c
-index 10719a7a..54de5026 100644
+index 10719a7a..0fb42338 100644
 --- a/src/base/oonf_packet_socket.c
 +++ b/src/base/oonf_packet_socket.c
-@@ -532,8 +532,14 @@ _apply_managed(struct oonf_packet_managed *managed) {
+@@ -532,8 +532,16 @@ _apply_managed(struct oonf_packet_managed *managed) {
    int result = 0;
  
    /* get interface */
@@ -10,16 +10,34 @@ index 10719a7a..54de5026 100644
 +  if (managed->_if_listener.name && managed->_if_listener.name[0]) {
      os_if = managed->_if_listener.data;
 +    if (!os_if) {
-+      /* listener callback hasn't fired yet (e.g. hot-added interface),
-+       * look up the OS interface data directly */
 +      os_if = os_interface_get(managed->_if_listener.name);
 +      managed->_if_listener.data = os_if;
++      if (!os_if) {
++        OONF_WARN(LOG_PACKET, "os_interface_get(%s) returned NULL, socket will be unbound",
++          managed->_if_listener.name);
++      }
 +    }
    }
  
    if (_apply_managed_socketpair(AF_INET, managed, os_if, &changed, &managed->socket_v4, &managed->multicast_v4,
+@@ -744,6 +752,15 @@ _apply_managed_socket(struct oonf_packet_managed *managed, struct oonf_packet_so
+   }
+   packet->os_if = data;
+ 
++  if (!data && managed->_managed_config.interface[0]) {
++    if (setsockopt(packet->scheduler_entry.fd.fd, SOL_SOCKET, SO_BINDTODEVICE,
++          managed->_managed_config.interface,
++          strlen(managed->_managed_config.interface) + 1) < 0) {
++      OONF_WARN(LOG_PACKET, "SO_BINDTODEVICE(%s) failed: %s (%d)",
++        managed->_managed_config.interface, strerror(errno), errno);
++    }
++  }
++
+   OONF_DEBUG(LOG_PACKET, "Opened new socket and bound it to %s (if %s)", netaddr_to_string(&buf, bindto),
+     data != NULL ? data->name : "any");
+   return 0;
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
-index 61f59126..8cde2da0 100644
+index 61f59126..9d0850b0 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
 +++ b/src/nhdp/nhdpinfo/nhdpinfo.c
 @@ -51,6 +51,7 @@
@@ -39,12 +57,8 @@ index 61f59126..8cde2da0 100644
  
  static void _initialize_interface_values(struct nhdp_interface *nhdp_if);
  static void _initialize_interface_address_values(struct nhdp_interface_addr *if_addr);
-@@ -456,9 +459,11 @@ static struct oonf_viewer_template _templates[] = { {
-     .cb_function = _cb_create_text_neighbor_address,
-   } };
- 
--/* telnet command of this plugin */
-+/* telnet commands of this plugin */
+@@ -459,6 +462,8 @@ static struct oonf_viewer_template _templates[] = { {
+ /* telnet command of this plugin */
  static struct oonf_telnet_command _telnet_commands[] = {
    TELNET_CMD(OONF_NHDPINFO_SUBSYSTEM, _cb_nhdpinfo, "", .help_handler = _cb_nhdpinfo_help),
 +  TELNET_CMD("add_iface", _cb_add_iface, "Hot-add an interface via cfg"),
@@ -70,7 +84,7 @@ index 61f59126..8cde2da0 100644
    oonf_telnet_remove(&_telnet_commands[0]);
  }
  
-@@ -518,6 +527,82 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
+@@ -518,6 +527,80 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
    return oonf_viewer_telnet_help(con->out, OONF_NHDPINFO_SUBSYSTEM, con->parameter, _templates, ARRAYSIZE(_templates));
  }
  
@@ -89,13 +103,10 @@ index 61f59126..8cde2da0 100644
 +
 +  nhdp_if = nhdp_interface_get(ifname);
 +  if (nhdp_if) {
-+    /* already exists, just increase refcount */
 +    nhdp_if->_refcount++;
-+    abuf_appendf(con->out, "Interface %s already exists (refcount=%d)\n", ifname, nhdp_if->_refcount);
-+    return TELNET_RESULT_ACTIVE;
++  } else {
++    nhdp_if = nhdp_interface_add(ifname);
 +  }
-+
-+  nhdp_if = nhdp_interface_add(ifname);
 +  if (!nhdp_if) {
 +    abuf_appendf(con->out, "Failed to add interface %s\n", ifname);
 +    return TELNET_RESULT_ACTIVE;
@@ -105,6 +116,7 @@ index 61f59126..8cde2da0 100644
 +  nhdp_if->hello_interval = 2000;
 +  nhdp_if->validity_time = 20000;
 +  nhdp_if->unicast_hello = true;
++  nhdp_if->use_ipv4_for_flooding = true;
 +
 +  netaddr_acl_add(&nhdp_if->ifaddr_filter);
 +  nhdp_if->ifaddr_filter.accept_default = true;
@@ -120,7 +132,7 @@ index 61f59126..8cde2da0 100644
 +
 +  nhdp_interface_apply_settings(nhdp_if);
 +
-+  abuf_appendf(con->out, "Added interface %s\n", ifname);
++  abuf_appendf(con->out, "Added interface %s (refcount=%d)\n", ifname, nhdp_if->_refcount);
 +  return TELNET_RESULT_ACTIVE;
 +}
 +
@@ -153,4 +165,4 @@ index 61f59126..8cde2da0 100644
  /**
   * Initialize the value buffers for a NHDP interface
   * @param nhdp_if nhdp interface
-# PATCH_CHECKSUM: c40c965f5b41225db8d3d6d3c7389424f3ae3ebb9aa192e4455b40ccc105aec2
+# PATCH_CHECKSUM: 63b2b71e091d9e9fe581da77f986163c573796cb82ba1a2119a00d448536a5d6
