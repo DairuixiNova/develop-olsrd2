@@ -101,10 +101,14 @@ git submodule update --remote upstream/OONF
 | 补丁 | 说明 |
 |------|------|
 | `001-version-from-build.patch` | 从预生成的 version.cmake 加载版本号，支持 `/` 字符的 SOVERSION |
-| `002-unicast-hello.patch` | NHDP Hello 单播支持：P2P 接口强制单播，已知邻居单播发送，冷启动组播回退，兼容缺陷 WAPI AP 的组播过滤 |
-| `003-hot-iface.patch` | 接口热添加/热删除：telnet `/add_iface` `/del_iface`，通过 cfg 配置系统运行时接口管理 |
-| `004-accept-unicast-ptp.patch` | P2P 接口单播包 metric 计算修复：pointtopoint flag + unicast_hello 兜底检查 |
-| `005-exclude-linklocal-acl.patch` | OS 层过滤 169.254.0.0/16 link-local 地址，防止内核 IPv4LL 地址干扰 olsrd2 socket 绑定 |
+| `002-unicast-hello.patch` | unicast Hello + P2P 组播发送：P2P 接口用组播 target 发（GRE 封成单播），普通接口有邻居时单播、冷启动组播 |
+| `003-hot-iface.patch` | 接口热添加/热删除：`/add_iface` `/del_iface` 直接操作 NHDP 运行时，完整初始化 socket（组播地址、接口绑定、SO_BINDTODEVICE） |
+| `004-accept-unicast-ptp.patch` | P2P 接口单播包 metric 计算修复 |
+| `005-exclude-linklocal-acl.patch` | OS 层过滤 169.254.0.0/16 link-local 地址 |
+| `006-reflect-guard.patch` | 多网口节点组播回环防护：收到 src 为本机 IP 的 Hello 时跳过 |
+| `007-p2p-flood-ipv4.patch` | P2P 接口强制 IPv4 flooding，解决 GRE 链路因 dualstack 分类导致 IPv4 TC 转发被阻 |
+| `008-p2p-mpr-fallback.patch` | RFC7181 flooding MPR N2 为空时（P2P 单邻居）默认选为 flooding MPR |
+| `009-sym-guard.patch` | `neigh->symmetric` 上下溢保护 |
 
 ## 接口热添加/热删除
 
@@ -118,7 +122,7 @@ echo "/add_iface tgre0" | nc 127.0.0.1 2009
 echo "/del_iface tgre0" | nc 127.0.0.1 2009
 ```
 
-内部通过 cfg 配置系统的运行时接口（`cfg_db_add_namedsection` + `oonf_cfg_trigger_commit`）管理，与 config 文件路径走相同的成熟回调，socket/定时器/地址采集全自动处理。配合链路监控 daemon 可实现邻居变化时自动创建/删除隧道，通信不中断。
+内部直接操作 NHDP 运行时接口（`nhdp_interface_add` / `nhdp_interface_remove`），绕过配置数据库，避免 `oonf_cfg_apply` 同步阻塞事件循环。配合 gre-meshd 可实现邻居变化时自动创建/删除隧道，通信不中断。
 
 ## NHDP 单播 Hello
 
