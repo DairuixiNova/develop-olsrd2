@@ -47,7 +47,7 @@ gen_version() {
     our_tag=$(git -C "$PROJECT_DIR" describe --tags --abbrev=0 2>/dev/null || echo "unknown")
     our_ver="${our_tag}-g${git_commit}"
 
-    upstream_ver=$(git -C "$UPSTREAM_DIR" describe --always --long --tags --match "v[0-9]*" 2>/dev/null || echo "unknown")
+    upstream_ver=$(git -C "$UPSTREAM_DIR" describe --tags --match "v[0-9]*" --exclude "v0.[0-2].*" --exclude "v0.1" --exclude "v0.2.*" 2>/dev/null || echo "unknown")
 
     # -dev only when our project has uncommitted changes
     if ! git -C "$PROJECT_DIR" diff-index --ignore-submodules=dirty --quiet HEAD -- 2>/dev/null; then
@@ -57,8 +57,8 @@ gen_version() {
     fi
 
     cat > "$PROJECT_DIR/version.cmake" << EOF
-SET(OONF_VERSION "yuukang/OLSRd2 ${our_ver}${dev_suffix}")
-SET(OONF_LIB_GIT "OLSRd2 ${upstream_ver}")
+SET(OONF_VERSION "yuukang/olsrd2 ${our_ver}${dev_suffix}")
+SET(OONF_LIB_GIT "OONF ${upstream_ver}")
 EOF
 
     echo "[build] Version: yuukang/OLSRd2 ${our_ver}${dev_suffix}, upstream ${upstream_ver}"
