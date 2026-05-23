@@ -13,7 +13,7 @@ index 2253d7be..67941698 100644
    uint64_t hello_interval;
  
 diff --git a/src/nhdp/nhdp/nhdp.c b/src/nhdp/nhdp/nhdp.c
-index dd1609e5..e47cd979 100644
+index dd1609e5..39f4f76c 100644
 --- a/src/nhdp/nhdp/nhdp.c
 +++ b/src/nhdp/nhdp/nhdp.c
 @@ -123,6 +123,8 @@ static struct cfg_schema_entry _interface_entries[] = {
@@ -25,6 +25,28 @@ index dd1609e5..e47cd979 100644
  };
  
  static struct cfg_schema_section _interface_section = {
+@@ -327,9 +329,7 @@ _forwarding_selector(struct rfc5444_writer_target *rfc5444_target) {
+   struct oonf_rfc5444_target *target;
+   struct nhdp_interface *interf;
+   bool is_ipv4, flood;
+-#ifdef OONF_LOG_DEBUG_INFO
+   struct netaddr_str buf;
+-#endif
+   target = container_of(rfc5444_target, struct oonf_rfc5444_target, rfc5444_target);
+ 
+   /* test if this is the ipv4 multicast target */
+@@ -358,7 +358,10 @@ _forwarding_selector(struct rfc5444_writer_target *rfc5444_target) {
+     flood = interf->use_ipv6_for_flooding || interf->dualstack_af_type == AF_INET6;
+   }
+ 
+-  OONF_DEBUG(LOG_NHDP, "Flooding to target %s: %s", netaddr_to_string(&buf, &target->dst), flood ? "yes" : "no");
++  OONF_WARN(LOG_NHDP, "TC flood_target if=%s dst=%s flood=%s v4=%d v6=%d ds=%c",
++    target->interface->name, netaddr_to_string(&buf, &target->dst), flood ? "yes" : "no",
++    interf->use_ipv4_for_flooding, interf->use_ipv6_for_flooding,
++    interf->dualstack_af_type == AF_INET ? '4' : (interf->dualstack_af_type == AF_INET6 ? '6' : '-'));
+ 
+   return flood;
+ }
 diff --git a/src/nhdp/nhdp/nhdp_writer.c b/src/nhdp/nhdp/nhdp_writer.c
 index 0c702a8b..119dde06 100644
 --- a/src/nhdp/nhdp/nhdp_writer.c
@@ -147,4 +169,47 @@ index 0c702a8b..119dde06 100644
  
    itime_encoded = rfc5497_timetlv_encode(_nhdp_if->refresh_interval);
    vtime_encoded = rfc5497_timetlv_encode(_nhdp_if->h_hold_time);
-# PATCH_CHECKSUM: 2d0b6603a880ea6657d65401845801fc9c3138357bd8347ae7e479893c47fcbb
+diff --git a/src/olsrv2/olsrv2/olsrv2.c b/src/olsrv2/olsrv2/olsrv2.c
+index 8530cc98..82d7c639 100644
+--- a/src/olsrv2/olsrv2/olsrv2.c
++++ b/src/olsrv2/olsrv2/olsrv2.c
+@@ -431,9 +431,7 @@ olsrv2_mpr_shall_forwarding(
+   struct nhdp_neighbor *neigh;
+   enum oonf_duplicate_result dup_result;
+   bool forward;
+-#ifdef OONF_LOG_DEBUG_INFO
+   struct netaddr_str buf;
+-#endif
+ 
+   /* check if message has originator and sequence number */
+   if (!context->has_origaddr || !context->has_seqno) {
+@@ -485,10 +483,8 @@ olsrv2_mpr_shall_forwarding(
+   /* get NHDP link address corresponding to source */
+   laddr = nhdp_interface_get_link_addr(interf, source_address);
+   if (laddr == NULL) {
+-    OONF_DEBUG(LOG_OLSRV2,
+-      "Do not forward because source IP %s is"
+-      " not a direct neighbor",
+-      netaddr_to_string(&buf, source_address));
++    OONF_WARN(LOG_OLSRV2, "TC fwd SKIP no link src=%s on if=%s",
++      netaddr_to_string(&buf, source_address), _protocol->input.interface->name);
+     return false;
+   }
+ 
+@@ -510,11 +506,10 @@ olsrv2_mpr_shall_forwarding(
+ 
+   /* forward if this neighbor has selected us as a flooding MPR */
+   forward = laddr->link->local_is_flooding_mpr && neigh->symmetric > 0;
+-  OONF_DEBUG(LOG_OLSRV2,
+-    "Do %sforward message type %u from %s"
+-    " with seqno %u (%s/%u)",
+-    forward ? "" : "not ", context->msg_type, netaddr_to_string(&buf, &context->orig_addr), context->seqno,
+-    laddr->link->local_is_flooding_mpr ? "true" : "false", neigh->symmetric);
++  OONF_WARN(LOG_OLSRV2, "TC fwd %s orig=%s seq=%u flood_mpr=%d sym=%u if=%s",
++    forward ? "YES" : "NO", netaddr_to_string(&buf, &context->orig_addr), context->seqno,
++    laddr->link->local_is_flooding_mpr, neigh->symmetric,
++    _protocol->input.interface->name);
+   return forward;
+ }
+ 
+# PATCH_CHECKSUM: 1e9a1c2d880baa8dd9ee7e3d5c7152aad07102b4f8206e4b10b9d621597583ee
