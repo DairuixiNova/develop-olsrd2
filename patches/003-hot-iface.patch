@@ -1,5 +1,25 @@
+diff --git a/src/base/oonf_packet_socket.c b/src/base/oonf_packet_socket.c
+index 10719a7a..54de5026 100644
+--- a/src/base/oonf_packet_socket.c
++++ b/src/base/oonf_packet_socket.c
+@@ -532,8 +532,14 @@ _apply_managed(struct oonf_packet_managed *managed) {
+   int result = 0;
+ 
+   /* get interface */
+-  if (managed->_if_listener.name) {
++  if (managed->_if_listener.name && managed->_if_listener.name[0]) {
+     os_if = managed->_if_listener.data;
++    if (!os_if) {
++      /* listener callback hasn't fired yet (e.g. hot-added interface),
++       * look up the OS interface data directly */
++      os_if = os_interface_get(managed->_if_listener.name);
++      managed->_if_listener.data = os_if;
++    }
+   }
+ 
+   if (_apply_managed_socketpair(AF_INET, managed, os_if, &changed, &managed->socket_v4, &managed->multicast_v4,
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
-index 61f59126..c1a588ae 100644
+index 61f59126..8cde2da0 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
 +++ b/src/nhdp/nhdpinfo/nhdpinfo.c
 @@ -51,6 +51,7 @@
@@ -50,7 +70,7 @@ index 61f59126..c1a588ae 100644
    oonf_telnet_remove(&_telnet_commands[0]);
  }
  
-@@ -518,6 +527,73 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
+@@ -518,6 +527,82 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
    return oonf_viewer_telnet_help(con->out, OONF_NHDPINFO_SUBSYSTEM, con->parameter, _templates, ARRAYSIZE(_templates));
  }
  
@@ -89,6 +109,15 @@ index 61f59126..c1a588ae 100644
 +  netaddr_acl_add(&nhdp_if->ifaddr_filter);
 +  nhdp_if->ifaddr_filter.accept_default = true;
 +
++  netaddr_from_string(&nhdp_if->rfc5444_if.interface->_socket_config.multicast_v4, "224.0.0.109");
++  netaddr_from_string(&nhdp_if->rfc5444_if.interface->_socket_config.multicast_v6, "ff02::6d");
++  strscpy(nhdp_if->rfc5444_if.interface->_socket_config.interface, ifname,
++    sizeof(nhdp_if->rfc5444_if.interface->_socket_config.interface));
++  netaddr_acl_add(&nhdp_if->rfc5444_if.interface->_socket_config.bindto);
++  nhdp_if->rfc5444_if.interface->_socket_config.bindto.accept_default = true;
++
++  oonf_rfc5444_reconfigure_interface(nhdp_if->rfc5444_if.interface, NULL);
++
 +  nhdp_interface_apply_settings(nhdp_if);
 +
 +  abuf_appendf(con->out, "Added interface %s\n", ifname);
@@ -124,4 +153,4 @@ index 61f59126..c1a588ae 100644
  /**
   * Initialize the value buffers for a NHDP interface
   * @param nhdp_if nhdp interface
-# PATCH_CHECKSUM: d65cd56770c220aad8aa64192cd583770420aefea3c705873c22427969fe8429
+# PATCH_CHECKSUM: c40c965f5b41225db8d3d6d3c7389424f3ae3ebb9aa192e4455b40ccc105aec2

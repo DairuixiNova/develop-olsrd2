@@ -26,7 +26,7 @@ index dd1609e5..e47cd979 100644
  
  static struct cfg_schema_section _interface_section = {
 diff --git a/src/nhdp/nhdp/nhdp_writer.c b/src/nhdp/nhdp/nhdp_writer.c
-index 0c702a8b..c184a17a 100644
+index 0c702a8b..119dde06 100644
 --- a/src/nhdp/nhdp/nhdp_writer.c
 +++ b/src/nhdp/nhdp/nhdp_writer.c
 @@ -98,6 +98,7 @@ static struct oonf_rfc5444_protocol *_protocol;
@@ -37,7 +37,7 @@ index 0c702a8b..c184a17a 100644
  
  /**
   * Initialize nhdp writer
-@@ -164,22 +165,61 @@ nhdp_writer_send_hello(struct nhdp_interface *ninterf) {
+@@ -164,22 +165,66 @@ nhdp_writer_send_hello(struct nhdp_interface *ninterf) {
    OONF_DEBUG(LOG_NHDP_W, "Sending Hello to interface %s", nhdp_interface_get_name(ninterf));
  
    nhdp_domain_recalculate_mpr();
@@ -56,6 +56,10 @@ index 0c702a8b..c184a17a 100644
 +    bool has_any_link = false;
 +    struct nhdp_link *lnk;
 +    uint32_t seq = ++_unicast_seq;
++
++    OONF_WARN(LOG_NHDP_W, "Hello if=%s unicast=%d ptp=%d ipv4=%s any_link=%d",
++      nhdp_interface_get_name(ninterf), use_unicast, interf->data->flags.pointtopoint,
++      netaddr_to_string(&buf, &ninterf->local_ipv4), has_any_link);
 +
 +    /* Send unicast to all known (non-lost) neighbors on this interface */
 +    if (use_unicast) {
@@ -79,6 +83,20 @@ index 0c702a8b..c184a17a 100644
 +          }
 +        }
 +      }
++
++      /* For P2P interfaces, send via multicast target. GRE tunnel encapsulates
++       * multicast to unicast on the wire, avoiding unbound unicast socket issues. */
++      if (interf->data->flags.pointtopoint) {
++        if (ninterf->rfc5444_if.interface->multicast4) {
++          result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast4, RFC6130_MSGTYPE_HELLO);
++          OONF_WARN(LOG_NHDP_W, "P2P mc4 if=%s result=%d (%s)",
++            nhdp_interface_get_name(ninterf), result, result < 0 ? rfc5444_strerror(result) : "ok");
++        }
++        if (ninterf->rfc5444_if.interface->multicast6) {
++          result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast6, RFC6130_MSGTYPE_HELLO);
++        }
++        has_any_link = true;
++      }
 +    }
  
 -  /* send IPV6 (if socket is active) */
@@ -86,33 +104,20 @@ index 0c702a8b..c184a17a 100644
 -  if (result < 0) {
 -    OONF_WARN(LOG_NHDP_W, "Could not send NHDP message to %s: %s (%d)",
 -      netaddr_to_string(&buf, &ninterf->rfc5444_if.interface->multicast6->dst), rfc5444_strerror(result), result);
-+    if (!has_any_link && interf->data->flags.pointtopoint) {
-+      /* P2P cold start: send unicast to /31 peer instead of multicast */
-+      struct netaddr peer;
-+      uint8_t peer_bin[4];
-+
-+      memcpy(peer_bin, netaddr_get_binptr(&ninterf->local_ipv4), 4);
-+      peer_bin[3] ^= 1;  /* flip LSB to reach /31 peer */
-+      netaddr_from_binary(&peer, peer_bin, 4, AF_INET);
-+
-+      struct oonf_rfc5444_target *utgt;
-+      utgt = oonf_rfc5444_add_target(ninterf->rfc5444_if.interface, &peer);
-+      if (utgt) {
-+        result = oonf_rfc5444_send_if(utgt, RFC6130_MSGTYPE_HELLO);
-+        if (result < 0) {
-+          OONF_DEBUG(LOG_NHDP_W, "P2P unicast Hello to %s failed: %s (%d)",
-+            netaddr_to_string(&buf, &peer), rfc5444_strerror(result), result);
-+        }
-+      }
-+    } else if (!has_any_link) {
++    if (!has_any_link) {
 +      /* Multicast cold start (or unicast_hello without any link) */
-+      oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast4, RFC6130_MSGTYPE_HELLO);
-+      oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast6, RFC6130_MSGTYPE_HELLO);
++      int mc4_result, mc6_result;
++      OONF_WARN(LOG_NHDP_W, "Hello multicast fallback if=%s mc4=%p",
++        nhdp_interface_get_name(ninterf), (void *)ninterf->rfc5444_if.interface->multicast4);
++      mc4_result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast4, RFC6130_MSGTYPE_HELLO);
++      mc6_result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast6, RFC6130_MSGTYPE_HELLO);
++      OONF_WARN(LOG_NHDP_W, "Hello multicast send mc4=%d mc6=%d",
++        mc4_result, mc6_result);
 +    }
    }
  }
  
-@@ -210,8 +250,11 @@ _cb_addMessageHeader(struct rfc5444_writer *writer, struct rfc5444_writer_messag
+@@ -210,8 +255,11 @@ _cb_addMessageHeader(struct rfc5444_writer *writer, struct rfc5444_writer_messag
  
    target = oonf_rfc5444_get_target_from_writer(writer);
    if (target != target->interface->multicast6 && target != target->interface->multicast4) {
@@ -126,7 +131,7 @@ index 0c702a8b..c184a17a 100644
    }
  
    /* get originator */
-@@ -255,8 +298,13 @@ _cb_addMessageTLVs(struct rfc5444_writer *writer) {
+@@ -255,8 +303,13 @@ _cb_addMessageTLVs(struct rfc5444_writer *writer) {
  
    target = oonf_rfc5444_get_target_from_writer(writer);
  
@@ -142,4 +147,4 @@ index 0c702a8b..c184a17a 100644
  
    itime_encoded = rfc5497_timetlv_encode(_nhdp_if->refresh_interval);
    vtime_encoded = rfc5497_timetlv_encode(_nhdp_if->h_hold_time);
-# PATCH_CHECKSUM: 1fceee3f2f597c57554410d29a8bb624bae68d3cfdaaa538f206dddb38aff5e9
+# PATCH_CHECKSUM: 2d0b6603a880ea6657d65401845801fc9c3138357bd8347ae7e479893c47fcbb

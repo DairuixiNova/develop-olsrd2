@@ -1,0 +1,39 @@
+diff --git a/src/nhdp/nhdp/nhdp_reader.c b/src/nhdp/nhdp/nhdp_reader.c
+index 23450e78..e57508c9 100644
+--- a/src/nhdp/nhdp/nhdp_reader.c
++++ b/src/nhdp/nhdp/nhdp_reader.c
+@@ -646,6 +646,20 @@ _cb_addresstlvs_pass1_end(struct rfc5444_reader_tlvblock_context *context, bool
+     }
+   }
+ 
++  /* skip reflected own Hellos (multicast loopback on multi-interface nodes) */
++  {
++    struct nhdp_interface_addr *own_addr;
++    own_addr = avl_find_element(nhdp_interface_get_address_tree(),
++      _protocol->input.src_address, own_addr, _global_node);
++    if (own_addr) {
++      struct netaddr_str _nbs;
++      OONF_WARN(LOG_NHDP_R, "Skip own reflected Hello src=%s on if=%s",
++        netaddr_to_string(&_nbs, _protocol->input.src_address),
++        nhdp_interface_get_name(_current.localif));
++      return RFC5444_OKAY;
++    }
++  }
++
+   /* allocate link if necessary */
+   if (_current.link == NULL) {
+     OONF_DEBUG(LOG_NHDP_R, "Create new link");
+@@ -663,6 +677,12 @@ _cb_addresstlvs_pass1_end(struct rfc5444_reader_tlvblock_context *context, bool
+ 
+   /* copy interface address of link */
+   memcpy(&_current.link->if_addr, _protocol->input.src_address, sizeof(struct netaddr));
++  {
++    struct netaddr_str _nbs;
++    OONF_WARN(LOG_NHDP_R, "Link if=%s src=%s",
++      nhdp_interface_get_name(_current.localif),
++      netaddr_to_string(&_nbs, _protocol->input.src_address));
++  }
+ 
+   /* copy mac address */
+   if (netaddr_get_address_family(&_current.mac) == AF_MAC48) {
+# PATCH_CHECKSUM: 6b636075fb7bf181f6c350a8456043dbeb35d37657a9c3c03d5a7adca805fb6d
