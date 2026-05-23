@@ -1,0 +1,23 @@
+diff --git a/src/nhdp/nhdp/nhdp_interfaces.c b/src/nhdp/nhdp/nhdp_interfaces.c
+index cec24151..5230f8c8 100644
+--- a/src/nhdp/nhdp/nhdp_interfaces.c
++++ b/src/nhdp/nhdp/nhdp_interfaces.c
+@@ -194,6 +194,17 @@ nhdp_interface_update_status(struct nhdp_interface *interf) {
+     }
+   }
+ 
++  /* P2P interfaces (GRE tunnels) always flood IPv4, regardless of dualstack
++   * classification. The peer's WAPI IPv6 addresses in NHDP Hellos cause
++   * dualstack_af_type=AF_INET6 which blocks IPv4 TC forwarding on tunnels. */
++  {
++    struct os_interface_listener *listener = nhdp_interface_get_if_listener(interf);
++    if (listener && listener->data && listener->data->flags.pointtopoint) {
++      interf->use_ipv4_for_flooding = true;
++      interf->dualstack_af_type = AF_INET;
++    }
++  }
++
+   OONF_DEBUG(LOG_NHDP, "Interface %s: floodv4=%d floodv6=%d dualstack=%d", nhdp_interface_get_name(interf),
+     interf->use_ipv4_for_flooding, interf->use_ipv6_for_flooding, interf->dualstack_af_type);
+ }
+# PATCH_CHECKSUM: 988722511ca43c4cae900927c839d7fbbc2a7775dc053acd76c8eee735c42564

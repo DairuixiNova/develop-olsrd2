@@ -1,0 +1,51 @@
+diff --git a/src/nhdp/mpr/mpr.c b/src/nhdp/mpr/mpr.c
+index 4546aca9..adfb32f5 100644
+--- a/src/nhdp/mpr/mpr.c
++++ b/src/nhdp/mpr/mpr.c
+@@ -207,6 +207,26 @@ _cb_update_flooding_mpr(struct nhdp_domain *domain) {
+     _update_nhdp_flooding(flooding_data.current_interface, &flooding_data.neigh_graph);
+     mpr_clear_neighbor_graph(&flooding_data.neigh_graph);
+   }
++
++  /* P2P fallback: when a P2P interface has a symmetric neighbor that
++   * wasn't selected as flooding MPR (RFC7181 skips when N2 is empty),
++   * select it directly. Needed for GRE tunnel TC forwarding. */
++  {
++    struct nhdp_interface *nif;
++    avl_for_each_element(nhdp_interface_get_tree(), nif, _node) {
++      struct nhdp_link *lnk;
++      list_for_each_element(&nif->_links, lnk, _if_node) {
++        if (lnk->status == NHDP_LINK_SYMMETRIC
++            && lnk->flooding_willingness > RFC7181_WILLINGNESS_NEVER
++            && !lnk->neigh_is_flooding_mpr) {
++          struct os_interface_listener *l = nhdp_interface_get_if_listener(nif);
++          if (l && l->data && l->data->flags.pointtopoint) {
++            lnk->neigh_is_flooding_mpr = true;
++          }
++        }
++      }
++    }
++  }
+ }
+ 
+ /**
+diff --git a/src/nhdp/nhdp/nhdp_domain.c b/src/nhdp/nhdp/nhdp_domain.c
+index 44e3b6a9..b13eaad3 100644
+--- a/src/nhdp/nhdp/nhdp_domain.c
++++ b/src/nhdp/nhdp/nhdp_domain.c
+@@ -656,7 +656,13 @@ nhdp_domain_process_mpr_tlv(
+ 
+   /* set flooding MPR flag */
+   lnk->local_is_flooding_mpr = (tlv->single_value[0] & RFC7181_MPR_FLOODING) != 0;
+-  OONF_DEBUG(LOG_NHDP_R, "Flooding MPR for neighbor: %s", lnk->local_is_flooding_mpr ? "true" : "false");
++  {
++    struct netaddr_str _nbs;
++    OONF_WARN(LOG_NHDP_R, "MPR TLV if=%s neigh=%s flooding=%d tlv[0]=0x%02x",
++      nhdp_interface_get_name(lnk->local_if),
++      netaddr_to_string(&_nbs, &lnk->neigh->originator),
++      lnk->local_is_flooding_mpr, tlv->single_value[0]);
++  }
+ 
+   /* set routing MPR flags */
+   for (i = 0; i < mprtypes_size; i++) {
+# PATCH_CHECKSUM: 5ba0cb28d96d68f1546cb7def4de6ecb374e79b99edd22effffb4693b00850ff
