@@ -235,38 +235,50 @@ func (tc *telnetClient) sendCommand(cmd string) (string, error) {
 	return buf.String(), nil
 }
 
-// sendCommandSimple 发送命令并读取响应, 用于非 JSON 命令 (/add_iface /del_iface)
-// 短超时快速返回
-func (tc *telnetClient) sendCommandSimple(cmd string) (string, error) {
-	tc.mu.Lock()
-	defer tc.mu.Unlock()
+// sendCommandOnce 用独立 TCP 连接发送单条命令, 避免与持久 JSON 连接竞争
+// 用于 /add_iface /del_iface 等低频管理命令
+func (tc *telnetClient) sendCommandOnce(cmd string) (string, error) {
+	conn, err := net.DialTimeout("tcp", tc.addr, 5*time.Second)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
 
-	if err := tc.ensureConn(); err != nil {
+	// 排空欢迎横幅
+	conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	io.Copy(io.Discard, conn)
+
+	// 写命令
+	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := fmt.Fprintf(conn, "%s\n", cmd); err != nil {
 		return "", err
 	}
 
-	// 排空残留
-	tc.conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-	io.Copy(io.Discard, tc.conn)
-
-	// 写命令
-	tc.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := fmt.Fprintf(tc.conn, "%s\n", cmd); err != nil {
-		tc.conn.Close()
-		tc.conn = nil
-		return "", fmt.Errorf("telnet write: %w", err)
-	}
-
-	// 短读
-	tc.conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	// 逐行读取, 检测到响应关键词后返回
+	overallDeadline := time.Now().Add(5 * time.Second)
 	var buf bytes.Buffer
 	tmp := make([]byte, 4096)
 	for {
-		n, err := tc.conn.Read(tmp)
+		conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		n, err := conn.Read(tmp)
 		if n > 0 {
 			buf.Write(tmp[:n])
+			body := string(buf.Bytes())
+			if strings.Contains(body, "Added") ||
+				strings.Contains(body, "Failed") ||
+				strings.Contains(body, "removed") ||
+				strings.Contains(body, "not found") ||
+				strings.Contains(body, "Usage:") {
+				break
+			}
 		}
 		if err != nil {
+			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				if time.Now().After(overallDeadline) {
+					break
+				}
+				continue
+			}
 			break
 		}
 	}
@@ -689,8 +701,8 @@ func createTunnel(peerOriginator string, info neighborInfo, localOriginator stri
 		return nil
 	}
 
-	// 8. 热添加到 NHDP (使用持久 TCP 连接)
-	out, err := tc.sendCommandSimple("/add_iface " + tunName)
+	// 8. 热添加到 NHDP (独立 TCP 连接, 避免与 JSON 查询竞争)
+	out, err := tc.sendCommandOnce("/add_iface " + tunName)
 	if err == nil && strings.Contains(out, "Added") {
 		log.info("/add_iface %s: OK", tunName)
 	} else {
@@ -718,8 +730,8 @@ func createTunnel(peerOriginator string, info neighborInfo, localOriginator stri
 func removeTunnel(tun *tunnelInfo, tc *telnetClient, log *logger) {
 	log.info("DEL neighbor %s gone -> removing %s", tun.peerOriginator, tun.name)
 
-	// 1. 从 NHDP 热删除 (使用持久 TCP 连接)
-	out, err := tc.sendCommandSimple("/del_iface " + tun.name)
+	// 1. 从 NHDP 热删除 (独立 TCP 连接)
+	out, err := tc.sendCommandOnce("/del_iface " + tun.name)
 	if err == nil && strings.Contains(strings.ToLower(out), "removed") {
 		log.info("/del_iface %s: OK", tun.name)
 	} else {
@@ -801,23 +813,23 @@ func scanExistingTunnels(localOriginator string, log *logger) map[string]*tunnel
 		}
 		tunIP := ipMatch[1]
 
-		// 从 /32 路由反查 peer_originator
+		// 从 /32 路由反查 peer_originator (匹配任意 IPv4 /32 路由)
 		var peerOriginator string
 		okRt, rtOut, _ := run(5*time.Second, "ip", "route", "show", "dev", tunName)
 		if okRt {
-			routeRe := regexp.MustCompile(`(?m)^(` + regexp.QuoteMeta(originatorPrefix) + `\d+)\s+`)
+			routeRe := regexp.MustCompile(`(?m)^(\d+\.\d+\.\d+\.\d+)\s+`)
 			for _, rm := range routeRe.FindAllStringSubmatch(rtOut, -1) {
 				candidate := rm[1]
-				if candidate != localOriginator {
+				if candidate != localOriginator && !strings.HasPrefix(candidate, "10.254.") {
 					peerOriginator = candidate
 					break
 				}
 			}
 		}
-
+		// 回退: 用隧道 remote IP (物理口地址)
 		if peerOriginator == "" {
-			log.warn("tunnel %s has no /32 route, can't identify peer, skipping", tunName)
-			continue
+			log.warn("tunnel %s has no /32 route, using remote %s as fallback", tunName, remoteIP)
+			peerOriginator = remoteIP
 		}
 
 		// 确定对端的隧道 IP (/31 中不是本机的那一个)

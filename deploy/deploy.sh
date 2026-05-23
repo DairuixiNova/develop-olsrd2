@@ -312,24 +312,19 @@ build_gre_meshd() {
     local gre_meshd_bin="$OUTPUT_DIR/gre-meshd"
     local gre_meshd_src="$PROJECT_DIR/daemons/gre-meshd"
 
-    # 检查是否需要重新编译 (源码比二进制新, 或二进制不存在)
-    local newest_src
-    newest_src=$(find "$gre_meshd_src" -name "*.go" -newer "$gre_meshd_bin" 2>/dev/null | head -1)
-    if [ -n "$newest_src" ] || [ ! -f "$gre_meshd_bin" ]; then
-        say "编译 gre-meshd (Go)..."
-        local goos="" goarch="" goarm=""
-        case "$BUILD_PLATFORM" in
-            gw) goos="linux"; goarch="arm64" ;;
-            node) goos="linux"; goarch="arm"; goarm="7" ;;
-            native) goos="linux"; goarch="amd64" ;;
-        esac
-        CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch GOARM=$goarm \
-            go build -ldflags="-s -w" -o "$gre_meshd_bin" "$gre_meshd_src/gre-meshd.go"
-        if [ ! -f "$gre_meshd_bin" ]; then
-            err "gre-meshd Go 编译失败"
-        fi
-        say "gre-meshd: $gre_meshd_bin ($(du -h "$gre_meshd_bin" | cut -f1))"
+    say "编译 gre-meshd (Go)..."
+    local goos="" goarch="" goarm=""
+    case "$BUILD_PLATFORM" in
+        gw) goos="linux"; goarch="arm64" ;;
+        node) goos="linux"; goarch="arm"; goarm="7" ;;
+        native) goos="linux"; goarch="amd64" ;;
+    esac
+    CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch GOARM=$goarm \
+        go build -a -ldflags="-s -w" -o "$gre_meshd_bin" "$gre_meshd_src/gre-meshd.go"
+    if [ ! -f "$gre_meshd_bin" ]; then
+        err "gre-meshd Go 编译失败"
     fi
+    say "gre-meshd: $gre_meshd_bin ($(du -h "$gre_meshd_bin" | cut -f1))"
 }
 
 check_connectivity() {

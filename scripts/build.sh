@@ -121,7 +121,7 @@ build_go_binary() {
         export GOOS="$goos"
         export GOARCH="$goarch"
         [ -n "$goarm" ] && export GOARM="$goarm"
-        go build -ldflags="-s -w" -o "$OUTPUT_DIR/gre-meshd" .
+        go build -a -ldflags="-s -w" -o "$OUTPUT_DIR/gre-meshd" .
     )
     echo "[build] gre-meshd: $(du -h "$OUTPUT_DIR/gre-meshd" | cut -f1)"
 }
