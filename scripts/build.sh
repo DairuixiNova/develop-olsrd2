@@ -77,12 +77,14 @@ configure_build() {
     fi
 
     echo "[build] Configuring for $PLATFORM..."
+    rm -rf "$BUILD_DIR"
     cmake -B "$BUILD_DIR" "${cmake_args[@]}" "$PROJECT_DIR"
 }
 
 # ---- Collect output ----
 collect_output() {
     if [ -n "$OUTPUT_DIR" ]; then
+        rm -rf "$OUTPUT_DIR"
         mkdir -p "$OUTPUT_DIR"
         find "$BUILD_DIR" -type f -executable -not -path "$BUILD_DIR/CMakeFiles/*" \
             | while read -r bin; do
