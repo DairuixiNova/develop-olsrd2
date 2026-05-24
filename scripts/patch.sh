@@ -525,19 +525,68 @@ _check_file_conflict() {
     $has_conflict && return 1 || return 0
 }
 
+# 获取 patch 文件的统计信息（文件名 + 行数）
+_patch_stat() {
+    local patch="$1"
+    if [ -f "$patch" ]; then
+        local files; files=$(grep -c '^diff --git' "$patch" 2>/dev/null || echo 0)
+        local lines; lines=$(wc -l < "$patch" 2>/dev/null || echo 0)
+        echo "$files files, $lines lines"
+    else
+        echo "(new)"
+    fi
+}
+
+# 验证 patches 已应用，未应用则提示并退出
+_check_applied_or_die() {
+    local reason="${1:-进行此操作}"
+    local patches
+    patches=($(_sorted_patches)) || { say "patches/ 目录为空"; return 0; }
+
+    local missing=()
+    for p in "${patches[@]}"; do
+        _applied_ok "$p" || missing+=("$(basename "$p")")
+    done
+
+    if [ ${#missing[@]} -eq 0 ]; then
+        return 0
+    fi
+
+    # 全部未应用：明确提示正确流程
+    if [ ${#missing[@]} -eq ${#patches[@]} ]; then
+        die "补丁未应用，无法${reason}。"$'\n'$'\n'\
+            "  正确流程:"$'\n'\
+            "  1. ./scripts/patch.sh apply          # 先应用补丁"$'\n'\
+            "  2. 修改 upstream/OONF/ 源码"$'\n'\
+            "  3. ./scripts/patch.sh create --name <名称> --force   # 再创建/更新补丁"
+    fi
+
+    # 部分未应用
+    die "以下补丁未应用，无法${reason}:"$'\n'\
+        "$(printf '  - %s\n' "${missing[@]}")"$'\n'\
+        "请先运行: ./scripts/patch.sh revert && ./scripts/patch.sh apply"
+}
+
 cmd_create() {
     local patch_name=""
     local force=false
+    local dry_run=false
 
     while [ $# -gt 0 ]; do
         case "$1" in
             --name) patch_name="$2"; shift 2 ;;
             --force) force=true; shift ;;
+            --dry-run) dry_run=true; shift ;;
             *) die "未知选项: $1";;
         esac
     done
 
     _validate_env
+
+    # 有 --name 且非 --dry-run 时，强制检查 patches 是否已应用
+    if [ -n "$patch_name" ] && ! $dry_run; then
+        _check_applied_or_die "创建/更新补丁"
+    fi
 
     # 收集上游改动
     local diff_text=""
@@ -785,7 +834,28 @@ cmd_create() {
         fi
     fi
 
+    # dry-run: 只预览不写入
+    if $dry_run; then
+        echo ""
+        say "预览模式 — 不会写入文件"
+        if [ -f "$output_path" ]; then
+            echo "  旧 patch: $(_patch_stat "$output_path")"
+        fi
+        echo "  新 patch: $(echo "$diff_text" | grep -c '^diff --git' || echo 0) files, $(echo "$diff_text" | wc -l) lines"
+        echo "──────────────────────────────────────────"
+        echo "$diff_text"
+        echo "──────────────────────────────────────────"
+        return 0
+    fi
+
     # 写入 diff
+    local old_stat
+    if [ -f "$output_path" ]; then
+        old_stat="$(_patch_stat "$output_path")"
+    else
+        old_stat="(新建)"
+    fi
+
     echo "$diff_text" > "$output_path"
 
     # 追加 checksum
@@ -793,8 +863,23 @@ cmd_create() {
     checksum=$(_compute_checksum "$output_path")
     echo "${CHECKSUM_MARKER} ${checksum}" >> "$output_path"
 
+    local new_stat; new_stat="$(_patch_stat "$output_path")"
     say "已创建 patch: $final_name"
     info "路径: $output_path"
+    info "旧: $old_stat → 新: $new_stat"
+
+    # 丢文件警告
+    if [ -f "$output_path" ] && [ "$old_stat" != "(新建)" ]; then
+        local old_files; old_files=$(grep -c '^diff --git' "$output_path" 2>/dev/null || echo 0)
+        # old_files 在覆盖前无法获取，用 _patch_stat 的 files 字段
+        local old_f_num; old_f_num=$(echo "$old_stat" | awk '{print $1}')
+        local new_f_num; new_f_num=$(echo "$new_stat" | awk '{print $1}')
+        if [ -n "$old_f_num" ] && [ -n "$new_f_num" ] && [ "$new_f_num" -lt "$old_f_num" ]; then
+            warn "⚠ 文件数减少: $old_f_num → $new_f_num 个文件"
+            warn "  旧 patch 的某些文件在当前 diff 中不存在，修改可能已丢失！"
+            warn "  检查: grep \"^diff\" patches/$final_name"
+        fi
+    fi
 
     # 更新状态文件
     if $is_overwrite; then
@@ -938,7 +1023,8 @@ cmd_help() {
             选项: --porcelain  机器可读格式
   create    从 upstream 未提交改动创建或更新 patch
             选项: --name <名称>  指定文件名 (自动编号)
-                  --force        覆盖已有 patch / 新建时自动隔离（隔离失败则拒绝）
+                  --force        覆盖已有 patch / 新建时自动隔离
+                  --dry-run      预览模式，只显示 diff 不写入文件
   isolate   <patch名>  隔离冲突 patch 到 tmp/（同文件冲突时的安全流程）
   restore   恢复被 isolate 移走的 patch 并全量验证
             说明:

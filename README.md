@@ -184,8 +184,11 @@ Bug 修复版本，解决 GW (aarch64) 和 Node (armv7l) 运行时的 use-after-
 ```bash
 ./scripts/patch.sh apply
 # 修改 upstream/OONF/ 源码 ...
-./scripts/patch.sh create --name <已有补丁名> --force
+./scripts/patch.sh create --name <已有补丁名> --force --dry-run  # 先预览
+./scripts/patch.sh create --name <已有补丁名> --force            # 确认后覆盖
 ```
+
+`create --force` 会自动检查补丁是否已应用（未应用会拒绝），并显示新旧 patch 的文件数/行数对比。文件数减少时会有醒目的 `⚠` 警告。
 
 ### 同一文件被多个补丁修改（冲突处理）
 
