@@ -1,8 +1,40 @@
 diff --git a/src/base/oonf_rfc5444.c b/src/base/oonf_rfc5444.c
-index bb37adfc..452a055c 100644
+index bb37adfc..9aca123e 100644
 --- a/src/base/oonf_rfc5444.c
 +++ b/src/base/oonf_rfc5444.c
-@@ -670,6 +670,18 @@ oonf_rfc5444_remove_interface(struct oonf_rfc5444_interface *interf, struct oonf
+@@ -634,17 +634,26 @@ oonf_rfc5444_remove_interface(struct oonf_rfc5444_interface *interf, struct oonf
+   OONF_INFO(LOG_RFC5444, "Remove interface %s from protocol %s (refcount was %d)", interf->name, interf->protocol->name,
+     interf->_refcount);
+ 
++  /* 先清理 listener，防止 refcount>1 提前返回时
++   * listener 仍留在 _listener 链表中，后续接口释放后
++   * _cb_interface_changed 遍历 _listener 时访问已释放内存 */
++  if (listener != NULL && listener->interface != NULL) {
++    list_remove(&listener->_node);
++    listener->interface = NULL;
++  }
++
++  /* remove change callback before refcount check to prevent it
++   * from firing after listener has been removed. This ensures the
++   * callback is removed even when refcount>1 returns early. */
++  oonf_callback_remove(&interf->_socket._change_callback);
++  interf->_socket.cb_settings_change = NULL;
++
+   if (interf->_refcount > 1) {
+     /* still users left for this interface */
+     interf->_refcount--;
+     return;
+   }
+ 
+-  if (listener != NULL && listener->interface != NULL) {
+-    list_remove(&listener->_node);
+-    listener->interface = NULL;
+-  }
+-
+   /* remove all remaining targets */
+   avl_for_each_element_safe(&interf->_target_tree, target, _node, t_it) {
+     _destroy_target(target);
+@@ -670,6 +679,18 @@ oonf_rfc5444_remove_interface(struct oonf_rfc5444_interface *interf, struct oonf
    /* cleanup configuration copy */
    oonf_packet_free_managed_config(&interf->_socket_config);
  
@@ -21,7 +53,7 @@ index bb37adfc..452a055c 100644
    /* free memory */
    oonf_class_free(&_interface_memcookie, interf);
  }
-@@ -1457,15 +1469,26 @@ _cb_interface_changed(struct oonf_packet_managed *managed, bool changed) {
+@@ -1457,15 +1478,26 @@ _cb_interface_changed(struct oonf_packet_managed *managed, bool changed) {
    struct oonf_rfc5444_interface *interf;
    struct oonf_rfc5444_interface_listener *l;
  
@@ -136,4 +168,4 @@ index cec24151..3ae3f672 100644
  
    /* mark all old addresses */
    avl_for_each_element_safe(&interf->_if_addresses, addr, _if_node, addr_it) {
-# PATCH_CHECKSUM: 301fc08b32f9fd934ed139e7866b3eb6902209102309b361e7ae83b43987769b
+# PATCH_CHECKSUM: 916a9f0f289ee5d7c2d90564416082a29f916165a1dab0b5cc202864270b5487
