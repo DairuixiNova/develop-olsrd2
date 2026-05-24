@@ -1,18 +1,31 @@
 diff --git a/src/base/oonf_packet_socket.c b/src/base/oonf_packet_socket.c
-index 10719a7a..c42c7f38 100644
+index 10719a7a..ae84e7f0 100644
 --- a/src/base/oonf_packet_socket.c
 +++ b/src/base/oonf_packet_socket.c
-@@ -294,6 +294,9 @@ oonf_packet_remove_managed(struct oonf_packet_managed *managed, bool forced) {
+@@ -286,6 +286,8 @@ oonf_packet_add_managed(struct oonf_packet_managed *managed) {
+  */
+ void
+ oonf_packet_remove_managed(struct oonf_packet_managed *managed, bool forced) {
++  OONF_WARN(LOG_PACKET, "callback REMOVE1 if=%s ptr=%p",
++    managed->_managed_config.interface, (void *)managed);
+   oonf_callback_remove(&managed->_change_callback);
+   oonf_packet_remove(&managed->socket_v4, forced);
+   oonf_packet_remove(&managed->socket_v6, forced);
+@@ -294,6 +296,13 @@ oonf_packet_remove_managed(struct oonf_packet_managed *managed, bool forced) {
  
    os_interface_remove(&managed->_if_listener);
    oonf_packet_free_managed_config(&managed->_managed_config);
 +
++  OONF_WARN(LOG_PACKET, "callback REMOVE2 if=%s ptr=%p",
++    managed->_managed_config.interface, (void *)managed);
 +  /* remove callback again: socket removal above may have re-added it */
 +  oonf_callback_remove(&managed->_change_callback);
++  OONF_WARN(LOG_PACKET, "callback REMOVE3 if=%s ptr=%p",
++    managed->_managed_config.interface, (void *)managed);
  }
  
  /**
-@@ -532,8 +535,16 @@ _apply_managed(struct oonf_packet_managed *managed) {
+@@ -532,8 +541,16 @@ _apply_managed(struct oonf_packet_managed *managed) {
    int result = 0;
  
    /* get interface */
@@ -30,7 +43,16 @@ index 10719a7a..c42c7f38 100644
    }
  
    if (_apply_managed_socketpair(AF_INET, managed, os_if, &changed, &managed->socket_v4, &managed->multicast_v4,
-@@ -562,7 +573,9 @@ _cb_delayed_change(struct oonf_callback *cb) {
+@@ -548,6 +565,8 @@ _apply_managed(struct oonf_packet_managed *managed) {
+ 
+   if (managed->cb_settings_change) {
+     managed->_change_callback_flag |= changed;
++    OONF_WARN(LOG_PACKET, "callback ADD if=%s changed=%d ptr=%p",
++      managed->_managed_config.interface, changed, (void *)managed);
+     oonf_callback_add(&managed->_change_callback);
+   }
+   return result;
+@@ -562,7 +581,9 @@ _cb_delayed_change(struct oonf_callback *cb) {
    struct oonf_packet_managed *managed;
  
    managed = container_of(cb, struct oonf_packet_managed, _change_callback);
@@ -41,7 +63,7 @@ index 10719a7a..c42c7f38 100644
    managed->_change_callback_flag = false;
  }
  
-@@ -744,6 +757,15 @@ _apply_managed_socket(struct oonf_packet_managed *managed, struct oonf_packet_so
+@@ -744,6 +765,15 @@ _apply_managed_socket(struct oonf_packet_managed *managed, struct oonf_packet_so
    }
    packet->os_if = data;
  
@@ -202,4 +224,4 @@ index 61f59126..ed3c1971 100644
  /**
   * Initialize the value buffers for a NHDP interface
   * @param nhdp_if nhdp interface
-# PATCH_CHECKSUM: 61fad7483d55544bd01e59bce61f3c8149b4a6c8a79093c19d57bec3732417b0
+# PATCH_CHECKSUM: fb4bccf9e4beaa69bf00dee3c0faf30886170787caac790cf418a5b87c83c956
