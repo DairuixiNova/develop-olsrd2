@@ -37,7 +37,7 @@ index 10719a7a..0fb42338 100644
      data != NULL ? data->name : "any");
    return 0;
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
-index 61f59126..9d0850b0 100644
+index 61f59126..df7dcabd 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
 +++ b/src/nhdp/nhdpinfo/nhdpinfo.c
 @@ -51,6 +51,7 @@
@@ -84,7 +84,7 @@ index 61f59126..9d0850b0 100644
    oonf_telnet_remove(&_telnet_commands[0]);
  }
  
-@@ -518,6 +527,80 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
+@@ -518,6 +527,91 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
    return oonf_viewer_telnet_help(con->out, OONF_NHDPINFO_SUBSYSTEM, con->parameter, _templates, ARRAYSIZE(_templates));
  }
  
@@ -156,6 +156,17 @@ index 61f59126..9d0850b0 100644
 +  }
 +
 +  nhdp_if->registered = false;
++
++  /* stop hello timer before removing interface, prevents use-after-free
++   * when del_iface races with a pending hello callback.
++   * nhdp_interface_remove → oonf_rfc5444_remove_interface handles socket cleanup. */
++  oonf_timer_stop(&nhdp_if->_hello_timer);
++
++  /* invalidate socket config for clean re-init on subsequent /add_iface
++   * (e.g. GRE tunnel recreated with different peer IP) */
++  netaddr_invalidate(&nhdp_if->rfc5444_if.interface->_socket_config.multicast_v4);
++  netaddr_invalidate(&nhdp_if->rfc5444_if.interface->_socket_config.multicast_v6);
++
 +  nhdp_interface_remove(nhdp_if);
 +
 +  abuf_appendf(con->out, "Removed interface %s\n", ifname);
@@ -165,4 +176,4 @@ index 61f59126..9d0850b0 100644
  /**
   * Initialize the value buffers for a NHDP interface
   * @param nhdp_if nhdp interface
-# PATCH_CHECKSUM: 63b2b71e091d9e9fe581da77f986163c573796cb82ba1a2119a00d448536a5d6
+# PATCH_CHECKSUM: 3cf2206bd94b5ddeb391df1d92b5ba835376e9c1fd00bd746df329a4d04a8bf1
