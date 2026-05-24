@@ -19,7 +19,7 @@ index bb37adfc..ed5d1a2d 100644
 +  OONF_WARN(LOG_RFC5444, "rfc5444_if_change done if=%s", managed->_managed_config.interface);
  }
 diff --git a/src/nhdp/nhdp/nhdp_interfaces.c b/src/nhdp/nhdp/nhdp_interfaces.c
-index cec24151..7e8f5401 100644
+index cec24151..694d38c3 100644
 --- a/src/nhdp/nhdp/nhdp_interfaces.c
 +++ b/src/nhdp/nhdp/nhdp_interfaces.c
 @@ -276,8 +276,8 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
@@ -33,7 +33,7 @@ index cec24151..7e8f5401 100644
  
    if (interf->_refcount > 1) {
      /* there are still users left */
-@@ -542,9 +542,18 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
+@@ -542,9 +542,19 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
    struct netaddr_str nbuf;
  #endif
  
@@ -42,10 +42,11 @@ index cec24151..7e8f5401 100644
 +    OONF_WARN(LOG_NHDP, "if_event SKIP null interface");
 +    return;
 +  }
-+  OONF_WARN(LOG_NHDP, "if_event if=%s changed=%d registered=%d",
-+    ifl->interface->name, changed, interf->registered);
  
    interf = container_of(ifl, struct nhdp_interface, rfc5444_if);
++  OONF_WARN(LOG_NHDP, "if_event if=%s changed=%d registered=%d",
++    ifl->interface->name, changed, interf->registered);
++
 +  if (!interf->registered) {
 +    OONF_WARN(LOG_NHDP, "if_event SKIP if=%s not registered", ifl->interface->name);
 +    return;
@@ -53,4 +54,4 @@ index cec24151..7e8f5401 100644
  
    /* mark all old addresses */
    avl_for_each_element_safe(&interf->_if_addresses, addr, _if_node, addr_it) {
-# PATCH_CHECKSUM: bac7a85b7e41090819fc36411b91d86e22c774af527c2ae39351302d6d70f8ed
+# PATCH_CHECKSUM: 965695f38dff069354dc9ae6208c2181f053d71c91816da0651caf4b4124305d
