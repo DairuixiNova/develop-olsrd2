@@ -1,23 +1,56 @@
+diff --git a/src/base/oonf_rfc5444.c b/src/base/oonf_rfc5444.c
+index bb37adfc..ed5d1a2d 100644
+--- a/src/base/oonf_rfc5444.c
++++ b/src/base/oonf_rfc5444.c
+@@ -1457,7 +1457,8 @@ _cb_interface_changed(struct oonf_packet_managed *managed, bool changed) {
+   struct oonf_rfc5444_interface *interf;
+   struct oonf_rfc5444_interface_listener *l;
+ 
+-  OONF_INFO(LOG_RFC5444, "RFC5444 Interface change event: %s", managed->_managed_config.interface);
++  OONF_WARN(LOG_RFC5444, "rfc5444_if_change if=%s changed=%d",
++    managed->_managed_config.interface, changed);
+ 
+   interf = container_of(managed, struct oonf_rfc5444_interface, _socket);
+ 
+@@ -1468,4 +1469,5 @@ _cb_interface_changed(struct oonf_packet_managed *managed, bool changed) {
+   list_for_each_element(&interf->_listener, l, _node) {
+     l->cb_interface_changed(l, changed);
+   }
++  OONF_WARN(LOG_RFC5444, "rfc5444_if_change done if=%s", managed->_managed_config.interface);
+ }
 diff --git a/src/nhdp/nhdp/nhdp_interfaces.c b/src/nhdp/nhdp/nhdp_interfaces.c
-index cec24151..5230f8c8 100644
+index cec24151..7e8f5401 100644
 --- a/src/nhdp/nhdp/nhdp_interfaces.c
 +++ b/src/nhdp/nhdp/nhdp_interfaces.c
-@@ -194,6 +194,17 @@ nhdp_interface_update_status(struct nhdp_interface *interf) {
-     }
-   }
+@@ -276,8 +276,8 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
+   struct nhdp_interface_addr *addr, *a_it;
+   struct nhdp_link *lnk, *l_it;
  
-+  /* P2P interfaces (GRE tunnels) always flood IPv4, regardless of dualstack
-+   * classification. The peer's WAPI IPv6 addresses in NHDP Hellos cause
-+   * dualstack_af_type=AF_INET6 which blocks IPv4 TC forwarding on tunnels. */
-+  {
-+    struct os_interface_listener *listener = nhdp_interface_get_if_listener(interf);
-+    if (listener && listener->data && listener->data->flags.pointtopoint) {
-+      interf->use_ipv4_for_flooding = true;
-+      interf->dualstack_af_type = AF_INET;
-+    }
+-  OONF_INFO(LOG_NHDP, "Remove interface to NHDP_interface tree: %s (refcount was %d)", nhdp_interface_get_name(interf),
+-    interf->_refcount);
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove if=%s refcount=%d",
++    nhdp_interface_get_name(interf), interf->_refcount);
+ 
+   if (interf->_refcount > 1) {
+     /* there are still users left */
+@@ -542,9 +542,18 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
+   struct netaddr_str nbuf;
+ #endif
+ 
+-  OONF_DEBUG(LOG_NHDP, "NHDP Interface change event: %s", ifl->interface->name);
++  if (!ifl->interface) {
++    OONF_WARN(LOG_NHDP, "if_event SKIP null interface");
++    return;
 +  }
-+
-   OONF_DEBUG(LOG_NHDP, "Interface %s: floodv4=%d floodv6=%d dualstack=%d", nhdp_interface_get_name(interf),
-     interf->use_ipv4_for_flooding, interf->use_ipv6_for_flooding, interf->dualstack_af_type);
- }
-# PATCH_CHECKSUM: 988722511ca43c4cae900927c839d7fbbc2a7775dc053acd76c8eee735c42564
++  OONF_WARN(LOG_NHDP, "if_event if=%s changed=%d registered=%d",
++    ifl->interface->name, changed, interf->registered);
+ 
+   interf = container_of(ifl, struct nhdp_interface, rfc5444_if);
++  if (!interf->registered) {
++    OONF_WARN(LOG_NHDP, "if_event SKIP if=%s not registered", ifl->interface->name);
++    return;
++  }
+ 
+   /* mark all old addresses */
+   avl_for_each_element_safe(&interf->_if_addresses, addr, _if_node, addr_it) {
+# PATCH_CHECKSUM: bac7a85b7e41090819fc36411b91d86e22c774af527c2ae39351302d6d70f8ed
