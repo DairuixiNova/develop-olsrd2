@@ -30,10 +30,21 @@ index 4546aca9..adfb32f5 100644
  
  /**
 diff --git a/src/nhdp/nhdp/nhdp_domain.c b/src/nhdp/nhdp/nhdp_domain.c
-index 44e3b6a9..b13eaad3 100644
+index 44e3b6a9..7bc09059 100644
 --- a/src/nhdp/nhdp/nhdp_domain.c
 +++ b/src/nhdp/nhdp/nhdp_domain.c
-@@ -656,7 +656,13 @@ nhdp_domain_process_mpr_tlv(
+@@ -645,6 +645,10 @@ nhdp_domain_process_mpr_tlv(
+   size_t bit_idx, byte_idx;
+   size_t i;
+ 
++  if (!lnk || !lnk->neigh || !lnk->local_if) {
++    return;
++  }
++
+   lnk->local_is_flooding_mpr = false;
+   list_for_each_element(&_domain_list, domain, _node) {
+     nhdp_domain_get_neighbordata(domain, lnk->neigh)->local_is_mpr = false;
+@@ -656,7 +660,13 @@ nhdp_domain_process_mpr_tlv(
  
    /* set flooding MPR flag */
    lnk->local_is_flooding_mpr = (tlv->single_value[0] & RFC7181_MPR_FLOODING) != 0;
@@ -48,4 +59,4 @@ index 44e3b6a9..b13eaad3 100644
  
    /* set routing MPR flags */
    for (i = 0; i < mprtypes_size; i++) {
-# PATCH_CHECKSUM: 5ba0cb28d96d68f1546cb7def4de6ecb374e79b99edd22effffb4693b00850ff
+# PATCH_CHECKSUM: b28c5b75c1c85c930a204f57f6d64d94e54e30025294b62b05bb486d9f3cf62f
