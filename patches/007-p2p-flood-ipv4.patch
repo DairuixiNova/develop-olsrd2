@@ -19,7 +19,7 @@ index bb37adfc..ed5d1a2d 100644
 +  OONF_WARN(LOG_RFC5444, "rfc5444_if_change done if=%s", managed->_managed_config.interface);
  }
 diff --git a/src/nhdp/nhdp/nhdp_interfaces.c b/src/nhdp/nhdp/nhdp_interfaces.c
-index cec24151..c0cc30a1 100644
+index cec24151..3ae3f672 100644
 --- a/src/nhdp/nhdp/nhdp_interfaces.c
 +++ b/src/nhdp/nhdp/nhdp_interfaces.c
 @@ -276,8 +276,8 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
@@ -33,7 +33,7 @@ index cec24151..c0cc30a1 100644
  
    if (interf->_refcount > 1) {
      /* there are still users left */
-@@ -285,29 +285,46 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
+@@ -285,29 +285,44 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
      return;
    }
  
@@ -61,12 +61,11 @@ index cec24151..c0cc30a1 100644
  
 +  OONF_WARN(LOG_NHDP, "nhdp_if_remove step6 links if=%s", nhdp_interface_get_name(interf));
    list_for_each_element_safe(&interf->_links, lnk, _if_node, l_it) {
-     nhdp_db_link_set_unsymmetric(lnk);
-+    /* stop validity timer to prevent use-after-free when vtime fires
-+     * after this interface has been freed by oonf_class_free below */
-+    oonf_timer_stop(&lnk->vtime);
-+    oonf_timer_stop(&lnk->heard_time);
-+    nhdp_interface_remove_link(lnk);
+-    nhdp_db_link_set_unsymmetric(lnk);
++    /* fully remove link from all lists (interface, neighbor, global)
++     * and free it — prevents stale lnk->local_if dangling pointer
++     * when nhdp_db_neighbor_set_originator iterates neigh->_links */
++    nhdp_db_link_remove(lnk);
    }
  
 -  /* remove first from tree because we use the interface name as a key */
@@ -83,7 +82,7 @@ index cec24151..c0cc30a1 100644
    oonf_class_free(&_interface_info, interf);
  }
  
-@@ -542,9 +559,19 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
+@@ -542,9 +557,19 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
    struct netaddr_str nbuf;
  #endif
  
@@ -104,4 +103,4 @@ index cec24151..c0cc30a1 100644
  
    /* mark all old addresses */
    avl_for_each_element_safe(&interf->_if_addresses, addr, _if_node, addr_it) {
-# PATCH_CHECKSUM: a0f71460e5fc10e77d266603b1d1666b48b19b02caaf04bb5f990ef6e6cf6151
+# PATCH_CHECKSUM: b7547f9bf72da6192eb74cd5087f607539dd9c2464b52786fa55d73384f83921
