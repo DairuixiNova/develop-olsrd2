@@ -135,18 +135,6 @@ unicast_hello   true
 
 有已知邻居时用单播发送，仅冷启动时回退组播。避免 WAPI STA 芯片组播队列拥塞导致丢包。
 
-## 版本历史
-
-### v0.1.2 (2026-05-24)
-
-Bug 修复版本，解决 GW (aarch64) 和 Node (armv7l) 运行时的 use-after-free 崩溃。
-
-- **fix: `_cb_interface_event` 未初始化 `interf` 变量** — `container_of` 赋值移到使用前，修复 GCC aarch64 将未初始化变量优化为 NULL 导致的 SIGSEGV
-- **fix: `nhdp_interface_remove` link 清理不完整** — 改用 `nhdp_db_link_remove` 彻底从所有链表移除 link，修复 `neigh->_links` 残留导致的 `avl_remove` 崩溃
-- **fix: `oonf_rfc5444_remove_interface` 回调 use-after-free** — `_refcount > 1` 提前返回前移除 `_change_callback` 并 NULL `cb_settings_change`，防止接口释放后回调仍触发
-- **fix: `_cb_interface_changed` 防御已释放接口** — 通过 `config.user` 自引用检查拦截已释放/重用内存的接口
-- **debug: 增加关键路径诊断日志** — `nhdp_reader` Link 处理、`oonf_packet_socket` 回调 ADD/REMOVE
-
 ## 补丁管理 (patch.sh)
 
 **切勿直接编辑 `patches/` 目录下的 `.patch` 文件！** 每个 patch 末尾包含 SHA256 checksum，直接编辑会导致校验失败，`apply` 会拒绝执行。
@@ -208,4 +196,8 @@ Bug 修复版本，解决 GW (aarch64) 和 Node (armv7l) 运行时的 use-after-
 ```
 
 `isolate` 会将冲突的 patch 移到 `tmp/`（已 gitignore），`restore` 恢复并重新 apply 全部。如果 `restore` 时报 warn（patch 无法 apply），说明修改区域有重叠，需要同样流程更新冲突的 patch。
+
+## 版本历史
+
+详见 [CHANGELOG.md](CHANGELOG.md)。
 
