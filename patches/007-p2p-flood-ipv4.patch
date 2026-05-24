@@ -19,7 +19,7 @@ index bb37adfc..ed5d1a2d 100644
 +  OONF_WARN(LOG_RFC5444, "rfc5444_if_change done if=%s", managed->_managed_config.interface);
  }
 diff --git a/src/nhdp/nhdp/nhdp_interfaces.c b/src/nhdp/nhdp/nhdp_interfaces.c
-index cec24151..694d38c3 100644
+index cec24151..c0cc30a1 100644
 --- a/src/nhdp/nhdp/nhdp_interfaces.c
 +++ b/src/nhdp/nhdp/nhdp_interfaces.c
 @@ -276,8 +276,8 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
@@ -33,7 +33,57 @@ index cec24151..694d38c3 100644
  
    if (interf->_refcount > 1) {
      /* there are still users left */
-@@ -542,9 +542,19 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
+@@ -285,29 +285,46 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
+     return;
+   }
+ 
++  /* remove first from tree because we use the interface name as a key.
++   * This must come FIRST to prevent lookups while we clean up links/addrs. */
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove step1 tree if=%s", nhdp_interface_get_name(interf));
++  avl_remove(&_interface_tree, &interf->_node);
++
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove step2 event if=%s", nhdp_interface_get_name(interf));
+   /* trigger event */
+   oonf_class_event(&_interface_info, interf, OONF_OBJECT_REMOVED);
+ 
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove step3 free_filter if=%s", nhdp_interface_get_name(interf));
+   /* free filter */
+   netaddr_acl_remove(&interf->ifaddr_filter);
+ 
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove step4 stop_hello if=%s", nhdp_interface_get_name(interf));
+   /* stop Hellos */
+   oonf_timer_stop(&interf->_hello_timer);
+ 
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove step5 addrs if=%s", nhdp_interface_get_name(interf));
+   avl_for_each_element_safe(&interf->_if_addresses, addr, _if_node, a_it) {
+     _remove_addr(addr);
+   }
+ 
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove step6 links if=%s", nhdp_interface_get_name(interf));
+   list_for_each_element_safe(&interf->_links, lnk, _if_node, l_it) {
+     nhdp_db_link_set_unsymmetric(lnk);
++    /* stop validity timer to prevent use-after-free when vtime fires
++     * after this interface has been freed by oonf_class_free below */
++    oonf_timer_stop(&lnk->vtime);
++    oonf_timer_stop(&lnk->heard_time);
++    nhdp_interface_remove_link(lnk);
+   }
+ 
+-  /* remove first from tree because we use the interface name as a key */
+-  avl_remove(&_interface_tree, &interf->_node);
+-
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove step7 os_if if=%s", nhdp_interface_get_name(interf));
+   /* now clean up the rest */
+   os_interface_remove(&interf->os_if_listener);
++
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove step8 rfc5444 if=%s", nhdp_interface_get_name(interf));
+   oonf_rfc5444_remove_interface(interf->rfc5444_if.interface, &interf->rfc5444_if);
++
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove step9 free if=%s", nhdp_interface_get_name(interf));
+   oonf_class_free(&_interface_info, interf);
+ }
+ 
+@@ -542,9 +559,19 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
    struct netaddr_str nbuf;
  #endif
  
@@ -54,4 +104,4 @@ index cec24151..694d38c3 100644
  
    /* mark all old addresses */
    avl_for_each_element_safe(&interf->_if_addresses, addr, _if_node, addr_it) {
-# PATCH_CHECKSUM: 965695f38dff069354dc9ae6208c2181f053d71c91816da0651caf4b4124305d
+# PATCH_CHECKSUM: a0f71460e5fc10e77d266603b1d1666b48b19b02caaf04bb5f990ef6e6cf6151

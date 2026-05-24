@@ -37,7 +37,7 @@ index 10719a7a..0fb42338 100644
      data != NULL ? data->name : "any");
    return 0;
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
-index 61f59126..df7dcabd 100644
+index 61f59126..ed3c1971 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
 +++ b/src/nhdp/nhdpinfo/nhdpinfo.c
 @@ -51,6 +51,7 @@
@@ -84,7 +84,7 @@ index 61f59126..df7dcabd 100644
    oonf_telnet_remove(&_telnet_commands[0]);
  }
  
-@@ -518,6 +527,91 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
+@@ -518,6 +527,96 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
    return oonf_viewer_telnet_help(con->out, OONF_NHDPINFO_SUBSYSTEM, con->parameter, _templates, ARRAYSIZE(_templates));
  }
  
@@ -169,11 +169,16 @@ index 61f59126..df7dcabd 100644
 +
 +  nhdp_interface_remove(nhdp_if);
 +
++  OONF_WARN(LOG_NHDPINFO, "del_iface after_remove if=%s", ifname);
++
 +  abuf_appendf(con->out, "Removed interface %s\n", ifname);
++
++  OONF_WARN(LOG_NHDPINFO, "del_iface after_response if=%s", ifname);
++
 +  return TELNET_RESULT_ACTIVE;
 +}
 +
  /**
   * Initialize the value buffers for a NHDP interface
   * @param nhdp_if nhdp interface
-# PATCH_CHECKSUM: 3cf2206bd94b5ddeb391df1d92b5ba835376e9c1fd00bd746df329a4d04a8bf1
+# PATCH_CHECKSUM: 5c5355fd11409fcc8f14369f6265d12b4bda44f616f5affe6a0043a794cd769b
