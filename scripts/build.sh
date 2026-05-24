@@ -117,13 +117,23 @@ build_go_binary() {
     esac
 
     echo "[build] Building gre-meshd (Go) for $PLATFORM ($goarch)..."
+
+    # 生成 gre-meshd 版本号 (与 gen_version 逻辑一致)
+    local go_git_commit go_tag go_ver go_dev
+    go_git_commit=$(git -C "$PROJECT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
+    go_tag=$(git -C "$PROJECT_DIR" describe --tags --abbrev=0 2>/dev/null || echo "unknown")
+    go_ver="yuukang/olsrd2 ${go_tag}-g${go_git_commit}"
+    if ! git -C "$PROJECT_DIR" diff-index --ignore-submodules=dirty --quiet HEAD -- 2>/dev/null; then
+        go_ver="${go_ver}-dev"
+    fi
+
     (
         cd "$PROJECT_DIR/daemons/gre-meshd"
         export CGO_ENABLED=0
         export GOOS="$goos"
         export GOARCH="$goarch"
         [ -n "$goarm" ] && export GOARM="$goarm"
-        go build -a -ldflags="-s -w" -o "$OUTPUT_DIR/gre-meshd" .
+        go build -a -ldflags="-s -w -X 'main.version=${go_ver}'" -o "$OUTPUT_DIR/gre-meshd" .
     )
     echo "[build] gre-meshd: $(du -h "$OUTPUT_DIR/gre-meshd" | cut -f1)"
 }

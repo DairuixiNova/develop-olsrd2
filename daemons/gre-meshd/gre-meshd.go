@@ -28,6 +28,9 @@ import (
 	"time"
 )
 
+// 版本号, 构建时通过 ldflags 注入: -ldflags "-X main.version=xxx"
+var version = "unknown"
+
 // ============================================================
 // 常量
 // ============================================================
@@ -1203,9 +1206,15 @@ func runOnce(tc *telnetClient, log *logger) {
 // ============================================================
 
 func main() {
+	showVersion := flag.Bool("v", false, "输出版本号后退出")
 	debug := flag.Bool("debug", false, "同时输出日志到 stderr")
 	once := flag.Bool("once", false, "单次运行打印邻居信息后退出")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println(version)
+		os.Exit(0)
+	}
 
 	tc := newTelnetClient(fmt.Sprintf("%s:%d", telnetHost, telnetPort))
 	defer tc.Close()
