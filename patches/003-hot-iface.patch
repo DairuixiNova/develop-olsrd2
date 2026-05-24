@@ -1,8 +1,18 @@
 diff --git a/src/base/oonf_packet_socket.c b/src/base/oonf_packet_socket.c
-index 10719a7a..0fb42338 100644
+index 10719a7a..be03d006 100644
 --- a/src/base/oonf_packet_socket.c
 +++ b/src/base/oonf_packet_socket.c
-@@ -532,8 +532,16 @@ _apply_managed(struct oonf_packet_managed *managed) {
+@@ -294,6 +294,9 @@ oonf_packet_remove_managed(struct oonf_packet_managed *managed, bool forced) {
+ 
+   os_interface_remove(&managed->_if_listener);
+   oonf_packet_free_managed_config(&managed->_managed_config);
++
++  /* remove callback again: socket removal above may have re-added it */
++  oonf_callback_remove(&managed->_change_callback);
+ }
+ 
+ /**
+@@ -532,8 +535,16 @@ _apply_managed(struct oonf_packet_managed *managed) {
    int result = 0;
  
    /* get interface */
@@ -20,7 +30,7 @@ index 10719a7a..0fb42338 100644
    }
  
    if (_apply_managed_socketpair(AF_INET, managed, os_if, &changed, &managed->socket_v4, &managed->multicast_v4,
-@@ -744,6 +752,15 @@ _apply_managed_socket(struct oonf_packet_managed *managed, struct oonf_packet_so
+@@ -744,6 +755,15 @@ _apply_managed_socket(struct oonf_packet_managed *managed, struct oonf_packet_so
    }
    packet->os_if = data;
  
@@ -181,4 +191,4 @@ index 61f59126..ed3c1971 100644
  /**
   * Initialize the value buffers for a NHDP interface
   * @param nhdp_if nhdp interface
-# PATCH_CHECKSUM: 5c5355fd11409fcc8f14369f6265d12b4bda44f616f5affe6a0043a794cd769b
+# PATCH_CHECKSUM: 84721c7b27dbaffe39b9a9b3893977fc299ad857236adfb6cc487c9dafa3a713
