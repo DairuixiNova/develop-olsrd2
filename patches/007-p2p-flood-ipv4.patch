@@ -1,20 +1,53 @@
 diff --git a/src/base/oonf_rfc5444.c b/src/base/oonf_rfc5444.c
-index bb37adfc..ed5d1a2d 100644
+index bb37adfc..452a055c 100644
 --- a/src/base/oonf_rfc5444.c
 +++ b/src/base/oonf_rfc5444.c
-@@ -1457,7 +1457,8 @@ _cb_interface_changed(struct oonf_packet_managed *managed, bool changed) {
+@@ -670,6 +670,18 @@ oonf_rfc5444_remove_interface(struct oonf_rfc5444_interface *interf, struct oonf
+   /* cleanup configuration copy */
+   oonf_packet_free_managed_config(&interf->_socket_config);
+ 
++  /* remove change callback again: socket/target removal above
++   * may have re-added it via _apply_managed -> oonf_callback_add */
++  oonf_callback_remove(&interf->_socket._change_callback);
++
++  /* nullify the callback to prevent use-after-free if it fires */
++  interf->_socket.cb_settings_change = NULL;
++
++  /* clear self-references so _cb_interface_changed can detect freed
++   * or reused interfaces (config.user is checked before any access) */
++  interf->_socket.config.user = NULL;
++  interf->_node.key = NULL;
++
+   /* free memory */
+   oonf_class_free(&_interface_memcookie, interf);
+ }
+@@ -1457,15 +1469,26 @@ _cb_interface_changed(struct oonf_packet_managed *managed, bool changed) {
    struct oonf_rfc5444_interface *interf;
    struct oonf_rfc5444_interface_listener *l;
  
 -  OONF_INFO(LOG_RFC5444, "RFC5444 Interface change event: %s", managed->_managed_config.interface);
+-
++  /* skip events on freed interfaces whose memory was reused:
++   * _socket.config.user is initialized to point to interf itself
++   * in oonf_rfc5444_add_interface, and is zeroed after reuse.
++   * This check must come FIRST, before any managed->field access. */
+   interf = container_of(managed, struct oonf_rfc5444_interface, _socket);
++  if (managed->config.user != interf) {
++    return;
++  }
++
 +  OONF_WARN(LOG_RFC5444, "rfc5444_if_change if=%s changed=%d",
 +    managed->_managed_config.interface, changed);
  
-   interf = container_of(managed, struct oonf_rfc5444_interface, _socket);
+   if (changed) {
+     _reconfigure_interface(interf, NULL, true);
+   }
  
-@@ -1468,4 +1469,5 @@ _cb_interface_changed(struct oonf_packet_managed *managed, bool changed) {
    list_for_each_element(&interf->_listener, l, _node) {
-     l->cb_interface_changed(l, changed);
+-    l->cb_interface_changed(l, changed);
++    if (l->cb_interface_changed) {
++      l->cb_interface_changed(l, changed);
++    }
    }
 +  OONF_WARN(LOG_RFC5444, "rfc5444_if_change done if=%s", managed->_managed_config.interface);
  }
@@ -103,4 +136,4 @@ index cec24151..3ae3f672 100644
  
    /* mark all old addresses */
    avl_for_each_element_safe(&interf->_if_addresses, addr, _if_node, addr_it) {
-# PATCH_CHECKSUM: b7547f9bf72da6192eb74cd5087f607539dd9c2464b52786fa55d73384f83921
+# PATCH_CHECKSUM: 301fc08b32f9fd934ed139e7866b3eb6902209102309b361e7ae83b43987769b
