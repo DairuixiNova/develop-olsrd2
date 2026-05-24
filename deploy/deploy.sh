@@ -319,8 +319,18 @@ build_gre_meshd() {
         node) goos="linux"; goarch="arm"; goarm="7" ;;
         native) goos="linux"; goarch="amd64" ;;
     esac
+
+    # 生成 gre-meshd 版本号
+    local go_ver
+    local go_git_commit=$(git -C "$PROJECT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
+    local go_tag=$(git -C "$PROJECT_DIR" describe --tags --abbrev=0 2>/dev/null || echo "unknown")
+    go_ver="yuukang/olsrd2 ${go_tag}-g${go_git_commit}"
+    if ! git -C "$PROJECT_DIR" diff-index --ignore-submodules=dirty --quiet HEAD -- 2>/dev/null; then
+        go_ver="${go_ver}-dev"
+    fi
+
     CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch GOARM=$goarm \
-        go build -a -ldflags="-s -w" -o "$gre_meshd_bin" "$gre_meshd_src/gre-meshd.go"
+        go build -a -ldflags="-s -w -X 'main.version=${go_ver}'" -o "$gre_meshd_bin" "$gre_meshd_src/gre-meshd.go"
     if [ ! -f "$gre_meshd_bin" ]; then
         err "gre-meshd Go 编译失败"
     fi
