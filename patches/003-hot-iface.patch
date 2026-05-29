@@ -80,7 +80,7 @@ index 10719a7a..ae84e7f0 100644
      data != NULL ? data->name : "any");
    return 0;
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
-index 61f59126..ed3c1971 100644
+index 61f59126..9a726fa6 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
 +++ b/src/nhdp/nhdpinfo/nhdpinfo.c
 @@ -51,6 +51,7 @@
@@ -156,8 +156,8 @@ index 61f59126..ed3c1971 100644
 +  }
 +
 +  nhdp_if->registered = true;
-+  nhdp_if->hello_interval = 2000;
-+  nhdp_if->validity_time = 20000;
++  nhdp_if->hello_interval = 1000;
++  nhdp_if->validity_time = 3000;
 +  nhdp_if->unicast_hello = true;
 +  nhdp_if->use_ipv4_for_flooding = true;
 +
@@ -224,4 +224,4 @@ index 61f59126..ed3c1971 100644
  /**
   * Initialize the value buffers for a NHDP interface
   * @param nhdp_if nhdp interface
-# PATCH_CHECKSUM: fb4bccf9e4beaa69bf00dee3c0faf30886170787caac790cf418a5b87c83c956
+# PATCH_CHECKSUM: 37c6c288cadb4d3f8ceebb43274668f8b8aed6ec4dd8f71c49755d2906717882

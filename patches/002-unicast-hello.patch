@@ -13,13 +13,18 @@ index 2253d7be..67941698 100644
    uint64_t hello_interval;
  
 diff --git a/src/nhdp/nhdp/nhdp.c b/src/nhdp/nhdp/nhdp.c
-index dd1609e5..39f4f76c 100644
+index dd1609e5..531cf0ef 100644
 --- a/src/nhdp/nhdp/nhdp.c
 +++ b/src/nhdp/nhdp/nhdp.c
-@@ -123,6 +123,8 @@ static struct cfg_schema_entry _interface_entries[] = {
-     nhdp_interface, validity_time, "hello_validity", "20.0", "Validity time for NHDP Hello Messages", 100),
+@@ -120,9 +120,11 @@ static struct cfg_schema_entry _interface_entries[] = {
+   CFG_MAP_ACL_V46(nhdp_interface, ifaddr_filter, "ifaddr_filter", "-127.0.0.0/8\0-::1\0" ACL_DEFAULT_ACCEPT,
+     "Filter for ip interface addresses that should be included in HELLO messages"),
    CFG_MAP_CLOCK_MIN(
-     nhdp_interface, hello_interval, "hello_interval", "2.0", "Time interval between two NHDP Hello Messages", 100),
+-    nhdp_interface, validity_time, "hello_validity", "20.0", "Validity time for NHDP Hello Messages", 100),
++    nhdp_interface, validity_time, "hello_validity", "3.0", "Validity time for NHDP Hello Messages", 100),
+   CFG_MAP_CLOCK_MIN(
+-    nhdp_interface, hello_interval, "hello_interval", "2.0", "Time interval between two NHDP Hello Messages", 100),
++    nhdp_interface, hello_interval, "hello_interval", "1.0", "Time interval between two NHDP Hello Messages", 100),
 +  CFG_MAP_BOOL(nhdp_interface, unicast_hello, "unicast_hello", "true",
 +    "Use unicast NHDP Hellos to known neighbors, multicast only for cold start"),
  };
@@ -212,4 +217,4 @@ index 8530cc98..82d7c639 100644
    return forward;
  }
  
-# PATCH_CHECKSUM: 1e9a1c2d880baa8dd9ee7e3d5c7152aad07102b4f8206e4b10b9d621597583ee
+# PATCH_CHECKSUM: e783bd1d6cbf238869b7d22a1ef110c8c7cc2e7485ab909ed13c4d46e4ee502b
