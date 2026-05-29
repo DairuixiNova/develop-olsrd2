@@ -583,8 +583,10 @@ cmd_create() {
 
     _validate_env
 
-    # 有 --name 且非 --dry-run 时，强制检查 patches 是否已应用
-    if [ -n "$patch_name" ] && ! $dry_run; then
+    # 有 --name 且非 --dry-run 且非 --force 时，检查 patches 是否已应用。
+    # --force 表示用户明确要更新已有 patch，此时修改过文件是预期行为，
+    # _applied_ok 的 reverse check 会因为文件已修改而失败，不应阻止。
+    if [ -n "$patch_name" ] && ! $dry_run && ! $force; then
         _check_applied_or_die "创建/更新补丁"
     fi
 
