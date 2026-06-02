@@ -6,6 +6,7 @@
 
 ### 新增
 
+- **WAPI CPE 管理网段过滤** — `005-exclude-linklocal-acl.patch` 新增 `192.168.71.0/24` 地址过滤，WAPI CPE 管理 IP 不进入 olsrd2 地址树，管理网段与 mesh 路由域隔离
 - **ADB 直连部署** — `deploy.sh` 新增 `--adb <usb>` 参数，通过 USB 直连 T153 节点部署，无需 GW 跳板。USB 路径固定不变 (`usb:2-1`=L2B, `usb:2-2`=L2A, `usb:2-3`=L3`)，自动检测设备 IP，`adb push` 传文件 + `adb shell` 执行命令。SSH 跳板模式保留，两种模式并存
 - **`doc/DEPLOY.md`** — 部署指南：编译→拓扑确认→部署→验证的完整流程，含 ADB 设备识别和子网分配
 - **`doc/VERIFICATION.md`** — 全链路验证方案：GW/L2A/L2B/L3 逐项检查清单、通过标准表、诊断日志速查

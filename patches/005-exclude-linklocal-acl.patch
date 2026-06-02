@@ -1,8 +1,8 @@
 diff --git a/src/base/os_linux/os_interface_linux.c b/src/base/os_linux/os_interface_linux.c
-index bade2e52..e442d985 100644
+index bade2e52..33cdef16 100644
 --- a/src/base/os_linux/os_interface_linux.c
 +++ b/src/base/os_linux/os_interface_linux.c
-@@ -1114,6 +1114,16 @@ _address_parse_nlmsg(const char *ifname, struct nlmsghdr *msg) {
+@@ -1114,6 +1114,20 @@ _address_parse_nlmsg(const char *ifname, struct nlmsghdr *msg) {
      }
    }
  
@@ -14,9 +14,13 @@ index bade2e52..e442d985 100644
 +    if (strncmp(nbuf.buf, "169.254.", 8) == 0) {
 +      return;
 +    }
++    /* 跳过 192.168.71.0/24 WAPI CPE 管理网地址 */
++    if (strncmp(nbuf.buf, "192.168.71.", 11) == 0) {
++      return;
++    }
 +  }
 +
    if (!netaddr_is_unspec(&ifa_local)) {
      if (msg->nlmsg_type == RTM_NEWADDR) {
        _add_address(ifdata, &ifa_local, false);
-# PATCH_CHECKSUM: 43642e258d2ff01c645dcd3c28b7f755a4aec5e16bfb9d0aa37fa7a785f6b853
+# PATCH_CHECKSUM: 53ec047b01e8bf6702aaebecb24cb9748966aab96f865d16c6448b5063e913aa
