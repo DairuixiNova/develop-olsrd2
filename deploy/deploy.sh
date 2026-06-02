@@ -615,12 +615,23 @@ deploy_linkd() {
 configure_wapi_mgmt() {
     [ "$MODE" = "node" ] || return 0
 
-    local mgmt_ip="192.168.71.241"
+    local mgmt_ip="192.168.71.230"
     local cpe_eth1="192.168.71.231"
     local cpe_eth2="192.168.71.232"
 
     say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → eth1:$cpe_eth1 eth2:$cpe_eth2"
     do_ssh "
+        # --- 清理旧的 WAPI 管理 IP/路由 (防止多次部署残留) ---
+        ip addr show eth1 | grep 'inet ' | awk '{print \$2}' | grep '192.168.71.' \
+            | while read old; do ip addr del \$old dev eth1 2>/dev/null || true; done
+        ip route | grep '192.168.71.' | awk '{print \$1}' \
+            | while read old; do ip route del \$old dev eth1 2>/dev/null || true; done
+        ip addr show eth2 | grep 'inet ' | awk '{print \$2}' | grep '192.168.71.' \
+            | while read old; do ip addr del \$old dev eth2 2>/dev/null || true; done
+        ip route | grep '192.168.71.' | awk '{print \$1}' \
+            | while read old; do ip route del \$old dev eth2 2>/dev/null || true; done
+
+        # --- 配置新的管理 IP 和路由 ---
         # eth1 主 STA 口
         ip addr add ${mgmt_ip}/32 dev eth1 2>/dev/null || true
         ip route add ${cpe_eth1}/32 dev eth1 2>/dev/null || true
