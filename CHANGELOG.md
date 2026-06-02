@@ -1,5 +1,24 @@
 # 版本更新历史
 
+## v0.2.0 (2026-06-02)
+
+**linkd 链路监控守护进程 (link-monitord + sta-manager)**
+
+### 新增
+
+- **`daemons/linkd/`** — 链路监控守护进程, 合并 link-monitord 和 sta-manager 为一个 Go 二进制
+  - `main.go` — 主入口, 配置加载 (key=value), telnet 客户端, NHDP JSON 轮询, 信号处理
+  - `monitor.go` — 劣化检测器: 滑动窗口 5 次 (10s), domain_metric_in_raw > 50M 连续 3 次触发
+  - `staman.go` — StaManager 接口 + stubStaManager + wapiStaManager (扫描/切换/lock)
+  - `wapi.go` — WAPI CPE HTTPS 客户端: 登录(MD5)/扫描/连接/状态轮询/登出
+  - `debug.go` — TCP 调试控制台: scan/switch/lock/unlock/status/config 命令
+  - `linkd.conf` — 配置文件模板
+  - `linkd.service` — systemd 单元文件
+- **`doc/wapi-cpe-api.md`** — WAPI CPE 管理后台 API 逆向文档 (登录/扫描/连接/状态查询)
+- **调试控制台** — `nc 127.0.0.1 <port>` 手动控制 STA 连接, 支持 lock/unlock 固定 AP
+
+---
+
 ## v0.1.2 (2026-05-24)
 
 **use-after-free 崩溃修复 + 补丁管理增强**

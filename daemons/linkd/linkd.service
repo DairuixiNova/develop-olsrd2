@@ -1,0 +1,25 @@
+[Unit]
+Description=Link Monitor and STA Manager for OLSRv2 Mesh
+After=olsrd2.service
+Requires=olsrd2.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/linkd
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+User=root
+Group=root
+
+StandardOutput=journal
+StandardError=journal
+
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

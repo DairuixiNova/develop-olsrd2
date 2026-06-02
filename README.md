@@ -39,7 +39,8 @@ OLSRv2 路由协议嵌入式部署，基于 OONF 框架。
 ├── patches/           # 自定义补丁 (.patch)，含 checksum 防篡改
 ├── toolchain/         # 交叉编译 CMake 工具链
 ├── daemons/
-│   └── gre-meshd/     # GRE 隧道自动管理 (Go)
+│   ├── gre-meshd/     # GRE 隧道自动管理 (Go)
+│   └── linkd/         # 链路监控守护进程 (Go)
 ├── deploy/            # 部署脚本及配置
 │   ├── config/        # gw / node 配置文件
 │   └── deploy.sh      # 一键部署
@@ -58,6 +59,31 @@ Go 实现的守护进程，每 2s 轮询 olsrd2 NHDP JSON API，自动为 symmet
 - 启动时修复 dhcpcd.conf (noipv4ll) + 清理 169.254 地址
 - 周期性复检 originator，处理 olsrd2 冷启动滞后
 - 信号优雅退出，SIGTERM 触发隧道清理
+
+## 链路监控 (linkd)
+
+linkd 合并了 link-monitord（链路劣化检测）和 sta-manager（AP 管理），通过 WAPI CPE HTTPS API 实现 AP 扫描/切换。
+
+- 每 2s 轮询 olsrd2 NHDP JSON API，滑动窗口检测链路劣化
+- 劣化触发自动扫描切换 AP
+- TCP 调试控制台 (`nc 127.0.0.1 <port>`): 手动 scan/switch/lock/unlock
+- lock 模式：固定连接到指定 AP，不自动切换
+- 密码 MD5 哈希: `MD5("R@k" + raw + "WiRe1EsS")`
+
+```bash
+# 调试模式（本地测试 WAPI API）
+./linkd --debug --debug-port 2010 --wapi-pass 12345678
+
+# 连接调试控制台
+nc 127.0.0.1 2010
+> status            # 查看当前连接
+> scan 5g           # 扫描 5G
+> switch <ssid> <enc> <key>  # 手动切换
+> lock <ssid>       # 锁定 AP
+> unlock            # 解锁
+```
+
+配置文件: `/etc/linkd.conf` (key=value 格式)
 
 ## 首次克隆
 
