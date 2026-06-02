@@ -201,7 +201,7 @@ func (tc *telnetClient) dial() error {
 		return err
 	}
 	tc.conn = conn
-	conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 	io.Copy(io.Discard, conn)
 	return nil
 }
@@ -218,8 +218,11 @@ func (tc *telnetClient) Close() error {
 }
 
 func (tc *telnetClient) ensureConn() error {
+	// olsrd2 telnet 处理完每条命令就关闭连接，必须每次重连。
+	// 调用方 (sendCommand) 持有 tc.mu，此处不需要额外加锁。
 	if tc.conn != nil {
-		return nil
+		tc.conn.Close()
+		tc.conn = nil
 	}
 	return tc.dial()
 }
@@ -233,8 +236,8 @@ func (tc *telnetClient) sendCommand(cmd string) (string, error) {
 		return "", err
 	}
 
-	// 排空残留
-	tc.conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+	// 排空残留 (用较长的超时确保清空 banner 和上次残留)
+	tc.conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 	io.Copy(io.Discard, tc.conn)
 
 	// 写命令
@@ -245,43 +248,16 @@ func (tc *telnetClient) sendCommand(cmd string) (string, error) {
 		return "", fmt.Errorf("telnet write: %w", err)
 	}
 
-	// 读响应, 括号平衡检测
+	// 读响应直到连接关闭 (olsrd2 telnet 每条命令后关闭连接)
 	var buf bytes.Buffer
 	tmp := make([]byte, 4096)
-	overallDeadline := time.Now().Add(3 * time.Second)
-	foundBrace := false
-	depth := 0
+	overallDeadline := time.Now().Add(5 * time.Second)
 
 	for {
-		tc.conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		tc.conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 		n, err := tc.conn.Read(tmp)
 		if n > 0 {
 			buf.Write(tmp[:n])
-			raw := buf.Bytes()
-			if !foundBrace {
-				idx := bytes.IndexByte(raw, '{')
-				if idx >= 0 {
-					foundBrace = true
-					for _, b := range raw[idx:] {
-						if b == '{' {
-							depth++
-						} else if b == '}' {
-							depth--
-						}
-					}
-				}
-			} else {
-				for _, b := range tmp[:n] {
-					if b == '{' {
-						depth++
-					} else if b == '}' {
-						depth--
-					}
-				}
-			}
-			if foundBrace && depth == 0 {
-				break
-			}
 		}
 		if err != nil {
 			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
@@ -290,8 +266,6 @@ func (tc *telnetClient) sendCommand(cmd string) (string, error) {
 				}
 				continue
 			}
-			tc.conn.Close()
-			tc.conn = nil
 			break
 		}
 	}

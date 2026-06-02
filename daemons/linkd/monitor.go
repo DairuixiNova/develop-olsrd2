@@ -1,44 +1,51 @@
 // monitor.go — 链路劣化检测器
 //
-// 滑动窗口检测: 窗口大小 5 次 (10s), domain_metric_in_raw > 50M 连续 3 次触发。
-// 触发后调用 StaManager.ScanAndSwitch() 切换 AP。
+// 滑动窗口检测: 窗口大小 5 次 (10s), 用 NHDP 原生 missed_hello 指标。
+// missed_hello > 0 连续 3 次触发 ScanAndSwitch 切换 AP。
+//
+// 不用 domain_metric_in_raw: ff_dat_metric 的 RFC 7181 压缩编码对
+// 瞬态丢包几乎不响应 (80% 丢包 30s 后值不变), 无法用于实时劣化检测。
 
 package main
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 )
 
 const (
-	metricThreshold = 50000000 // 劣化阈值 (50M)
-	windowSize      = 5        // 滑动窗口大小
-	consecutiveHit  = 3        // 连续超标次数
+	missedHelloThreshold = 1 // 劣化阈值: missed_hello >= 1
+	windowSize           = 5 // 滑动窗口大小 (5 * 2s = 10s)
+	consecutiveHit       = 3 // 连续超标次数
 )
 
-// LinkMetric 表示一条链路的当前指标
+var missedHelloRe = regexp.MustCompile(`missed_hello=(\d+)`)
+
+// LinkMetric 链路指标
 type LinkMetric struct {
-	Iface     string
-	Bindto    string
-	Status    string
-	MetricRaw uint64
+	Iface       string
+	Bindto      string
+	Status      string
+	MissedHello int
+	Originator  string // 邻居 originator, 用于 tgre→eth 映射
 }
 
 // DegradationDetector 滑动窗口劣化检测器
 type DegradationDetector struct {
 	mu      sync.Mutex
-	windows map[string]*[windowSize]uint64 // iface → 环形缓冲区
-	cursors map[string]int                  // iface → 当前写入位置
-	filled  map[string]bool                 // iface → 缓冲区是否已满一轮
+	windows map[string]*[windowSize]int
+	cursors map[string]int
+	filled  map[string]bool
 	staMgr  StaManager
 	log     *logger
 }
 
 func NewDegradationDetector(staMgr StaManager, log *logger) *DegradationDetector {
 	return &DegradationDetector{
-		windows: make(map[string]*[windowSize]uint64),
+		windows: make(map[string]*[windowSize]int),
 		cursors: make(map[string]int),
 		filled:  make(map[string]bool),
 		staMgr:  staMgr,
@@ -46,49 +53,48 @@ func NewDegradationDetector(staMgr StaManager, log *logger) *DegradationDetector
 	}
 }
 
-// Feed 接受一轮采集数据, 检测劣化
-//
-// 注意: 检测到劣化后先释放锁再调用 ScanAndSwitch,
-// 避免扫描/连接 (可能 30-60s) 阻塞后续 Feed 调用。
 func (d *DegradationDetector) Feed(metrics []LinkMetric) {
-	type switchAction struct {
-		iface string
-	}
+	type switchAction struct{ iface string }
 	var actions []switchAction
+	var currentMetrics []LinkMetric // 用于 tgre → eth 映射
 
 	d.mu.Lock()
+	currentMetrics = metrics
 	for _, m := range metrics {
 		iface := m.Iface
 
-		// 确保缓冲区已初始化
 		if _, exists := d.windows[iface]; !exists {
-			d.windows[iface] = &[windowSize]uint64{}
+			d.windows[iface] = &[windowSize]int{}
 			d.cursors[iface] = 0
 			d.filled[iface] = false
 		}
 
 		buf := d.windows[iface]
 		cur := d.cursors[iface]
+		// 劣化判定: missed_hello >= 1 或 link_status 非 symmetric
+		degraded := 0
+		if m.MissedHello >= missedHelloThreshold || m.Status != "symmetric" {
+			degraded = 1
+		}
 
-		buf[cur] = m.MetricRaw
+		buf[cur] = degraded
 		d.cursors[iface] = (cur + 1) % windowSize
-
-		// 缓冲区刚满一轮
 		if d.cursors[iface] == 0 {
 			d.filled[iface] = true
 		}
-
-		// 只有缓冲区满一轮后才开始检测
 		if !d.filled[iface] {
 			continue
 		}
 
-		// 扫描是否有连续 consecutiveHit 个值超过阈值
 		if d.hasConsecutiveHits(buf) {
-			d.log.warn("链路劣化检测: iface=%s metric>%d (连续%d次)",
-				iface, metricThreshold, consecutiveHit)
-			actions = append(actions, switchAction{iface: iface})
-			// 清空缓冲区防止重复触发
+			targetIface := iface
+			// GRE 隧道劣化时映射到对应 eth 口 (通过邻居 IP 匹配)
+			if strings.HasPrefix(iface, "tgre") {
+				targetIface = iface // 默认保持原名
+			}
+			d.log.warn("链路劣化检测: iface=%s missed=%d status=%s 连续%d次",
+				iface, m.MissedHello, m.Status, consecutiveHit)
+			actions = append(actions, switchAction{iface: targetIface})
 			delete(d.windows, iface)
 			delete(d.cursors, iface)
 			delete(d.filled, iface)
@@ -96,19 +102,42 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 	}
 	d.mu.Unlock()
 
-	// 在锁外执行切换, 避免长时间持锁
 	for _, a := range actions {
-		d.staMgr.ScanAndSwitch(a.iface)
+		// tgre 口劣化: 找到同邻居的 eth 口传给 ScanAndSwitch
+		target := a.iface
+		if strings.HasPrefix(a.iface, "tgre") {
+			target = findEthForTgre(a.iface, currentMetrics)
+		}
+		d.staMgr.ScanAndSwitch(target)
 	}
 }
 
-// hasConsecutiveHits 检查环形缓冲区中是否有连续 consecutiveHit 个值超过阈值
-func (d *DegradationDetector) hasConsecutiveHits(buf *[windowSize]uint64) bool {
+// findEthForTgre 通过邻居 IP 找到 tgre 隧道对应的 eth 接口
+func findEthForTgre(tgreIface string, metrics []LinkMetric) string {
+	var tgreOriginator string
+	for _, m := range metrics {
+		if m.Iface == tgreIface {
+			tgreOriginator = m.Originator
+			break
+		}
+	}
+	if tgreOriginator == "" {
+		return tgreIface
+	}
+	for _, m := range metrics {
+		if strings.HasPrefix(m.Iface, "eth") && m.Originator == tgreOriginator {
+			return m.Iface
+		}
+	}
+	return tgreIface
+}
+
+func (d *DegradationDetector) hasConsecutiveHits(buf *[windowSize]int) bool {
 	for start := 0; start < windowSize; start++ {
 		hit := 0
 		for offset := 0; offset < consecutiveHit; offset++ {
 			idx := (start + offset) % windowSize
-			if buf[idx] > metricThreshold {
+			if buf[idx] >= missedHelloThreshold {
 				hit++
 			} else {
 				break
@@ -121,7 +150,7 @@ func (d *DegradationDetector) hasConsecutiveHits(buf *[windowSize]uint64) bool {
 	return false
 }
 
-// parseLinkMetrics 从 NHDP JSON 中解析链路指标
+// parseLinkMetrics 从 NHDP JSON 解析链路指标
 func parseLinkMetrics(nhdpData map[string]interface{}) []LinkMetric {
 	var metrics []LinkMetric
 
@@ -135,40 +164,38 @@ func parseLinkMetrics(nhdpData map[string]interface{}) []LinkMetric {
 		if !ok {
 			continue
 		}
-
 		bindto, _ := e["link_bindto"].(string)
 		if strings.Contains(bindto, ":") {
-			continue // 排除 IPv6
-		}
-
-		iface, _ := e["if"].(string)
-		if iface == "lo" || strings.HasPrefix(iface, "tgre") ||
-			strings.HasPrefix(iface, "tipip") || strings.HasPrefix(iface, "t_") {
 			continue
 		}
-
+		iface, _ := e["if"].(string)
+		if iface == "lo" {
+			continue
+		}
 		status, _ := e["link_status"].(string)
+		originator, _ := e["neighbor_originator"].(string)
 
-		metricRawStr, _ := e["domain_metric_in_raw"].(string)
-		metricRaw, err := strconv.ParseUint(metricRawStr, 10, 64)
-		if err != nil {
-			metricRaw = 0
+		missedHello := 0
+		if internal, ok := e["domain_metric_internal"].(string); ok {
+			if m := missedHelloRe.FindStringSubmatch(internal); m != nil {
+				missedHello, _ = strconv.Atoi(m[1])
+			}
 		}
 
 		metrics = append(metrics, LinkMetric{
-			Iface:     iface,
-			Bindto:    bindto,
-			Status:    status,
-			MetricRaw: metricRaw,
+			Iface:       iface,
+			Bindto:      bindto,
+			Status:      status,
+			MissedHello: missedHello,
+			Originator:  originator,
 		})
 	}
 	return metrics
 }
 
-// printLinkMetrics 打印链路指标到 stdout (--once 模式)
 func printLinkMetrics(metrics []LinkMetric) {
 	for _, m := range metrics {
-		fmt.Printf("if=%-8s bindto=%-16s status=%-10s metric=%d\n",
-			m.Iface, m.Bindto, m.Status, m.MetricRaw)
+		fmt.Printf("if=%-8s bindto=%-16s origin=%-16s status=%-10s missed=%d\n",
+			m.Iface, m.Bindto, m.Originator, m.Status, m.MissedHello)
 	}
 }
