@@ -26,16 +26,20 @@ else
 fi
 
 print_usage() {
-    echo "用法: $0 <gw|node> [--ip <ip>] [--user <user>] [--pass <pass>] [--dry-run]"
+    echo "用法:"
+    echo "  SSH 跳板: $0 <gw|node> --ip <ip> [--subnet <net>] [--via <host>] [--dry-run]"
+    echo "  ADB 直连: $0 node --adb <usb> [--subnet <net>] [--dry-run]"
     echo ""
-    echo "  gw      Gateway 模式 (默认 192.168.10.1, 用户 cat)"
-    echo "  node    Mesh 节点模式 (默认 192.168.10.129, 用户 root)"
+    echo "  gw      Gateway 模式 (SSH 部署, 默认 cat@172.30.154.63)"
+    echo "  node    Mesh 节点模式"
     echo ""
     echo "选项:"
-    echo "  --ip      目标 IP (覆盖默认值)"
-    echo "  --user    SSH 用户名"
+    echo "  --ip      目标 IP (SSH 模式必填; ADB 模式可选, 自动检测)"
+    echo "  --adb     ADB USB 路径 (如 usb:2-2), 节点直连部署, 无需 --ip"
+    echo "  --subnet  下行子网 (如 10.0.2.0/24), 覆盖自动分配"
+    echo "  --via     GW→VIA→TARGET 跳板 (仅 SSH 模式, 如 --via root@192.168.10.194)"
+    echo "  --user    SSH 用户名 (默认: GW=cat, node=root)"
     echo "  --pass    SSH 密码"
-    echo "  --via     GW→VIA→TARGET 链路, L3+首次部署用: --via root@192.168.10.194"
     echo "  --dry-run 仅显示操作，不执行"
     exit 1
 }
@@ -48,6 +52,7 @@ TARGET_PASS=""
 DRY_RUN=false
 SUBNET=""
 VIA_HOST=""  # L3+ 首次部署: GW→VIA→TARGET (如 root@192.168.10.194)
+ADB_USB=""   # ADB 直连模式: USB 路径 (如 usb:2-2), 跳过 SSH 跳板
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -73,6 +78,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --via)
             VIA_HOST="$2"
+            shift 2
+            ;;
+        --adb)
+            ADB_USB="$2"
             shift 2
             ;;
         --dry-run)
@@ -133,6 +142,46 @@ else
     CONFIG_FILE="$SCRIPT_DIR/config/olsrd2.node.conf"
     SUDO=""
     REMOTE_TMP="/tmp/olsrd2-deploy"
+fi
+
+# ---- 工具函数 (需在 ADB 初始化前定义) ----
+say() { echo -e "\033[1;32m[deploy]\033[0m $*"; }
+warn() { echo -e "\033[1;33m[deploy]\033[0m $*"; }
+err() { echo -e "\033[1;31m[deploy]\033[0m $*"; exit 1; }
+
+# ---- ADB 模式初始化 ----
+if [ -n "$ADB_USB" ]; then
+    if [ "$MODE" != "node" ]; then
+        err "--adb 仅支持 node 模式 (GW 无 USB 连接)"
+    fi
+    # 验证 ADB 设备存在
+    if ! adb -s "$ADB_USB" shell "echo ok" > /dev/null 2>&1; then
+        err "ADB 设备 $ADB_USB 未找到 (执行 adb devices -l 确认)"
+    fi
+    say "ADB 直连模式: $ADB_USB"
+    # 自动检测设备 IP (用于 subnets.conf 记录, 非连接用途)
+    if [ -z "$TARGET_IP" ] || [ "$TARGET_IP" = "192.168.10.129" ]; then
+        _detected=$(adb -s "$ADB_USB" shell "ifconfig eth1 2>/dev/null | grep 'inet addr' | awk '{print \$2}' | cut -d: -f2" 2>/dev/null | tr -d '\r\n' || true)
+        case "$_detected" in
+            169.254.*|"") ;;  # link-local 或空, 跳过
+            *)
+                TARGET_IP="$_detected"
+                say "  设备 WAPI IP: $TARGET_IP"
+                ;;
+        esac
+        if [ "$TARGET_IP" = "192.168.10.129" ] || [ -z "$TARGET_IP" ]; then
+            _detected=$(adb -s "$ADB_USB" shell "ifconfig eth0 2>/dev/null | grep 'inet addr' | grep -v '169.254.' | awk '{print \$2}' | cut -d: -f2" 2>/dev/null | tr -d '\r\n' || true)
+            if [ -n "$_detected" ]; then
+                TARGET_IP="$_detected"
+                say "  设备 eth0 IP: $TARGET_IP"
+            else
+                TARGET_IP="adb:${ADB_USB}"
+                say "  标识: $TARGET_IP (无有效 IP)"
+            fi
+        fi
+    fi
+    # ADB 模式不需要 VIA_HOST (直连, 无需跳板)
+    VIA_HOST=""
 fi
 
 OUTPUT_DIR="$PROJECT_DIR/output/$BUILD_PLATFORM"
@@ -258,6 +307,11 @@ _scp_cmd() {
 }
 
 do_ssh() {
+    if [ -n "$ADB_USB" ]; then
+        # ADB 直连: 直接传命令 (不能用管道, adb shell 交互模式会 hang)
+        adb -s "$ADB_USB" shell "$1"
+        return
+    fi
     if [ -n "$VIA_HOST" ]; then
         # GW → VIA → TARGET: cat 管道直接传命令, 比 base64 更可靠
         echo "$1" | sshpass -p "$GW_PASS" ssh -T $SSH_OPTS "${GW_USER}@${GW_IP}" \
@@ -276,6 +330,12 @@ do_ssh() {
 }
 
 do_scp() {
+    if [ -n "$ADB_USB" ]; then
+        # ADB 直连: push 文件. 从 user@host:path 提取路径
+        local src="$1" remote_path="${2#*:}"
+        adb -s "$ADB_USB" push "$src" "$remote_path"
+        return
+    fi
     if [ -n "$VIA_HOST" ]; then
         # VIA 模式: 管道传文件. 提取 dst 中的远程路径 (user@host:path → path)
         local src="$1" remote="${2#*:}"
@@ -290,10 +350,6 @@ do_scp() {
         $scp_cmd "$@"
     fi
 }
-
-say() { echo -e "\033[1;32m[deploy]\033[0m $*"; }
-warn() { echo -e "\033[1;33m[deploy]\033[0m $*"; }
-err() { echo -e "\033[1;31m[deploy]\033[0m $*"; exit 1; }
 
 # ---- 步骤 ----
 
@@ -338,6 +394,15 @@ build_gre_meshd() {
 }
 
 check_connectivity() {
+    if [ -n "$ADB_USB" ]; then
+        say "检查 ADB 连接 $ADB_USB ..."
+        if do_ssh "echo ok" > /dev/null 2>&1; then
+            say "ADB 连接成功"
+        else
+            err "无法连接到 ADB 设备 $ADB_USB (执行 adb devices -l 确认)"
+        fi
+        return
+    fi
     say "检查连接 $TARGET_USER@$TARGET_IP ..."
     if do_ssh "echo ok" > /dev/null 2>&1; then
         say "SSH 连接成功"
@@ -474,15 +539,87 @@ deploy_gre_meshd() {
     say "gre-meshd 部署完成"
 }
 
+build_linkd() {
+    local linkd_bin="$OUTPUT_DIR/linkd"
+    local linkd_src="$PROJECT_DIR/daemons/linkd"
+
+    [ -f "$linkd_src/main.go" ] || return 0
+
+    say "编译 linkd (Go)..."
+    local goos="" goarch="" goarm=""
+    case "$BUILD_PLATFORM" in
+        gw) goos="linux"; goarch="arm64" ;;
+        node) goos="linux"; goarch="arm"; goarm="7" ;;
+        native) goos="linux"; goarch="amd64" ;;
+    esac
+
+    local go_ver
+    local go_git_commit=$(git -C "$PROJECT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
+    local go_tag=$(git -C "$PROJECT_DIR" describe --tags --abbrev=0 2>/dev/null || echo "unknown")
+    go_ver="yuukang/olsrd2 ${go_tag}-g${go_git_commit}"
+    if ! git -C "$PROJECT_DIR" diff-index --ignore-submodules=dirty --quiet HEAD -- 2>/dev/null; then
+        go_ver="${go_ver}-dev"
+    fi
+
+    (
+        cd "$linkd_src"
+        CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch GOARM=$goarm \
+            go build -a -ldflags="-s -w -X 'main.version=${go_ver}'" -o "$linkd_bin" .
+    )
+    if [ ! -f "$linkd_bin" ]; then
+        err "linkd Go 编译失败"
+    fi
+    say "linkd: $linkd_bin ($(du -h "$linkd_bin" | cut -f1))"
+}
+
+deploy_linkd() {
+    # linkd 只部署到 node (L2/L3), GW 是有线连接 WAPI AP 不需要 STA 管理
+    [ "$MODE" != "node" ] && return 0
+
+    local linkd_bin="$OUTPUT_DIR/linkd"
+    local linkd_service="$PROJECT_DIR/daemons/linkd/linkd.service"
+    local linkd_conf="$PROJECT_DIR/daemons/linkd/linkd.conf"
+
+    [ -f "$linkd_bin" ] || return 0
+
+    say "部署 linkd..."
+    do_scp "$linkd_bin" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd"
+    if [ -f "$linkd_conf" ]; then
+        do_scp "$linkd_conf" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd.conf" || true
+    fi
+    if [ -f "$linkd_service" ]; then
+        do_scp "$linkd_service" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd.service" || true
+    fi
+
+    do_ssh "
+        cp /tmp/linkd /usr/sbin/linkd
+        chmod +x /usr/sbin/linkd
+        [ -f /tmp/linkd.conf ] && cp /tmp/linkd.conf /etc/linkd.conf
+        [ -f /tmp/linkd.service ] && cp /tmp/linkd.service /etc/systemd/system/linkd.service
+        # 如果有旧 linkd 运行, 先停掉
+        killall linkd 2>/dev/null || true
+        sleep 1
+        echo \"linkd 已部署到 /usr/sbin/linkd\"
+        echo \"WAPI CPE: $(grep wapi_url /etc/linkd.conf 2>/dev/null || echo 'need config')\"
+        echo \"手动启动 (调试): /usr/sbin/linkd --debug --debug-port 2010 --conf /etc/linkd.conf\"
+    "
+    say "linkd 部署完成"
+}
+
 main() {
     echo ""
     say "============================================"
-    say "olsrd2 部署 — $MODE 模式 → $TARGET_USER@$TARGET_IP"
+    if [ -n "$ADB_USB" ]; then
+        say "olsrd2 部署 — $MODE 模式 → ADB:$ADB_USB ($TARGET_IP)"
+    else
+        say "olsrd2 部署 — $MODE 模式 → $TARGET_USER@$TARGET_IP"
+    fi
     say "============================================"
     echo ""
 
     build_binary
     build_gre_meshd
+    build_linkd
     auto_assign_subnet
 
     if $DRY_RUN; then
@@ -497,10 +634,15 @@ main() {
     configure_downlink
     start_service
     deploy_gre_meshd
+    deploy_linkd
     save_subnet
 
     echo ""
-    say "部署完成: $TARGET_USER@$TARGET_IP ($MODE)"
+    if [ -n "$ADB_USB" ]; then
+        say "部署完成: ADB:$ADB_USB → $TARGET_IP ($MODE)"
+    else
+        say "部署完成: $TARGET_USER@$TARGET_IP ($MODE)"
+    fi
 }
 
 main

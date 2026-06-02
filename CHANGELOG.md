@@ -2,10 +2,14 @@
 
 ## v0.2.0 (2026-06-02)
 
-**linkd 链路监控守护进程 (link-monitord + sta-manager)**
+**linkd 链路监控守护进程 + ADB 直连部署 + 文档体系**
 
 ### 新增
 
+- **ADB 直连部署** — `deploy.sh` 新增 `--adb <usb>` 参数，通过 USB 直连 T153 节点部署，无需 GW 跳板。USB 路径固定不变 (`usb:2-1`=L2B, `usb:2-2`=L2A, `usb:2-3`=L3`)，自动检测设备 IP，`adb push` 传文件 + `adb shell` 执行命令。SSH 跳板模式保留，两种模式并存
+- **`doc/DEPLOY.md`** — 部署指南：编译→拓扑确认→部署→验证的完整流程，含 ADB 设备识别和子网分配
+- **`doc/VERIFICATION.md`** — 全链路验证方案：GW/L2A/L2B/L3 逐项检查清单、通过标准表、诊断日志速查
+- **`doc/wapi-cpe-api.md`** — WAPI CPE 管理后台 API 逆向文档 (登录/扫描/连接/状态查询)
 - **`daemons/linkd/`** — 链路监控守护进程, 合并 link-monitord 和 sta-manager 为一个 Go 二进制
   - `main.go` — 主入口, 配置加载 (key=value), telnet 客户端, NHDP JSON 轮询, 信号处理
   - `monitor.go` — 劣化检测器: 滑动窗口 5 次 (10s), domain_metric_in_raw > 50M 连续 3 次触发

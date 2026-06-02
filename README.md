@@ -109,12 +109,25 @@ git clone --recursive git@github.com:yuukang/olsrd2.git
 ## 部署
 
 ```bash
+# === SSH 跳板部署 (GW→节点, 需要 GW 在线) ===
 # Gateway
 ./deploy/deploy.sh gw
 
-# Mesh 节点
+# Mesh 节点 (GW 作为跳板)
 ./deploy/deploy.sh node --ip <target-ip>
+
+# === ADB 直连部署 (USB 直连节点, 无需 GW) ===
+# L2A (自动检测 IP + 子网)
+./deploy/deploy.sh node --adb usb:2-2
+
+# L2B (指定下行子网)
+./deploy/deploy.sh node --adb usb:2-1 --subnet 10.0.1.0/24
+
+# L3 (无 WAPI IP, 必须指定子网)
+./deploy/deploy.sh node --adb usb:2-3 --subnet 10.0.2.0/24
 ```
+
+ADB 模式自动检测设备 IP，无需密码和跳板。USB 路径通过 `adb devices -l` 确认，每次拔插后需重新识别路径对应的节点身份。
 
 ## 更新上游
 
