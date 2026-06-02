@@ -618,7 +618,16 @@ deploy_linkd() {
         sleep 1
         echo \"linkd 已部署到 /usr/sbin/linkd\"
         grep wapi_url /etc/linkd.conf 2>/dev/null
-        echo \"手动启动 (调试): /usr/sbin/linkd --debug --debug-port 2010 --conf /etc/linkd.conf\"
+
+        # 启动 linkd (后台运行, syslog 输出)
+        nohup /usr/sbin/linkd --conf /etc/linkd.conf > /dev/null 2>&1 &
+        sleep 2
+        LINKDPID=\$(pidof linkd 2>/dev/null)
+        if [ -n \"\$LINKDPID\" ]; then
+            echo \"linkd 已启动 (PID: \$LINKDPID)\"
+        else
+            echo 'WARNING: linkd 启动失败'
+        fi
     "
     say "linkd 部署完成"
 }

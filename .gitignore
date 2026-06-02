@@ -10,4 +10,4 @@
 /deploy/subnets.conf
 /deploy/deploy.conf
 /toolchain/arm-linux-musleabihf-cross
-__pycache__/
+__pycache__/daemons/linkd/linkd.conf
