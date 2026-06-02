@@ -30,7 +30,7 @@ index 4546aca9..adfb32f5 100644
  
  /**
 diff --git a/src/nhdp/nhdp/nhdp_domain.c b/src/nhdp/nhdp/nhdp_domain.c
-index 44e3b6a9..7bc09059 100644
+index 44e3b6a9..66a2b000 100644
 --- a/src/nhdp/nhdp/nhdp_domain.c
 +++ b/src/nhdp/nhdp/nhdp_domain.c
 @@ -645,6 +645,10 @@ nhdp_domain_process_mpr_tlv(
@@ -59,4 +59,32 @@ index 44e3b6a9..7bc09059 100644
  
    /* set routing MPR flags */
    for (i = 0; i < mprtypes_size; i++) {
-# PATCH_CHECKSUM: b28c5b75c1c85c930a204f57f6d64d94e54e30025294b62b05bb486d9f3cf62f
+@@ -1076,6 +1086,27 @@ _recalculate_neighbor_metric(struct nhdp_domain *domain, struct nhdp_neighbor *n
+     }
+   }
+ 
++	/* 到同一邻居既有 WAPI (eth) 又有 GRE 隧道 (tgre) 时，优先选 GRE。
++	 * WAPI AP 做 L3 过滤仅转发 192.168.10.x 段流量，跨子网必须走 GRE。 */
++	if (neighdata->best_out_link != NULL) {
++	  const char *best_name = nhdp_interface_get_name(neighdata->best_out_link->local_if);
++	  if (best_name && strncmp(best_name, "tgre", 4) != 0) {
++	    struct nhdp_link *lnk2;
++	    list_for_each_element(&neigh->_links, lnk2, _neigh_node) {
++	      if (lnk2->status != NHDP_LINK_SYMMETRIC) {
++	        continue;
++	      }
++	      const char *n2 = nhdp_interface_get_name(lnk2->local_if);
++	      if (n2 && strncmp(n2, "tgre", 4) == 0) {
++	        OONF_DEBUG(LOG_NHDP, "Prefer GRE tunnel %s over %s for neighbor %s",
++	          n2, best_name, netaddr_to_string(&nbuf, &neigh->originator));
++	        neighdata->best_out_link = lnk2;
++	        break;
++	      }
++	    }
++	  }
++	}
++
+   if (neighdata->best_out_link != NULL) {
+     linkdata = nhdp_domain_get_linkdata(domain, neighdata->best_out_link);
+ 
+# PATCH_CHECKSUM: b441a024cfc722119138713be2eda05f925d414e8ecec5027a7212dae4e36002

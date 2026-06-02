@@ -146,7 +146,7 @@ git submodule update --remote upstream/OONF
 | `005-exclude-linklocal-acl.patch` | OS 层过滤 169.254.0.0/16 link-local 地址 + 192.168.71.0/24 WAPI CPE 管理网地址 |
 | `006-reflect-guard.patch` | 多网口节点组播回环防护：收到 src 为本机 IP 的 Hello 时跳过 |
 | `007-p2p-flood-ipv4.patch` | P2P 接口强制 IPv4 flooding，解决 GRE 链路因 dualstack 分类导致 IPv4 TC 转发被阻 |
-| `008-p2p-mpr-fallback.patch` | RFC7181 flooding MPR N2 为空时（P2P 单邻居）默认选为 flooding MPR |
+| `008-p2p-mpr-fallback.patch` | RFC7181 flooding MPR N2 为空时（P2P 单邻居）默认选为 flooding MPR + 同一邻居双链路时优先 GRE 隧道 |
 | `009-sym-guard.patch` | `neigh->symmetric` 上下溢保护 |
 
 ## 接口热添加/热删除

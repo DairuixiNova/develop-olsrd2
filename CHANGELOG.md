@@ -1,5 +1,19 @@
 # 版本更新历史
 
+## v0.2.1 (2026-06-02)
+
+**GRE 隧道路由优先级修复**
+
+### 修复
+
+- **路由走 WAPI AP 而非 GRE 隧道导致跨子网不通** — 到同一邻居同时存在 WAPI (eth) 和 GRE 隧道 (tgre) 链路时，OLSR 选路基于 metric 不区分接口类型，metric 相近时 WAPI 路径被选中。但 WAPI AP 做 L3 过滤仅转发 192.168.10.x 段流量，非该网段的跨子网数据包被拦截。修复：`_recalculate_neighbor_metric()` 中，选出 `best_out_link` 后追加检查——如果 best 不是 `tgre` 前缀但存在 `tgre` 链路到同一邻居，优先用 GRE 隧道
+
+### 改进
+
+- **008-p2p-mpr-fallback.patch** — 新增 20 行 GRE 隧道优先逻辑，仅在同一邻居双链路场景介入，GRE down 时自动回退 WAPI
+
+---
+
 ## v0.2.0 (2026-06-02)
 
 **linkd 链路监控守护进程 + ADB 直连部署 + 文档体系**
