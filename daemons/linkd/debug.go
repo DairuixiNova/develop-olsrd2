@@ -1,15 +1,16 @@
 // debug.go — TCP 调试控制台
 //
 // 监听指定端口, 接受行命令, 用于手动控制 STA 连接和扫描。
+// 支持双 CPE: 命令加 eth1/eth2 前缀选择目标接口 (默认 eth1)
 //
 // 命令:
-//   help             — 显示帮助
-//   status           — 查询当前 STA 连接状态
-//   scan [band]      — 扫描 AP (默认 5g)
-//   switch <ssid>    — 切换到指定 SSID
-//   lock <ssid>      — 锁定到指定 SSID (劣化不自动切换)
-//   unlock           — 解除锁定
-//   config           — 显示当前配置
+//   help                       — 显示帮助
+//   status [eth1|eth2]         — 查询 STA 连接状态 (默认两者)
+//   scan [eth1|eth2] [band]    — 扫描 AP
+//   switch [eth1|eth2] <ssid> [enc] [key] — 切换
+//   lock <ssid>                — 锁定 SSID
+//   unlock                     — 解除锁定
+//   config                     — 显示当前配置
 
 package main
 
@@ -28,7 +29,6 @@ type debugConsole struct {
 	done     chan struct{}
 }
 
-// startDebugConsole 启动 TCP 调试控制台
 func startDebugConsole(port int, staMgr *wapiStaManager, log *logger) (*debugConsole, error) {
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	l, err := net.Listen("tcp", addr)
@@ -44,7 +44,7 @@ func startDebugConsole(port int, staMgr *wapiStaManager, log *logger) (*debugCon
 	}
 
 	go dc.acceptLoop()
-	log.info("调试控制台: %s (nc %s 连接)", addr, addr)
+	log.info("调试控制台: %s (telnet %s 连接)", addr, addr)
 	return dc, nil
 }
 
@@ -75,6 +75,31 @@ func (dc *debugConsole) acceptLoop() {
 	}
 }
 
+// parseIface 从 args 中解析可选的 eth1/eth2 前缀, 返回 iface 和剩余 args
+func parseIface(args []string) (string, []string) {
+	if len(args) > 0 && (args[0] == "eth1" || args[0] == "eth2") {
+		return args[0], args[1:]
+	}
+	return "eth1", args
+}
+
+// printStatus 打印指定接口的 STA 状态
+func (dc *debugConsole) printStatus(conn net.Conn, iface string) {
+	status, err := dc.staMgr.GetStatusEth(iface)
+	if err != nil {
+		fmt.Fprintf(conn, "%s: 错误: %v\n", iface, err)
+		return
+	}
+	fmt.Fprintf(conn, "[%s]\n", iface)
+	fmt.Fprintf(conn, "  模式:   %s\n", status.Mode)
+	fmt.Fprintf(conn, "  SSID:   %s\n", status.SSID)
+	fmt.Fprintf(conn, "  BSSID:  %s\n", status.BSSID)
+	fmt.Fprintf(conn, "  RSSI:   %s dBm\n", status.RSSI)
+	fmt.Fprintf(conn, "  速率:   %s Mbps\n", status.BitRate)
+	fmt.Fprintf(conn, "  信道:   %s\n", status.Frequency)
+	fmt.Fprintf(conn, "  加密:   %s\n", status.Encryption)
+}
+
 func (dc *debugConsole) handle(conn net.Conn) {
 	defer conn.Close()
 
@@ -95,40 +120,36 @@ func (dc *debugConsole) handle(conn net.Conn) {
 		switch cmd {
 		case "help":
 			fmt.Fprintf(conn, "命令:\n")
-			fmt.Fprintf(conn, "  help             显示帮助\n")
-			fmt.Fprintf(conn, "  status           查询 STA 连接状态\n")
-			fmt.Fprintf(conn, "  scan [band]      扫描 AP (默认 5g)\n")
-			fmt.Fprintf(conn, "  switch <ssid> [enc] [key]  切换到指定 SSID\n")
-			fmt.Fprintf(conn, "  lock [ssid]      锁定到指定 SSID (缺省显示当前锁)\n")
-			fmt.Fprintf(conn, "  unlock           解除锁定\n")
-			fmt.Fprintf(conn, "  config           显示当前配置\n")
-			fmt.Fprintf(conn, "  quit             断开连接\n")
+			fmt.Fprintf(conn, "  help                    显示帮助\n")
+			fmt.Fprintf(conn, "  status [eth1|eth2]      查询 STA 连接状态 (默认两者)\n")
+			fmt.Fprintf(conn, "  scan [eth1|eth2] [band] 扫描 AP (默认 eth1, 5g)\n")
+			fmt.Fprintf(conn, "  switch [eth1|eth2] <ssid> [enc] [key]  切换\n")
+			fmt.Fprintf(conn, "  lock [ssid]             锁定 (缺省显示当前锁)\n")
+			fmt.Fprintf(conn, "  unlock                  解除锁定\n")
+			fmt.Fprintf(conn, "  config                  显示当前配置\n")
+			fmt.Fprintf(conn, "  quit                    断开连接\n")
 
 		case "status":
-			status, err := dc.staMgr.client.GetStatus()
-			if err != nil {
-				fmt.Fprintf(conn, "错误: %v\n", err)
+			iface, _ := parseIface(args)
+			if iface == "eth1" || !dc.staMgr.HasEth2() {
+				dc.printStatus(conn, "eth1")
 			} else {
-				fmt.Fprintf(conn, "模式:   %s\n", status.Mode)
-				fmt.Fprintf(conn, "SSID:   %s\n", status.SSID)
-				fmt.Fprintf(conn, "BSSID:  %s\n", status.BSSID)
-				fmt.Fprintf(conn, "RSSI:   %s dBm\n", status.RSSI)
-				fmt.Fprintf(conn, "速率:   %s Mbps\n", status.BitRate)
-				fmt.Fprintf(conn, "信道:   %s\n", status.Frequency)
-				fmt.Fprintf(conn, "加密:   %s\n", status.Encryption)
-				lockSSID := dc.staMgr.LockedSSID()
-				if lockSSID != "" {
-					fmt.Fprintf(conn, "已锁定: %s\n", lockSSID)
-				}
+				dc.printStatus(conn, "eth2")
+			}
+			// 同时显示锁状态
+			lockSSID := dc.staMgr.LockedSSID()
+			if lockSSID != "" {
+				fmt.Fprintf(conn, "已锁定: %s\n", lockSSID)
 			}
 
 		case "scan":
+			iface, remaining := parseIface(args)
 			band := "5g"
-			if len(args) > 0 {
-				band = args[0]
+			if len(remaining) > 0 {
+				band = remaining[0]
 			}
-			fmt.Fprintf(conn, "扫描 %s ...\n", band)
-			results, err := dc.staMgr.client.Scan(band)
+			fmt.Fprintf(conn, "%s: 扫描 %s ...\n", iface, band)
+			results, err := dc.staMgr.ScanEth(iface, band)
 			if err != nil {
 				fmt.Fprintf(conn, "错误: %v\n", err)
 			} else {
@@ -146,20 +167,21 @@ func (dc *debugConsole) handle(conn net.Conn) {
 			}
 
 		case "switch":
-			if len(args) < 1 {
-				fmt.Fprintf(conn, "用法: switch <ssid> [encryption] [key]\n")
+			iface, remaining := parseIface(args)
+			if len(remaining) < 1 {
+				fmt.Fprintf(conn, "用法: switch [eth1|eth2] <ssid> [encryption] [key]\n")
 			} else {
-				ssid := args[0]
+				ssid := remaining[0]
 				enc := ""
 				key := ""
-				if len(args) >= 2 {
-					enc = args[1]
+				if len(remaining) >= 2 {
+					enc = remaining[1]
 				}
-				if len(args) >= 3 {
-					key = args[2]
+				if len(remaining) >= 3 {
+					key = remaining[2]
 				}
-				fmt.Fprintf(conn, "正在切换到 %s (enc=%s) ...\n", ssid, enc)
-				if err := dc.staMgr.ManualSwitch(ssid, enc, key); err != nil {
+				fmt.Fprintf(conn, "%s: 正在切换到 %s (enc=%s) ...\n", iface, ssid, enc)
+				if err := dc.staMgr.ManualSwitch(iface, ssid, enc, key); err != nil {
 					fmt.Fprintf(conn, "失败: %v\n", err)
 				} else {
 					fmt.Fprintf(conn, "切换成功\n")
@@ -188,7 +210,12 @@ func (dc *debugConsole) handle(conn net.Conn) {
 
 		case "config":
 			c := dc.staMgr.config
-			fmt.Fprintf(conn, "WAPI URL:    %s\n", dc.staMgr.client.baseURL)
+			fmt.Fprintf(conn, "CPE eth1:    %s\n", dc.staMgr.clientEth1.baseURL)
+			if dc.staMgr.clientEth2 != nil {
+				fmt.Fprintf(conn, "CPE eth2:    %s\n", dc.staMgr.clientEth2.baseURL)
+			} else {
+				fmt.Fprintf(conn, "CPE eth2:    (未配置)\n")
+			}
 			fmt.Fprintf(conn, "频段:        %s\n", c.Band)
 			fmt.Fprintf(conn, "加密:        %s\n", c.Encryption)
 			fmt.Fprintf(conn, "首选SSID:    %s\n", c.PreferredSSID)

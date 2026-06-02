@@ -2,6 +2,7 @@
 //
 // StaManager 接口: 链路劣化时由 monitor 调用
 // wapiStaManager: 通过 WAPI CPE API 执行实际的 AP 扫描/切换
+//   支持双 CPE (L3: eth1→231, eth2→232), 按接口自动选择
 
 package main
 
@@ -55,11 +56,12 @@ type WapiConfig struct {
 }
 
 // ============================================================
-// wapiStaManager
+// wapiStaManager (双 CPE 支持)
 // ============================================================
 
 type wapiStaManager struct {
-	client     *WapiClient
+	clientEth1 *WapiClient // eth1 的 CPE (必选)
+	clientEth2 *WapiClient // eth2 的 CPE (可选, L2 为 nil)
 	config     *WapiConfig
 	log        *logger
 	mu         sync.Mutex
@@ -68,7 +70,8 @@ type wapiStaManager struct {
 }
 
 // NewWapiStaManager 创建 WAPI STA 管理器
-func NewWapiStaManager(client *WapiClient, config *WapiConfig, l *logger) *wapiStaManager {
+// clientEth2 为 nil 时仅管理 eth1 (L2 节点)
+func NewWapiStaManager(eth1, eth2 *WapiClient, config *WapiConfig, l *logger) *wapiStaManager {
 	if config.MinRSSI >= 0 {
 		config.MinRSSI = -80
 	}
@@ -82,23 +85,31 @@ func NewWapiStaManager(client *WapiClient, config *WapiConfig, l *logger) *wapiS
 		config.Encryption = "wapi-psk"
 	}
 	return &wapiStaManager{
-		client: client,
-		config: config,
-		log:    l,
+		clientEth1: eth1,
+		clientEth2: eth2,
+		config:     config,
+		log:        l,
 	}
 }
 
-// ScanAndSwitch 执行 AP 扫描与切换
-//
-// 流程:
-//  1. 互斥锁防并发切换
-//  2. 登录 WAPI CPE
-//  3. 扫描可用 AP
-//  4. 选最优 AP (PreferredSSID 优先, 否则 RSSI)
-//  5. 已连接最优 AP 则跳过
-//  6. 连接 → 轮询等待确认
+// clientFor 根据接口名选择 CPE 客户端
+func (w *wapiStaManager) clientFor(iface string) *WapiClient {
+	if strings.HasPrefix(iface, "eth2") && w.clientEth2 != nil {
+		return w.clientEth2
+	}
+	return w.clientEth1
+}
+
+// HasEth2 是否配置了 eth2 CPE
+func (w *wapiStaManager) HasEth2() bool {
+	return w.clientEth2 != nil
+}
+
+// ============================================================
+// ScanAndSwitch (自动劣化切换)
+// ============================================================
+
 func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
-	// 防并发
 	w.mu.Lock()
 	if w.running {
 		w.mu.Unlock()
@@ -114,6 +125,7 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 		w.mu.Unlock()
 	}()
 
+	client := w.clientFor(badIface)
 	w.log.info("链路劣化触发切换: iface=%s", badIface)
 
 	// 0. 检查是否锁定
@@ -122,47 +134,45 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 	w.mu.Unlock()
 	if locked != "" {
 		w.log.info("已锁定到 %s, 跳过自动切换", locked)
-
-		// 但仍检查当前连接, 如果不是锁定的 SSID 则切回
-		status, err := w.client.GetStatus()
+		status, err := client.GetStatus()
 		if err == nil && status.Mode == "Client" && status.SSID == locked {
 			w.log.info("当前已连接锁定 SSID %s, 无需操作", locked)
 			return nil
 		}
 		w.log.info("当前未连接锁定 SSID %s, 主动切回", locked)
-		return w.switchToSSID(locked, "", "")
+		return w.switchToSSID(client, locked, "", "")
 	}
 
 	// 1. 登录
-	if err := w.client.Login(); err != nil {
-		w.log.err("WAPI 登录失败: %v", err)
+	if err := client.Login(); err != nil {
+		w.log.err("WAPI 登录失败 (%s): %v", badIface, err)
 		return err
 	}
-	defer w.client.Logout()
+	defer client.Logout()
 
 	// 2. 扫描
-	results, err := w.client.Scan(w.config.Band)
+	results, err := client.Scan(w.config.Band)
 	if err != nil {
-		w.log.err("WAPI 扫描失败: %v", err)
+		w.log.err("WAPI 扫描失败 (%s): %v", badIface, err)
 		return err
 	}
-	w.log.info("扫描到 %d 个 AP", len(results))
+	w.log.info("%s: 扫描到 %d 个 AP", badIface, len(results))
 
 	// 3. 过滤 + 选优
 	best := w.pickBest(results)
 	if best == nil {
-		w.log.warn("无可用 AP (加密=%s, minRSSI=%d)",
-			w.config.Encryption, w.config.MinRSSI)
+		w.log.warn("%s: 无可用 AP (加密=%s, minRSSI=%d)",
+			badIface, w.config.Encryption, w.config.MinRSSI)
 		return fmt.Errorf("无可用 AP")
 	}
 
 	ssid := strings.Trim(best.ESSID, "\"")
-	w.log.info("最优 AP: %s (rssi=%s, enc=%s)", ssid, best.RSSI, best.Encryption)
+	w.log.info("%s: 最优 AP: %s (rssi=%s, enc=%s)", badIface, ssid, best.RSSI, best.Encryption)
 
 	// 4. 检查是否已连接最优 AP
-	status, err := w.client.GetStatus()
+	status, err := client.GetStatus()
 	if err == nil && status.Mode == "Client" && status.SSID == ssid {
-		w.log.info("已连接最优 AP %s, 跳过切换", ssid)
+		w.log.info("%s: 已连接最优 AP %s, 跳过切换", badIface, ssid)
 		return nil
 	}
 
@@ -179,41 +189,34 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 		Key:        w.config.Key,
 		Encryption: w.config.Encryption,
 		Band:       band,
-		Address:    best.Address, // 绑定 BSSID 精确连接
+		Address:    best.Address,
 	}
-	if err := w.client.Connect(req); err != nil {
-		w.log.err("连接 %s 失败: %v", ssid, err)
+	if err := client.Connect(req); err != nil {
+		w.log.err("%s: 连接 %s 失败: %v", badIface, ssid, err)
 		return err
 	}
 
 	// 6. 等待连接确认
 	timeout := time.Duration(w.config.ConnectTimeout) * time.Second
-	newStatus, err := w.client.WaitConnected(timeout)
+	newStatus, err := client.WaitConnected(timeout)
 	if err != nil {
-		w.log.err("等待连接 %s 超时: %v", ssid, err)
+		w.log.err("%s: 等待连接 %s 超时: %v", badIface, ssid, err)
 		return err
 	}
 
-	w.log.info("切换成功: iface=%s → %s (bssid=%s, rssi=%s, rate=%sMbps)",
+	w.log.info("切换成功: %s → %s (bssid=%s, rssi=%s, rate=%sMbps)",
 		badIface, ssid, newStatus.BSSID, newStatus.RSSI, newStatus.BitRate)
 	return nil
 }
 
 // pickBest 从扫描结果中选出最优 AP
-//
-// 策略:
-//  1. 过滤: encryption 匹配 + RSSI >= MinRSSI
-//  2. PreferredSSID 精确匹配 → 直接返回
-//  3. 按 RSSI 降序 → 返回第一个
 func (w *wapiStaManager) pickBest(results []ScanResult) *ScanResult {
 	var filtered []ScanResult
 	for _, r := range results {
-		// 过滤: 加密类型匹配 (encryption 字段包含匹配)
 		if !strings.Contains(strings.ToLower(r.Encryption),
 			strings.ToLower(w.config.Encryption)) {
 			continue
 		}
-		// 过滤: RSSI 阈值
 		rssi, err := strconv.Atoi(r.RSSI)
 		if err != nil || rssi < w.config.MinRSSI {
 			continue
@@ -225,7 +228,6 @@ func (w *wapiStaManager) pickBest(results []ScanResult) *ScanResult {
 		return nil
 	}
 
-	// PreferredSSID 精确匹配
 	if w.config.PreferredSSID != "" {
 		for i := range filtered {
 			ssid := strings.Trim(filtered[i].ESSID, "\"")
@@ -235,7 +237,6 @@ func (w *wapiStaManager) pickBest(results []ScanResult) *ScanResult {
 		}
 	}
 
-	// 按 RSSI 降序
 	sort.Slice(filtered, func(i, j int) bool {
 		ri, _ := strconv.Atoi(filtered[i].RSSI)
 		rj, _ := strconv.Atoi(filtered[j].RSSI)
@@ -249,21 +250,18 @@ func (w *wapiStaManager) pickBest(results []ScanResult) *ScanResult {
 // 锁控制
 // ============================================================
 
-// Lock 锁定到指定 SSID, 后续 ScanAndSwitch 不会自动切换
 func (w *wapiStaManager) Lock(ssid string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lockedSSID = ssid
 }
 
-// Unlock 解除锁定, 恢复自动切换
 func (w *wapiStaManager) Unlock() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lockedSSID = ""
 }
 
-// LockedSSID 返回当前锁定的 SSID, 空字符串表示未锁定
 func (w *wapiStaManager) LockedSSID() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -271,12 +269,13 @@ func (w *wapiStaManager) LockedSSID() string {
 }
 
 // ============================================================
-// 手动控制
+// 手动控制 (调试接口) — 支持指定接口
 // ============================================================
 
-// ManualSwitch 手动切换到指定 SSID (调试接口)
-// encryption 和 key 为空时使用配置中的默认值
-func (w *wapiStaManager) ManualSwitch(ssid, encryption, key string) error {
+// ManualSwitch 手动切换到指定 SSID
+func (w *wapiStaManager) ManualSwitch(iface, ssid, encryption, key string) error {
+	client := w.clientFor(iface)
+
 	w.mu.Lock()
 	if w.running {
 		w.mu.Unlock()
@@ -291,17 +290,36 @@ func (w *wapiStaManager) ManualSwitch(ssid, encryption, key string) error {
 		w.mu.Unlock()
 	}()
 
-	if err := w.client.Login(); err != nil {
+	if err := client.Login(); err != nil {
 		return fmt.Errorf("登录失败: %w", err)
 	}
-	defer w.client.Logout()
+	defer client.Logout()
 
-	return w.switchToSSID(ssid, encryption, key)
+	return w.switchToSSID(client, ssid, encryption, key)
+}
+
+// GetStatusEth 查询指定接口的 STA 状态
+func (w *wapiStaManager) GetStatusEth(iface string) (*StaStatus, error) {
+	client := w.clientFor(iface)
+	if err := client.Login(); err != nil {
+		return nil, err
+	}
+	defer client.Logout()
+	return client.GetStatus()
+}
+
+// ScanEth 通过指定接口扫描 AP
+func (w *wapiStaManager) ScanEth(iface, band string) ([]ScanResult, error) {
+	client := w.clientFor(iface)
+	if err := client.Login(); err != nil {
+		return nil, err
+	}
+	defer client.Logout()
+	return client.Scan(band)
 }
 
 // switchToSSID 切换到指定 SSID (调用者负责 login/logout 和 running 标志)
-func (w *wapiStaManager) switchToSSID(ssid, encryption, key string) error {
-	// 使用传入的加密/key, 空则用配置默认值
+func (w *wapiStaManager) switchToSSID(client *WapiClient, ssid, encryption, key string) error {
 	enc := encryption
 	k := key
 	if enc == "" {
@@ -311,8 +329,7 @@ func (w *wapiStaManager) switchToSSID(ssid, encryption, key string) error {
 		k = w.config.Key
 	}
 
-	// 扫描找到目标 AP 的信息
-	results, err := w.client.Scan(w.config.Band)
+	results, err := client.Scan(w.config.Band)
 	if err != nil {
 		return fmt.Errorf("扫描失败: %w", err)
 	}
@@ -326,12 +343,11 @@ func (w *wapiStaManager) switchToSSID(ssid, encryption, key string) error {
 		}
 	}
 	if target == nil {
-		// 换个频段再扫
 		altBand := "2g"
 		if w.config.Band == "2g" {
 			altBand = "5g"
 		}
-		results2, err := w.client.Scan(altBand)
+		results2, err := client.Scan(altBand)
 		if err != nil {
 			return fmt.Errorf("未找到 SSID %s", ssid)
 		}
@@ -361,12 +377,12 @@ func (w *wapiStaManager) switchToSSID(ssid, encryption, key string) error {
 		Band:       band,
 		Address:    target.Address,
 	}
-	if err := w.client.Connect(req); err != nil {
+	if err := client.Connect(req); err != nil {
 		return fmt.Errorf("连接失败: %w", err)
 	}
 
 	timeout := time.Duration(w.config.ConnectTimeout) * time.Second
-	newStatus, err := w.client.WaitConnected(timeout)
+	newStatus, err := client.WaitConnected(timeout)
 	if err != nil {
 		return fmt.Errorf("等待连接超时: %w", err)
 	}

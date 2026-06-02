@@ -591,16 +591,33 @@ deploy_linkd() {
         do_scp "$linkd_service" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd.service" || true
     fi
 
+    # 检测 eth2 是否 UP, 自动写入双 CPE 配置
+    local eth2_up
+    eth2_up=$(do_ssh "ip link show eth2 2>/dev/null | grep -c 'state UP'" 2>/dev/null || echo "0")
+    eth2_up=$(echo "$eth2_up" | tr -d '\r\n')
+
     do_ssh "
         cp /tmp/linkd /usr/sbin/linkd
         chmod +x /usr/sbin/linkd
         [ -f /tmp/linkd.conf ] && cp /tmp/linkd.conf /etc/linkd.conf
         [ -f /tmp/linkd.service ] && cp /tmp/linkd.service /etc/systemd/system/linkd.service
+
+        # 根据 eth2 状态自动配置双 CPE
+        if [ \"$eth2_up\" -gt 0 ] 2>/dev/null; then
+            if ! grep -q 'wapi_url_eth2' /etc/linkd.conf 2>/dev/null; then
+                echo 'wapi_url_eth2 = https://192.168.71.232' >> /etc/linkd.conf
+            else
+                sed -i 's|^#.*wapi_url_eth2.*|wapi_url_eth2 = https://192.168.71.232|' /etc/linkd.conf
+                sed -i 's|^wapi_url_eth2 = .*|wapi_url_eth2 = https://192.168.71.232|' /etc/linkd.conf
+            fi
+            echo 'linkd: 双 CPE 模式 (eth1+eth2)'
+        fi
+
         # 如果有旧 linkd 运行, 先停掉
         killall linkd 2>/dev/null || true
         sleep 1
         echo \"linkd 已部署到 /usr/sbin/linkd\"
-        echo \"WAPI CPE: $(grep wapi_url /etc/linkd.conf 2>/dev/null || echo 'need config')\"
+        grep wapi_url /etc/linkd.conf 2>/dev/null
         echo \"手动启动 (调试): /usr/sbin/linkd --debug --debug-port 2010 --conf /etc/linkd.conf\"
     "
     say "linkd 部署完成"
@@ -619,7 +636,17 @@ configure_wapi_mgmt() {
     local cpe_eth1="192.168.71.231"
     local cpe_eth2="192.168.71.232"
 
-    say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → eth1:$cpe_eth1 eth2:$cpe_eth2"
+    # 检测 eth2 是否 UP → 自动判断 L2/L3
+    local has_eth2
+    has_eth2=$(do_ssh "ip link show eth2 2>/dev/null | grep -c 'state UP'" 2>/dev/null || echo "0")
+    has_eth2=$(echo "$has_eth2" | tr -d '\r\n')
+
+    if [ "$has_eth2" -gt 0 ]; then
+        say "检测到 eth2 UP, 配置双 CPE (L3 模式): eth1:$cpe_eth1 eth2:$cpe_eth2"
+    else
+        say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → eth1:$cpe_eth1 (L2 模式)"
+    fi
+
     do_ssh "
         # --- 清理旧的 WAPI 管理 IP/路由 (防止多次部署残留) ---
         ip addr show eth1 | grep 'inet ' | awk '{print \$2}' | grep '192.168.71.' \

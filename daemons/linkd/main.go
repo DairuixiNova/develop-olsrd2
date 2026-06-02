@@ -95,6 +95,7 @@ func noopLogger() *logger {
 // linkdConfig 链接监控配置
 type linkdConfig struct {
 	WapiURL       string
+	WapiURLEth2   string // eth2 的 CPE (L3 双上行), 空则不启用
 	WapiUsername  string
 	WapiPassword  string
 	StaBand       string
@@ -109,7 +110,8 @@ type linkdConfig struct {
 // defaultConfig 返回带默认值的配置
 func defaultConfig() *linkdConfig {
 	return &linkdConfig{
-		WapiURL:        "https://192.168.71.232",
+		WapiURL:        "https://192.168.71.231",
+		WapiURLEth2:    "", // 仅 L3 配置
 		WapiUsername:   "admin",
 		StaBand:        "5g",
 		StaEncryption:  "wapi-psk",
@@ -148,6 +150,8 @@ func loadConfig(path string, log *logger) *linkdConfig {
 		switch key {
 		case "wapi_url":
 			cfg.WapiURL = val
+		case "wapi_url_eth2":
+			cfg.WapiURLEth2 = val
 		case "wapi_username":
 			cfg.WapiUsername = val
 		case "wapi_password":
@@ -343,7 +347,11 @@ func mainLoop(tc *telnetClient, log *logger, cfg *linkdConfig) {
 	var staMgr StaManager
 	var wapiMgr *wapiStaManager
 	if cfg.WapiURL != "" && cfg.WapiPassword != "" {
-		client := NewWapiClient(cfg.WapiURL, cfg.WapiUsername, cfg.WapiPassword, log)
+		clientEth1 := NewWapiClient(cfg.WapiURL, cfg.WapiUsername, cfg.WapiPassword, log)
+		var clientEth2 *WapiClient
+		if cfg.WapiURLEth2 != "" {
+			clientEth2 = NewWapiClient(cfg.WapiURLEth2, cfg.WapiUsername, cfg.WapiPassword, log)
+		}
 		wapiCfg := &WapiConfig{
 			Band:           cfg.StaBand,
 			Encryption:     cfg.StaEncryption,
@@ -352,9 +360,14 @@ func mainLoop(tc *telnetClient, log *logger, cfg *linkdConfig) {
 			MinRSSI:        cfg.MinRSSI,
 			ConnectTimeout: cfg.ConnectTimeout,
 		}
-		wapiMgr = NewWapiStaManager(client, wapiCfg, log)
+		wapiMgr = NewWapiStaManager(clientEth1, clientEth2, wapiCfg, log)
 		staMgr = wapiMgr
-		log.info("STA Manager: WAPI (%s, band=%s)", cfg.WapiURL, cfg.StaBand)
+		if clientEth2 != nil {
+			log.info("STA Manager: WAPI 双 CPE (eth1=%s, eth2=%s, band=%s)",
+				cfg.WapiURL, cfg.WapiURLEth2, cfg.StaBand)
+		} else {
+			log.info("STA Manager: WAPI (eth1=%s, band=%s)", cfg.WapiURL, cfg.StaBand)
+		}
 	} else {
 		staMgr = newStubStaManager(log)
 		log.info("STA Manager: STUB (未配置 WAPI 密码)")
