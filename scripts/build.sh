@@ -100,12 +100,9 @@ collect_output() {
     fi
 }
 
-# ---- Build Go binary (gre-meshd) ----
+# ---- Build Go binaries (gre-meshd, linkd) ----
 build_go_binary() {
     [ -n "$OUTPUT_DIR" ] || return 0
-
-    local go_src="$PROJECT_DIR/daemons/gre-meshd/gre-meshd.go"
-    [ -f "$go_src" ] || return 0
 
     local goos="linux"
     local goarch=""
@@ -116,9 +113,7 @@ build_go_binary() {
         node) goarch="arm"; goarm="7" ;;
     esac
 
-    echo "[build] Building gre-meshd (Go) for $PLATFORM ($goarch)..."
-
-    # 生成 gre-meshd 版本号 (与 gen_version 逻辑一致)
+    # 生成版本号 (与 gen_version 逻辑一致)
     local go_git_commit go_tag go_ver go_dev
     go_git_commit=$(git -C "$PROJECT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
     go_tag=$(git -C "$PROJECT_DIR" describe --tags --abbrev=0 2>/dev/null || echo "unknown")
@@ -127,15 +122,39 @@ build_go_binary() {
         go_ver="${go_ver}-dev"
     fi
 
-    (
-        cd "$PROJECT_DIR/daemons/gre-meshd"
-        export CGO_ENABLED=0
-        export GOOS="$goos"
-        export GOARCH="$goarch"
-        [ -n "$goarm" ] && export GOARM="$goarm"
-        go build -a -ldflags="-s -w -X 'main.version=${go_ver}'" -o "$OUTPUT_DIR/gre-meshd" .
-    )
-    echo "[build] gre-meshd: $(du -h "$OUTPUT_DIR/gre-meshd" | cut -f1)"
+    local go_env="CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch"
+    [ -n "$goarm" ] && go_env="$go_env GOARM=$goarm"
+    local go_ldflags="-s -w -X 'main.version=${go_ver}'"
+
+    # gre-meshd
+    local gre_src="$PROJECT_DIR/daemons/gre-meshd"
+    if [ -f "$gre_src/gre-meshd.go" ]; then
+        echo "[build] Building gre-meshd (Go) for $PLATFORM ($goarch)..."
+        (
+            cd "$gre_src"
+            export CGO_ENABLED=0
+            export GOOS="$goos"
+            export GOARCH="$goarch"
+            [ -n "$goarm" ] && export GOARM="$goarm"
+            go build -a -ldflags="$go_ldflags" -o "$OUTPUT_DIR/gre-meshd" .
+        )
+        echo "[build] gre-meshd: $(du -h "$OUTPUT_DIR/gre-meshd" | cut -f1)"
+    fi
+
+    # linkd
+    local linkd_src="$PROJECT_DIR/daemons/linkd"
+    if [ -f "$linkd_src/main.go" ]; then
+        echo "[build] Building linkd (Go) for $PLATFORM ($goarch)..."
+        (
+            cd "$linkd_src"
+            export CGO_ENABLED=0
+            export GOOS="$goos"
+            export GOARCH="$goarch"
+            [ -n "$goarm" ] && export GOARM="$goarm"
+            go build -a -ldflags="$go_ldflags" -o "$OUTPUT_DIR/linkd" .
+        )
+        echo "[build] linkd: $(du -h "$OUTPUT_DIR/linkd" | cut -f1)"
+    fi
 }
 
 # ---- Main ----
