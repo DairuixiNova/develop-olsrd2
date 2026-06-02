@@ -606,6 +606,26 @@ deploy_linkd() {
     say "linkd 部署完成"
 }
 
+# ---- 配置 WAPI CPE 管理 IP ----
+# 节点通过 eth1 访问本机的 WAPI CPE 管理页面 (192.168.71.230)
+# 所有节点使用相同的 /32 IP + 精确路由, /32 不 ARP 广播, 不会冲突
+configure_wapi_mgmt() {
+    [ "$MODE" = "node" ] || return 0
+
+    local mgmt_ip="192.168.71.231"
+    local cpe_ip="192.168.71.230"
+
+    say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → $cpe_ip"
+    do_ssh "
+        # eth1 是主要 WAPI STA 口，必须配
+        ip addr add ${mgmt_ip}/32 dev eth1 2>/dev/null || true
+        ip route add ${cpe_ip}/32 dev eth1 2>/dev/null || true
+        # eth2 仅 L3+ 使用 (双上行), 不存在则静默跳过
+        ip addr add ${mgmt_ip}/32 dev eth2 2>/dev/null || true
+        ip route add ${cpe_ip}/32 dev eth2 2>/dev/null || true
+    "
+}
+
 main() {
     echo ""
     say "============================================"
@@ -633,6 +653,7 @@ main() {
     deploy_files
     configure_downlink
     start_service
+    configure_wapi_mgmt
     deploy_gre_meshd
     deploy_linkd
     save_subnet
