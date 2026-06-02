@@ -519,7 +519,7 @@ deploy_gre_meshd() {
             sudo cp /tmp/gre-meshd /usr/sbin/gre-meshd
             sudo chmod +x /usr/sbin/gre-meshd
             killall gre-meshd 2>/dev/null || true; sleep 1
-            sudo /usr/sbin/gre-meshd > /dev/null 2>&1 &
+            sudo nohup /usr/sbin/gre-meshd > /dev/null 2>&1 &
             sleep 2
             echo \"gre-meshd PID: \$(pidof gre-meshd 2>/dev/null || echo 'pending')\"
         "
@@ -531,7 +531,7 @@ deploy_gre_meshd() {
             echo \"eth0=$downlink_ip/24\" > /etc/gre-meshd-downlink
             echo 'gre-meshd downlink: eth0=$downlink_ip/24'
             killall gre-meshd 2>/dev/null || true; sleep 1
-            /usr/sbin/gre-meshd > /dev/null 2>&1 &
+            nohup /usr/sbin/gre-meshd > /dev/null 2>&1 &
             sleep 2
             echo \"gre-meshd PID: \$(pidof gre-meshd 2>/dev/null || echo 'pending')\"
         "
