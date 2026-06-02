@@ -389,6 +389,13 @@ func (c *WapiClient) doRequestLocked(path string, body, resp interface{}) error 
 	}
 
 	if err := json.Unmarshal(respBytes, resp); err != nil {
+		// CPE 可能在 JSON 后追加 token 数据, 尝试截取到最后一个 }
+		idx := bytes.LastIndexByte(respBytes, '}')
+		if idx > 0 {
+			if err2 := json.Unmarshal(respBytes[:idx+1], resp); err2 == nil {
+				return nil
+			}
+		}
 		return fmt.Errorf("unmarshal: %w (body=%s)", err, string(respBytes))
 	}
 	return nil
