@@ -607,22 +607,26 @@ deploy_linkd() {
 }
 
 # ---- 配置 WAPI CPE 管理 IP ----
-# 节点通过 eth1 访问本机的 WAPI CPE 管理页面 (192.168.71.230)
-# 所有节点使用相同的 /32 IP + 精确路由, /32 不 ARP 广播, 不会冲突
+# 节点通过 STA 口访问本机的 WAPI CPE 管理页面
+# 所有节点使用相同的管理 IP (/32 不 ARP), CPE IP 按接口区分
+#   eth1 → 192.168.71.231
+#   eth2 → 192.168.71.232 (仅 L3 双上行)
+#   本地  → 192.168.71.230 (开发调试)
 configure_wapi_mgmt() {
     [ "$MODE" = "node" ] || return 0
 
-    local mgmt_ip="192.168.71.231"
-    local cpe_ip="192.168.71.230"
+    local mgmt_ip="192.168.71.241"
+    local cpe_eth1="192.168.71.231"
+    local cpe_eth2="192.168.71.232"
 
-    say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → $cpe_ip"
+    say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → eth1:$cpe_eth1 eth2:$cpe_eth2"
     do_ssh "
-        # eth1 是主要 WAPI STA 口，必须配
+        # eth1 主 STA 口
         ip addr add ${mgmt_ip}/32 dev eth1 2>/dev/null || true
-        ip route add ${cpe_ip}/32 dev eth1 2>/dev/null || true
+        ip route add ${cpe_eth1}/32 dev eth1 2>/dev/null || true
         # eth2 仅 L3+ 使用 (双上行), 不存在则静默跳过
         ip addr add ${mgmt_ip}/32 dev eth2 2>/dev/null || true
-        ip route add ${cpe_ip}/32 dev eth2 2>/dev/null || true
+        ip route add ${cpe_eth2}/32 dev eth2 2>/dev/null || true
     "
 }
 
