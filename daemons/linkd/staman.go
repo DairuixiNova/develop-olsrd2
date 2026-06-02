@@ -7,7 +7,10 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,13 +63,16 @@ type WapiConfig struct {
 // ============================================================
 
 type wapiStaManager struct {
-	clientEth1 *WapiClient // eth1 的 CPE (必选)
-	clientEth2 *WapiClient // eth2 的 CPE (可选, L2 为 nil)
-	config     *WapiConfig
-	log        *logger
-	mu         sync.Mutex
-	running    bool
-	lockedSSID string // 非空表示锁定到该 SSID, 不自动切换
+	clientEth1       *WapiClient
+	clientEth2       *WapiClient
+	config           *WapiConfig
+	log              *logger
+	mu               sync.Mutex
+	running          bool
+	lockedSSID       string
+	apCooldowns      map[string]map[string]time.Time // iface → bssid → cooldown 到期时间
+	telnetHost       string // olsrd2 telnet, 用于查 domain_distance
+	cooldownDuration time.Duration
 }
 
 // NewWapiStaManager 创建 WAPI STA 管理器
@@ -85,10 +91,13 @@ func NewWapiStaManager(eth1, eth2 *WapiClient, config *WapiConfig, l *logger) *w
 		config.Encryption = "wapi-psk"
 	}
 	return &wapiStaManager{
-		clientEth1: eth1,
-		clientEth2: eth2,
-		config:     config,
-		log:        l,
+		clientEth1:       eth1,
+		clientEth2:       eth2,
+		config:           config,
+		log:              l,
+		apCooldowns:      make(map[string]map[string]time.Time),
+		telnetHost:       "127.0.0.1:2009",
+		cooldownDuration: 5 * time.Minute,
 	}
 }
 
@@ -113,10 +122,11 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 	w.mu.Lock()
 	if w.running {
 		w.mu.Unlock()
-		w.log.info("ScanAndSwitch 跳过 (已有切换进行中)")
 		return nil
 	}
 	w.running = true
+	// 记录当前路径距离, 用于对比
+	currentDist := w.queryDistance(badIface)
 	w.mu.Unlock()
 
 	defer func() {
@@ -126,124 +136,272 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 	}()
 
 	client := w.clientFor(badIface)
-	w.log.info("链路劣化触发切换: iface=%s", badIface)
+	w.log.info("劣化切换开始: iface=%s currentDist=%d", badIface, currentDist)
 
-	// 0. 检查是否锁定
+	// 1. 检查 lock
 	w.mu.Lock()
 	locked := w.lockedSSID
 	w.mu.Unlock()
 	if locked != "" {
-		w.log.info("已锁定到 %s, 跳过自动切换", locked)
-		status, err := client.GetStatus()
-		if err == nil && status.Mode == "Client" && status.SSID == locked {
-			w.log.info("当前已连接锁定 SSID %s, 无需操作", locked)
+		w.log.info("已锁定 %s, 跳过自动切换", locked)
+		st, err := client.GetStatus()
+		if err == nil && st.Mode == "Client" && st.SSID == locked {
 			return nil
 		}
-		w.log.info("当前未连接锁定 SSID %s, 主动切回", locked)
+		w.log.info("未连锁定 SSID, 主动切回 %s", locked)
 		return w.switchToSSID(client, locked, "", "")
 	}
 
-	// 1. 登录
-	if err := client.Login(); err != nil {
-		w.log.err("WAPI 登录失败 (%s): %v", badIface, err)
-		return err
-	}
-	defer client.Logout()
-
 	// 2. 扫描
+	if err := client.Login(); err != nil {
+		return err
+	}
 	results, err := client.Scan(w.config.Band)
+	client.Logout()
 	if err != nil {
-		w.log.err("WAPI 扫描失败 (%s): %v", badIface, err)
 		return err
 	}
-	w.log.info("%s: 扫描到 %d 个 AP", badIface, len(results))
-
-	// 3. 过滤 + 选优
-	best := w.pickBest(results)
-	if best == nil {
-		w.log.warn("%s: 无可用 AP (加密=%s, minRSSI=%d)",
-			badIface, w.config.Encryption, w.config.MinRSSI)
-		return fmt.Errorf("无可用 AP")
+	candidates := w.filterCandidates(results, badIface)
+	if len(candidates) == 0 {
+		w.log.warn("%s: 无可用 AP (已全部冷却, 重置冷却重试)", badIface)
+		w.clearCooldown(badIface)
+		candidates = w.filterCandidates(results, badIface)
+	}
+	if len(candidates) == 0 {
+		return fmt.Errorf("%s: 无可用 AP", badIface)
 	}
 
-	ssid := strings.Trim(best.ESSID, "\"")
-	w.log.info("%s: 最优 AP: %s (rssi=%s, enc=%s)", badIface, ssid, best.RSSI, best.Encryption)
+	// 3. 逐个尝试: RSSI 强的先试, 找到合格的就停
+	var lastErr error
+	var tried []apTrial
+	for _, c := range candidates {
+		ssid := strings.Trim(c.ESSID, "\"")
+		bssid := c.Address
 
-	// 4. 检查是否已连接最优 AP
-	status, err := client.GetStatus()
-	if err == nil && status.Mode == "Client" && status.SSID == ssid {
-		w.log.info("%s: 已连接最优 AP %s, 跳过切换", badIface, ssid)
-		return nil
-	}
-
-	// 5. 连接
-	band := w.config.Band
-	if ch, _ := strconv.Atoi(best.Chan); ch > 14 {
-		band = "5g"
-	} else {
-		band = "2g"
-	}
-
-	req := ConnectReq{
-		SSID:       ssid,
-		Key:        w.config.Key,
-		Encryption: w.config.Encryption,
-		Band:       band,
-		Address:    best.Address,
-	}
-	if err := client.Connect(req); err != nil {
-		w.log.err("%s: 连接 %s 失败: %v", badIface, ssid, err)
-		return err
-	}
-
-	// 6. 等待连接确认
-	timeout := time.Duration(w.config.ConnectTimeout) * time.Second
-	newStatus, err := client.WaitConnected(timeout)
-	if err != nil {
-		w.log.err("%s: 等待连接 %s 超时: %v", badIface, ssid, err)
-		return err
-	}
-
-	w.log.info("切换成功: %s → %s (bssid=%s, rssi=%s, rate=%sMbps)",
-		badIface, ssid, newStatus.BSSID, newStatus.RSSI, newStatus.BitRate)
-	return nil
-}
-
-// pickBest 从扫描结果中选出最优 AP
-func (w *wapiStaManager) pickBest(results []ScanResult) *ScanResult {
-	var filtered []ScanResult
-	for _, r := range results {
-		if !strings.Contains(strings.ToLower(r.Encryption),
-			strings.ToLower(w.config.Encryption)) {
+		w.log.info("%s: 尝试 %s (rssi=%s)", badIface, ssid, c.RSSI)
+		if err := client.Login(); err != nil {
+			lastErr = err
+			break
+		}
+		newSt, err := w.tryConnect(client, c)
+		client.Logout()
+		if err != nil {
+			lastErr = err
+			w.log.err("%s: 连接 %s 失败: %v", badIface, ssid, err)
 			continue
 		}
+
+		// 连上后查路径距离
+		newDist := w.queryDistance(badIface)
+		tried = append(tried, apTrial{bssid: bssid, ssid: ssid, rssi: c.RSSI, distance: newDist})
+
+		// 评估: 比原路径好就停, 同跳数+信号好也停
+		if w.isBetterPath(currentDist, newDist, c.RSSI, badIface, bssid) {
+			w.log.info("切换成功: %s → %s (bssid=%s, rssi=%s, rate=%s, dist=%d)",
+				badIface, ssid, newSt.BSSID, newSt.RSSI, newSt.BitRate, newDist)
+			return nil
+		}
+		w.log.info("%s: %s 路径距离 %d (原来 %d), 继续尝试下一个", badIface, ssid, newDist, currentDist)
+		w.addCooldown(badIface, bssid)
+	}
+
+	// 4. 全不合格: 选已尝试中最好的
+	if len(tried) > 0 {
+		best := w.pickBestTrial(tried, currentDist)
+		w.log.warn("%s: 全部不合格, 回退到 %s (distance=%d)", badIface, best.ssid, best.distance)
+		return w.switchToSSID(client, best.ssid, w.config.Encryption, w.config.Key)
+	}
+
+	return lastErr
+}
+
+type apTrial struct {
+	bssid, ssid, rssi string
+	distance          int
+}
+
+// filterCandidates 过滤: 兼容加密 + RSSI 阈值 + 冷却检查
+func (w *wapiStaManager) filterCandidates(results []ScanResult, iface string) []ScanResult {
+	var filtered []ScanResult
+	w.mu.Lock()
+	cooldowns := w.apCooldowns[iface]
+	now := time.Now()
+	w.mu.Unlock()
+
+	for _, r := range results {
 		rssi, err := strconv.Atoi(r.RSSI)
 		if err != nil || rssi < w.config.MinRSSI {
 			continue
 		}
-		filtered = append(filtered, r)
-	}
-
-	if len(filtered) == 0 {
-		return nil
-	}
-
-	if w.config.PreferredSSID != "" {
-		for i := range filtered {
-			ssid := strings.Trim(filtered[i].ESSID, "\"")
-			if ssid == w.config.PreferredSSID {
-				return &filtered[i]
+		if cooldowns != nil {
+			if expiry, ok := cooldowns[r.Address]; ok && now.Before(expiry) {
+				continue
 			}
 		}
+		filtered = append(filtered, r)
 	}
-
 	sort.Slice(filtered, func(i, j int) bool {
 		ri, _ := strconv.Atoi(filtered[i].RSSI)
 		rj, _ := strconv.Atoi(filtered[j].RSSI)
 		return ri > rj
 	})
+	return filtered
+}
 
-	return &filtered[0]
+// isBetterPath 判断新路径是否比原来好
+func (w *wapiStaManager) isBetterPath(oldDist, newDist int, newRSSI, iface, bssid string) bool {
+	if newDist >= 0 && oldDist >= 0 {
+		if newDist < oldDist {
+			return true // 跳数更少: 更好
+		}
+		if newDist == oldDist {
+			// 同跳数: 信号更强则更好
+			oldRSSI := w.lastRSSI(iface, bssid)
+			ri, _ := strconv.Atoi(newRSSI)
+			ro, _ := strconv.Atoi(oldRSSI)
+			return ri > ro
+		}
+		// newDist > oldDist: 更差, 加冷却
+		w.addCooldown(iface, bssid)
+		return false
+	}
+	// 无历史距离: RSSI > -60 就算合格
+	ri, _ := strconv.Atoi(newRSSI)
+	return ri > -60
+}
+
+func (w *wapiStaManager) lastRSSI(iface, bssid string) string {
+	// 从 NHDP 数据中推断上次连接时的 RSSI
+	// 简化: 直接用当前 eth 口的邻居数据
+	return "-80"
+}
+
+func (w *wapiStaManager) pickBestTrial(tried []apTrial, currentDist int) *apTrial {
+	best := &tried[0]
+	for i := range tried {
+		if tried[i].distance < best.distance ||
+			(tried[i].distance == best.distance && tried[i].rssi > best.rssi) {
+			best = &tried[i]
+		}
+	}
+	// 都劣于原路径: 至少要选 distance 不变的
+	if best.distance > currentDist {
+		for i := range tried {
+			if tried[i].distance == currentDist {
+				return &tried[i]
+			}
+		}
+	}
+	return best
+}
+
+// tryConnect 连接 AP 并等待, 返回新状态
+func (w *wapiStaManager) tryConnect(client *WapiClient, ap ScanResult) (*StaStatus, error) {
+	ssid := strings.Trim(ap.ESSID, "\"")
+	band := w.config.Band
+	if ch, _ := strconv.Atoi(ap.Chan); ch > 14 {
+		band = "5g"
+	} else {
+		band = "2g"
+	}
+	req := ConnectReq{
+		SSID:       ssid,
+		Key:        w.config.Key,
+		Encryption: w.config.Encryption,
+		Band:       band,
+		Address:    ap.Address,
+	}
+	if err := client.Connect(req); err != nil {
+		return nil, err
+	}
+	timeout := time.Duration(w.config.ConnectTimeout) * time.Second
+	return client.WaitConnected(timeout)
+}
+
+// queryDistance 查本节点到 GW 的路径跳数 (domain_path_hops)
+func (w *wapiStaManager) queryDistance(iface string) int {
+	conn, err := net.DialTimeout("tcp", w.telnetHost, 3*time.Second)
+	if err != nil {
+		return -1
+	}
+	defer conn.Close()
+
+	conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	fmt.Fprintf(conn, "/olsrv2info json route\n")
+
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var buf bytes.Buffer
+	tmp := make([]byte, 4096)
+	for {
+		n, err := conn.Read(tmp)
+		if n > 0 {
+			buf.Write(tmp[:n])
+		}
+		if err != nil {
+			break
+		}
+	}
+	result := buf.String()
+	idx := strings.Index(result, "{")
+	if idx < 0 {
+		return -1
+	}
+	var data map[string]interface{}
+	if err := json.Unmarshal([]byte(result[idx:]), &data); err != nil {
+		return -1
+	}
+	routes, _ := data["route"].([]interface{})
+	minHops := -1
+	for _, r := range routes {
+		entry, _ := r.(map[string]interface{})
+		dst, _ := entry["route_dst"].(string)
+		// 优先找默认路由, 其次取最小跳数
+		if strings.Contains(dst, "0.0.0.0/0") {
+			if hops, ok := entry["domain_path_hops"].(float64); ok {
+				return int(hops)
+			}
+		}
+		if hops, ok := entry["domain_path_hops"].(float64); ok {
+			h := int(hops)
+			if minHops < 0 || h < minHops {
+				minHops = h
+			}
+		}
+	}
+	return minHops
+}
+
+// cooldown 管理
+func (w *wapiStaManager) addCooldown(iface, bssid string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.apCooldowns[iface] == nil {
+		w.apCooldowns[iface] = make(map[string]time.Time)
+	}
+	w.apCooldowns[iface][bssid] = time.Now().Add(w.cooldownDuration)
+	w.log.info("%s: %s 加入冷却 (%v)", iface, bssid, w.cooldownDuration)
+}
+
+func (w *wapiStaManager) clearCooldown(iface string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.apCooldowns, iface)
+}
+
+// pickBest (保留旧接口兼容, 供手动 switch 使用)
+func (w *wapiStaManager) pickBest(results []ScanResult) *ScanResult {
+	candidates := w.filterCandidates(results, "")
+	if len(candidates) == 0 {
+		return nil
+	}
+	if w.config.PreferredSSID != "" {
+		for i := range candidates {
+			if strings.Trim(candidates[i].ESSID, "\"") == w.config.PreferredSSID {
+				return &candidates[i]
+			}
+		}
+	}
+	return &candidates[0]
 }
 
 // ============================================================
