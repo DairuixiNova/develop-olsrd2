@@ -648,16 +648,16 @@ configure_wapi_mgmt() {
     say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → eth1:$cpe_eth1 eth2:$cpe_eth2"
 
     do_ssh "
-        # --- 清理残留静态 IP (linkd 切换链路后旧子网 IP 残留) ---
-        # 仅删 static 非 CPE/非 link-local, DHCP 分配的保留不动
+        # --- 清理残留 IP (含 DHCP, 同子网多个 IP 会导致路由问题) ---
+        # 仅保留 CPE 管理 IP, 其余全清
         for iface in eth1 eth2; do
-            ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v 'dynamic' | awk '{print \$2}' \
+            ip addr show \$iface 2>/dev/null | grep 'inet ' | awk '{print \$2}' \
             | while read ip; do
                 case \"\$ip\" in
-                    192.168.71.*|169.254.*) ;;  # 保留 CPE管理 + link-local
+                    192.168.71.*) ;;  # 保留 CPE管理
                     *)
                         ip addr del \"\$ip\" dev \$iface 2>/dev/null && \
-                            echo \"  清理 \$iface 残留静态IP: \$ip\"
+                            echo \"  清理 \$iface IP: \$ip\"
                         ;;
                 esac
             done
@@ -690,12 +690,12 @@ configure_wapi_mgmt() {
         # --- 配置新的管理 IP 和路由 ---
         # CPE 管理流量不能走 MASQUERADE, 否则源 IP 被改导致 CPE 不响应
         iptables -t nat -I POSTROUTING 1 -d 192.168.71.0/24 -j ACCEPT 2>/dev/null || true
-        # 双口均用 /32, 避免 eth1 /24 占用整个子网导致 eth2 /32 加不上去
-        ip addr add ${mgmt_ip}/32 dev eth1 2>/dev/null || true
-        ip addr add ${mgmt_ip}/32 dev eth2 2>/dev/null || true
+        # 双口均用 /32 (ip addr replace 不会因已存在而报错)
+        ip addr replace ${mgmt_ip}/32 dev eth1
+        ip addr replace ${mgmt_ip}/32 dev eth2
         # 显式 /32 路由, 各口到达各自 CPE
-        ip route replace ${cpe_eth1}/32 dev eth1 src ${mgmt_ip} 2>/dev/null || true
-        ip route replace ${cpe_eth2}/32 dev eth2 src ${mgmt_ip} 2>/dev/null || true
+        ip route replace ${cpe_eth1}/32 dev eth1 src ${mgmt_ip}
+        ip route replace ${cpe_eth2}/32 dev eth2 src ${mgmt_ip}
     "
 }
 
