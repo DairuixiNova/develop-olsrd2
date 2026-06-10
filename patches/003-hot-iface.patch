@@ -80,7 +80,7 @@ index 10719a7a..ae84e7f0 100644
      data != NULL ? data->name : "any");
    return 0;
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
-index 61f59126..9a726fa6 100644
+index 61f59126..a1555ca1 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
 +++ b/src/nhdp/nhdpinfo/nhdpinfo.c
 @@ -51,6 +51,7 @@
@@ -127,7 +127,7 @@ index 61f59126..9a726fa6 100644
    oonf_telnet_remove(&_telnet_commands[0]);
  }
  
-@@ -518,6 +527,96 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
+@@ -518,6 +527,97 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
    return oonf_viewer_telnet_help(con->out, OONF_NHDPINFO_SUBSYSTEM, con->parameter, _templates, ARRAYSIZE(_templates));
  }
  
@@ -146,10 +146,11 @@ index 61f59126..9a726fa6 100644
 +
 +  nhdp_if = nhdp_interface_get(ifname);
 +  if (nhdp_if) {
-+    nhdp_if->_refcount++;
-+  } else {
-+    nhdp_if = nhdp_interface_add(ifname);
++    /* 接口已存在但底层设备可能已被删除重建 (如 GRE 隧道),
++     * 旧 socket 指向已删除的设备, 必须先 remove 再 add 重建 socket。 */
++    nhdp_interface_remove(nhdp_if);
 +  }
++  nhdp_if = nhdp_interface_add(ifname);
 +  if (!nhdp_if) {
 +    abuf_appendf(con->out, "Failed to add interface %s\n", ifname);
 +    return TELNET_RESULT_ACTIVE;
@@ -224,4 +225,4 @@ index 61f59126..9a726fa6 100644
  /**
   * Initialize the value buffers for a NHDP interface
   * @param nhdp_if nhdp interface
-# PATCH_CHECKSUM: 37c6c288cadb4d3f8ceebb43274668f8b8aed6ec4dd8f71c49755d2906717882
+# PATCH_CHECKSUM: 6e88a8c3409ae8e8dc2aa960b5476cd5550b54b134b99010f471df5dfa71e831
