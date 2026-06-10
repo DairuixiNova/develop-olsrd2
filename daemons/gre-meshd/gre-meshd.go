@@ -154,10 +154,11 @@ func (tc *telnetClient) Close() error {
 	return nil
 }
 
-// ensureConn 确保连接可用, 不可用时自动重连
+// ensureConn 确保连接可用 (olsrd2 telnet 每条命令后关闭连接, 必须每次重连)
 func (tc *telnetClient) ensureConn() error {
 	if tc.conn != nil {
-		return nil
+		tc.conn.Close()
+		tc.conn = nil
 	}
 	return tc.dial()
 }
@@ -638,26 +639,11 @@ func getNextTunnelName() string {
 }
 
 func shouldSkipTunnel(localPhysIP, peerPhysIP string, log *logger) bool {
-	localAddr, err1 := netip.ParseAddr(localPhysIP)
-	peerAddr, err2 := netip.ParseAddr(peerPhysIP)
-	if err1 != nil || err2 != nil {
-		return false
-	}
-
-	localInWapi := wapiSubnet.Contains(localAddr)
-	peerInWapi := wapiSubnet.Contains(peerAddr)
-
-	if !(localInWapi && peerInWapi) {
-		return false
-	}
-
-	// 两方都在 WAPI: 只有 GW (192.168.10.1) 允许
-	if localPhysIP == "192.168.10.1" || peerPhysIP == "192.168.10.1" {
-		return false
-	}
-
-	log.info("skip: both WAPI STA, no direct link (%s <-> %s)", localPhysIP, peerPhysIP)
-	return true
+	// 不再跳过任何隧道: WAPI AP 做 L3 过滤仅转发 192.168.10.x,
+	// 跨子网必须走 GRE 隧道, 始终建隧道。
+	_ = localPhysIP
+	_ = peerPhysIP
+	return false
 }
 
 func createTunnel(peerOriginator string, info neighborInfo, localOriginator string, tc *telnetClient, log *logger) *tunnelInfo {
