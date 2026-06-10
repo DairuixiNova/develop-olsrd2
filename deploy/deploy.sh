@@ -494,7 +494,11 @@ start_service() {
         fi
         echo \"olsrd2 已启动 (PID: \$PID)\"
 
-        if [ \"$MODE\" != \"gw\" ]; then
+        if [ \"$MODE\" = \"gw\" ]; then
+            # GW: 确保 WAN 口 MASQUERADE, mesh 流量才能出外网
+            iptables -t nat -C POSTROUTING -o eth1 -j MASQUERADE 2>/dev/null || \
+                iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE
+        else
             # Remove DHCP default routes on node, let olsrd2 handle routing
             ip route show default | grep dhcp | while read r; do
                 ip route del \$r 2>/dev/null && echo \"已删DHCP默认路由\"
@@ -641,6 +645,22 @@ configure_wapi_mgmt() {
     say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → eth1:$cpe_eth1 eth2:$cpe_eth2"
 
     do_ssh "
+        # --- 清理残留 IP (linkd 切换链路后旧 IP 未删除) ---
+        # 保留: 192.168.71.x(CPE管理) 169.254.x(link-local)
+        # 删除: 其余所有静态 IP (10.x 子网残留)
+        for iface in eth1 eth2; do
+            ip addr show \$iface 2>/dev/null | grep 'inet ' | awk '{print \$2}' \
+            | while read ip; do
+                case \"\$ip\" in
+                    192.168.71.*|169.254.*) ;;  # 保留
+                    *)
+                        ip addr del \"\$ip\" dev \$iface 2>/dev/null && \
+                            echo \"  清理 \$iface 残留IP: \$ip\"
+                        ;;
+                esac
+            done
+        done
+
         # --- 清理旧的 WAPI 管理 IP/路由 (防止多次部署残留) ---
         ip addr show eth1 | grep 'inet ' | awk '{print \$2}' | grep '192.168.71.' \
             | while read old; do ip addr del \$old dev eth1 2>/dev/null || true; done
