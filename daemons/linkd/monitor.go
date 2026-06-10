@@ -31,6 +31,7 @@ type LinkMetric struct {
 	Status      string
 	MissedHello int
 	Originator  string // 邻居 originator, 用于 tgre→eth 映射
+	Dualstack   string // 邻居 dualstack originator (IPv6→IPv4 匹配)
 }
 
 // DegradationDetector 滑动窗口劣化检测器
@@ -114,10 +115,11 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 
 // findEthForTgre 通过邻居 IP 找到 tgre 隧道对应的 eth 接口
 func findEthForTgre(tgreIface string, metrics []LinkMetric) string {
-	var tgreOriginator string
+	var tgreOriginator, tgreDualstack string
 	for _, m := range metrics {
 		if m.Iface == tgreIface {
 			tgreOriginator = m.Originator
+			tgreDualstack = m.Dualstack
 			break
 		}
 	}
@@ -125,7 +127,7 @@ func findEthForTgre(tgreIface string, metrics []LinkMetric) string {
 		return tgreIface
 	}
 	for _, m := range metrics {
-		if strings.HasPrefix(m.Iface, "eth") && m.Originator == tgreOriginator {
+		if strings.HasPrefix(m.Iface, "eth") && (m.Originator == tgreOriginator || m.Dualstack == tgreOriginator || m.Originator == tgreDualstack) {
 			return m.Iface
 		}
 	}
@@ -176,6 +178,7 @@ func parseLinkMetrics(nhdpData map[string]interface{}) []LinkMetric {
 		}
 		status, _ := e["link_status"].(string)
 		originator, _ := e["neighbor_originator"].(string)
+		dualstack, _ := e["neighbor_dualstack"].(string)
 
 		missedHello := 0
 		if internal, ok := e["domain_metric_internal"].(string); ok {
@@ -190,6 +193,7 @@ func parseLinkMetrics(nhdpData map[string]interface{}) []LinkMetric {
 			Status:      status,
 			MissedHello: missedHello,
 			Originator:  originator,
+			Dualstack:   dualstack,
 		})
 	}
 	return metrics
