@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"os/exec"
+	"regexp"
 	"time"
 )
 
@@ -149,7 +151,7 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 			return nil
 		}
 		w.log.info("未连锁定 SSID, 主动切回 %s", locked)
-		return w.switchToSSID(client, locked, "", "")
+		return w.switchToSSID(client, badIface, locked, "", "")
 	}
 
 	// 2. 扫描前获取另一个口的当前 BSSID（防止双 CPE 连同一个 AP）
@@ -193,6 +195,9 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 			continue
 		}
 
+		// 清理链路切换后残留的旧子网静态 IP
+		cleanStaleSubnetIPs(badIface)
+
 		// 连上后查路径距离
 		newDist := w.queryDistance(badIface)
 		tried = append(tried, apTrial{bssid: bssid, ssid: ssid, rssi: c.RSSI, distance: newDist})
@@ -211,7 +216,7 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 	if len(tried) > 0 {
 		best := w.pickBestTrial(tried, currentDist)
 		w.log.warn("%s: 全部不合格, 回退到 %s (distance=%d)", badIface, best.ssid, best.distance)
-		return w.switchToSSID(client, best.ssid, w.config.Encryption, w.config.Key)
+		return w.switchToSSID(client, badIface, best.ssid, w.config.Encryption, w.config.Key)
 	}
 
 	return lastErr
@@ -341,7 +346,35 @@ func (w *wapiStaManager) tryConnect(client *WapiClient, ap ScanResult) (*StaStat
 	return client.WaitConnected(timeout)
 }
 
-// queryDistance 查本节点到 GW 的路径跳数 (domain_path_hops)
+// cleanStaleSubnetIPs 清理链路切换后接口上残留的旧子网静态 IP
+// 仅删除 static 且非 CPE 管理/非 link-local 的 IP, DHCP 分配的保留
+func cleanStaleSubnetIPs(iface string) {
+	out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
+	if err != nil {
+		return
+	}
+
+	// 匹配: inet 10.0.0.120/24 ... (不含 dynamic)
+	re := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+/\d+)`)
+	lines := strings.Split(string(out), "\n")
+	for _, line := range lines {
+		// 跳过 DHCP 分配的 IP (行内含 "dynamic")
+		if strings.Contains(line, "dynamic") {
+			continue
+		}
+		// 跳过 CPE 管理 IP + link-local
+		if strings.Contains(line, "192.168.71.") || strings.Contains(line, "169.254.") {
+			continue
+		}
+		m := re.FindStringSubmatch(line)
+		if m != nil {
+			ip := m[1]
+			exec.Command("ip", "addr", "del", ip, "dev", iface).Run()
+		}
+	}
+}
+
+// queryDistance 查本节点到 GW 的路径跳数 查本节点到 GW 的路径跳数 (domain_path_hops)
 func (w *wapiStaManager) queryDistance(iface string) int {
 	conn, err := net.DialTimeout("tcp", w.telnetHost, 3*time.Second)
 	if err != nil {
@@ -501,7 +534,7 @@ func (w *wapiStaManager) ManualSwitch(iface, ssid, encryption, key string) error
 	}
 	defer client.Logout()
 
-	return w.switchToSSID(client, ssid, encryption, key)
+	return w.switchToSSID(client, iface, ssid, encryption, key)
 }
 
 // GetStatusEth 查询指定接口的 STA 状态
@@ -525,7 +558,7 @@ func (w *wapiStaManager) ScanEth(iface, band string) ([]ScanResult, error) {
 }
 
 // switchToSSID 切换到指定 SSID (调用者负责 login/logout 和 running 标志)
-func (w *wapiStaManager) switchToSSID(client *WapiClient, ssid, encryption, key string) error {
+func (w *wapiStaManager) switchToSSID(client *WapiClient, iface, ssid, encryption, key string) error {
 	enc := encryption
 	k := key
 	if enc == "" {
@@ -592,6 +625,9 @@ func (w *wapiStaManager) switchToSSID(client *WapiClient, ssid, encryption, key 
 	if err != nil {
 		return fmt.Errorf("等待连接超时: %w", err)
 	}
+
+	// 清理链路切换后残留的旧子网静态 IP
+	cleanStaleSubnetIPs(iface)
 
 	w.log.info("手动切换成功: → %s (bssid=%s, rssi=%s, rate=%sMbps)",
 		ssid, newStatus.BSSID, newStatus.RSSI, newStatus.BitRate)

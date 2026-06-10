@@ -645,19 +645,32 @@ configure_wapi_mgmt() {
     say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → eth1:$cpe_eth1 eth2:$cpe_eth2"
 
     do_ssh "
-        # --- 清理残留 IP (linkd 切换链路后旧 IP 未删除) ---
-        # 保留: 192.168.71.x(CPE管理) 169.254.x(link-local)
-        # 删除: 其余所有静态 IP (10.x 子网残留)
+        # --- 清理残留静态 IP (linkd 切换链路后旧子网 IP 残留) ---
+        # 仅删 static 非 CPE/非 link-local, DHCP 分配的保留不动
         for iface in eth1 eth2; do
-            ip addr show \$iface 2>/dev/null | grep 'inet ' | awk '{print \$2}' \
+            ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v 'dynamic' | awk '{print \$2}' \
             | while read ip; do
                 case \"\$ip\" in
-                    192.168.71.*|169.254.*) ;;  # 保留
+                    192.168.71.*|169.254.*) ;;  # 保留 CPE管理 + link-local
                     *)
                         ip addr del \"\$ip\" dev \$iface 2>/dev/null && \
-                            echo \"  清理 \$iface 残留IP: \$ip\"
+                            echo \"  清理 \$iface 残留静态IP: \$ip\"
                         ;;
                 esac
+            done
+        done
+
+        # 重启 dhcpcd + 等 eth1/eth2 拿到 DHCP lease
+        killall dhcpcd 2>/dev/null || true
+        sleep 1
+        dhcpcd
+        for iface in eth1 eth2; do
+            for i in \$(seq 1 15); do
+                if ip addr show \$iface 2>/dev/null | grep -q 'dynamic'; then
+                    echo \"  \$iface DHCP OK\"
+                    break
+                fi
+                sleep 1
             done
         done
 
