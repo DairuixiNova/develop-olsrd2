@@ -11,3 +11,4 @@
 /deploy/deploy.conf
 /toolchain/arm-linux-musleabihf-cross
 __pycache__/daemons/linkd/linkd.conf
+daemons/linkd/linkd.conf
