@@ -169,7 +169,8 @@ func parseLinkMetrics(nhdpData map[string]interface{}) []LinkMetric {
 			continue
 		}
 		iface, _ := e["if"].(string)
-		if iface == "lo" {
+		// 仅监测 GRE 隧道 (数据走隧道, 劣化时切 CPE)
+		if !strings.HasPrefix(iface, "tgre") {
 			continue
 		}
 		status, _ := e["link_status"].(string)

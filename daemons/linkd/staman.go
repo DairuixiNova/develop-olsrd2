@@ -104,11 +104,15 @@ func NewWapiStaManager(eth1, eth2 *WapiClient, config *WapiConfig, l *logger) *w
 }
 
 // clientFor 根据接口名选择 CPE 客户端
+// 非 CPE 接口(eth0/lo/tgre) 返回 nil
 func (w *wapiStaManager) clientFor(iface string) *WapiClient {
 	if strings.HasPrefix(iface, "eth2") && w.clientEth2 != nil {
 		return w.clientEth2
 	}
-	return w.clientEth1
+	if strings.HasPrefix(iface, "eth1") {
+		return w.clientEth1
+	}
+	return nil
 }
 
 // HasEth2 是否配置了 eth2 CPE
@@ -138,6 +142,10 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 	}()
 
 	client := w.clientFor(badIface)
+	if client == nil {
+		w.log.warn("劣化切换: %s 无对应 CPE, 跳过", badIface)
+		return nil
+	}
 	w.log.info("劣化切换开始: iface=%s currentDist=%d", badIface, currentDist)
 
 	// 1. 检查 lock
@@ -532,6 +540,9 @@ func (w *wapiStaManager) LockedSSID() string {
 // ManualSwitch 手动切换到指定 SSID
 func (w *wapiStaManager) ManualSwitch(iface, ssid, encryption, key string) error {
 	client := w.clientFor(iface)
+	if client == nil {
+		return fmt.Errorf("%s 无对应 CPE", iface)
+	}
 
 	w.mu.Lock()
 	if w.running {
