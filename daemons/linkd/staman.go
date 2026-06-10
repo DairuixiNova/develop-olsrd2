@@ -407,8 +407,10 @@ func (w *wapiStaManager) getOtherBSSID(iface string) string {
 		other = "eth1"
 	}
 	client := w.clientFor(other)
-	// 设置较短超时, 对方 CPE 不可达时快速跳过
+	// 临时减短超时, 对方 CPE 不可达时快速跳过, 用完后恢复
+	origTimeout := client.client.Timeout
 	client.SetTimeout(5 * time.Second)
+	defer func() { client.SetTimeout(origTimeout) }()
 	if err := client.Login(); err != nil {
 		return ""
 	}
