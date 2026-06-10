@@ -653,9 +653,9 @@ configure_wapi_mgmt() {
 
         # --- 配置新的管理 IP 和路由 ---
         # eth1 主 STA 口 (src 指定源地址, 否则内核可能用主 IP 导致 CPE 不响应)
-        ip addr add ${mgmt_ip}/32 dev eth1 2>/dev/null || true
-        ip route replace ${cpe_eth1}/32 dev eth1 src ${mgmt_ip} 2>/dev/null || true
-        # eth2 (统一 L3 配置, 不存在则静默跳过)
+        # eth1 用 /24 (部分 CPE 需要同子网才能响应)
+        ip addr add ${mgmt_ip}/24 dev eth1 2>/dev/null || true
+        # eth2 (统一 L3 配置, /32 点对点, 不存在则静默跳过)
         ip addr add ${mgmt_ip}/32 dev eth2 2>/dev/null || true
         ip route replace ${cpe_eth2}/32 dev eth2 src ${mgmt_ip} 2>/dev/null || true
     "
