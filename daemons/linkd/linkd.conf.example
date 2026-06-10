@@ -7,14 +7,16 @@
 wapi_url = https://192.168.71.231
 # wapi_url_eth2 = https://192.168.71.232  (L3 双上行时取消注释)
 wapi_username = admin
-wapi_password = 12345678
+wapi_password =
 
 # STA 连接配置
 sta_band = 5g
-sta_encryption = wapi-psk
-sta_key = 12345678
+# 加密类型 fallback (空=从扫描结果自动获取, 支持 wapi-psk/wpa2-psk 等)
+sta_encryption =
+sta_key =
 # 可用 AP 白名单 (逗号分隔), 空则自动选择所有兼容 AP
-sta_preferred_ssid = B0851G-5G, WAPI-AP_7151_5G, TP-LINK_3106_5G
+# 例: sta_preferred_ssid = B0851G-5G, WAPI-AP_7151_5G
+sta_preferred_ssid =
 sta_min_rssi = -80
 connect_timeout = 60
 
