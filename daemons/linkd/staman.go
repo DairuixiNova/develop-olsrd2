@@ -354,23 +354,19 @@ func (w *wapiStaManager) tryConnect(client *WapiClient, ap ScanResult) (*StaStat
 	return client.WaitConnected(timeout)
 }
 
-// cleanStaleSubnetIPs 清理链路切换后接口上残留的旧子网静态 IP
-// 删除 static 和 link-local(169.254) IP, 保留 CPE 管理和 DHCP
+// cleanStaleSubnetIPs 切换后清所有非 CPE 管理的 IP (含 DHCP/static/169.254)
+// 然后 udhcpc 重新获取 lease, 仅保留 192.168.71.x
 func cleanStaleSubnetIPs(iface string) {
 	out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
 	if err != nil {
 		return
 	}
 
-	// 匹配: inet 10.0.0.120/24 ... (不含 dynamic)
+	// 匹配: inet 10.0.0.120/24 ... (全清 static+DHCP+169.254, 仅保留 CPE 管理)
 	re := regexp.MustCompile(`inet\s+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+)`)
 	lines := strings.Split(string(out), "\n")
 	for _, line := range lines {
-		// 跳过 DHCP 分配的 IP (行内含 "dynamic")
-		if strings.Contains(line, "dynamic") {
-			continue
-		}
-		// 跳过 CPE 管理 IP. 169.254 也删(导致路由错误)
+		// 跳过 CPE 管理 IP. 其余全清(切换后旧 DHCP/static/169.254 都删)
 		if strings.Contains(line, "192.168.71.") {
 			continue
 		}
