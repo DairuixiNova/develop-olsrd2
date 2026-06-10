@@ -538,6 +538,69 @@ func filterNeighbors(nhdpData map[string]interface{}) map[string]neighborInfo {
 // 本地 IP 获取
 // ============================================================
 
+// getLocalIPForPeer 通过 ip route get 找到能到达 peer 的源 IP
+func getLocalIPForPeer(peerIP string) string {
+	// 找所有接口上与 peer 同子网的 IPv4 (不用 ip route get, 会被 v0.2.1 GRE 优先路由误导)
+	ok, out, _ := run(3*time.Second, "ip", "-4", "addr", "show")
+	if !ok {
+		return ""
+	}
+	re := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)\s`)
+	matches := re.FindAllStringSubmatch(out, -1)
+
+	// 解析 peer IP
+	peerParts := strings.Split(peerIP, ".")
+	if len(peerParts) != 4 {
+		return ""
+	}
+
+	// 找同子网的 IP: 优先级 WAPI > 10.x > 其他
+	var bestMatch string
+	for _, m := range matches {
+		ipStr := m[1]
+		prefix, _ := strconv.Atoi(m[2])
+		if prefix > 24 {
+			continue // /32 未连接到子网
+		}
+		if !isSameSubnet(ipStr, peerIP, prefix) {
+			continue
+		}
+		// 优先 WAPI 骨干网
+		if strings.HasPrefix(ipStr, "192.168.10.") {
+			return ipStr
+		}
+		if strings.HasPrefix(ipStr, "10.") && bestMatch == "" {
+			bestMatch = ipStr
+		} else if bestMatch == "" {
+			bestMatch = ipStr
+		}
+	}
+	return bestMatch
+}
+
+func isSameSubnet(ip1, ip2 string, prefix int) bool {
+	p1 := strings.Split(ip1, ".")
+	p2 := strings.Split(ip2, ".")
+	if len(p1) != 4 || len(p2) != 4 {
+		return false
+	}
+	bits := prefix
+	for i := 0; i < 4 && bits > 0; i++ {
+		b1, _ := strconv.Atoi(p1[i])
+		b2, _ := strconv.Atoi(p2[i])
+		bitsToCheck := 8
+		if bits < 8 {
+			bitsToCheck = bits
+		}
+		mask := 0xFF << (8 - bitsToCheck)
+		if (b1 & mask) != (b2 & mask) {
+			return false
+		}
+		bits -= bitsToCheck
+	}
+	return true
+}
+
 func getLocalIPForIface(ifname string) string {
 	ok, out, _ := run(5*time.Second, "ip", "-4", "addr", "show", "dev", ifname)
 	if !ok {
@@ -651,7 +714,11 @@ func createTunnel(peerOriginator string, info neighborInfo, localOriginator stri
 	peerPhysIP := info.linkBindto
 
 	// 1. 获取本地物理 IP
-	localPhysIP := getLocalIPForIface(iface)
+	localPhysIP := getLocalIPForPeer(peerPhysIP)
+	if localPhysIP == "" {
+		// 找不到同子网 IP, 回退到 NHDP 发现的接口 IP
+		localPhysIP = getLocalIPForIface(iface)
+	}
 	if localPhysIP == "" {
 		log.warn("cannot get local IP on %s for %s", iface, peerOriginator)
 		return nil

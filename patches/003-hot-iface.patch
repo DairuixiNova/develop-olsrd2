@@ -80,7 +80,7 @@ index 10719a7a..ae84e7f0 100644
      data != NULL ? data->name : "any");
    return 0;
 diff --git a/src/nhdp/nhdpinfo/nhdpinfo.c b/src/nhdp/nhdpinfo/nhdpinfo.c
-index 61f59126..a1555ca1 100644
+index 61f59126..2022760d 100644
 --- a/src/nhdp/nhdpinfo/nhdpinfo.c
 +++ b/src/nhdp/nhdpinfo/nhdpinfo.c
 @@ -51,6 +51,7 @@
@@ -127,7 +127,7 @@ index 61f59126..a1555ca1 100644
    oonf_telnet_remove(&_telnet_commands[0]);
  }
  
-@@ -518,6 +527,97 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
+@@ -518,6 +527,104 @@ _cb_nhdpinfo_help(struct oonf_telnet_data *con) {
    return oonf_viewer_telnet_help(con->out, OONF_NHDPINFO_SUBSYSTEM, con->parameter, _templates, ARRAYSIZE(_templates));
  }
  
@@ -175,6 +175,13 @@ index 61f59126..a1555ca1 100644
 +  oonf_rfc5444_reconfigure_interface(nhdp_if->rfc5444_if.interface, NULL);
 +
 +  nhdp_interface_apply_settings(nhdp_if);
++
++  /* apply_settings 触发 rfc5444_if_change, 从 config DB 加载空配置覆盖了
++   * 我们手动设置的 multicast 等字段, 导致组播 socket 被移除。
++   * 重新设置并应用确保 socket 正确。 */
++  netaddr_from_string(&nhdp_if->rfc5444_if.interface->_socket_config.multicast_v4, "224.0.0.109");
++  netaddr_from_string(&nhdp_if->rfc5444_if.interface->_socket_config.multicast_v6, "ff02::6d");
++  oonf_rfc5444_reconfigure_interface(nhdp_if->rfc5444_if.interface, NULL);
 +
 +  abuf_appendf(con->out, "Added interface %s (refcount=%d)\n", ifname, nhdp_if->_refcount);
 +  return TELNET_RESULT_ACTIVE;
@@ -225,4 +232,4 @@ index 61f59126..a1555ca1 100644
  /**
   * Initialize the value buffers for a NHDP interface
   * @param nhdp_if nhdp interface
-# PATCH_CHECKSUM: 6e88a8c3409ae8e8dc2aa960b5476cd5550b54b134b99010f471df5dfa71e831
+# PATCH_CHECKSUM: 14782ef52a73c148d536aa4fba377d0e17e26c3a38eddef47f615677e73ec5c6
