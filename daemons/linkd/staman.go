@@ -236,7 +236,21 @@ func (w *wapiStaManager) filterCandidates(results []ScanResult, iface string, ex
 			continue
 		}
 		if excludeBSSID != "" && r.Address == excludeBSSID {
-			continue // 双 CPE 互斥：不在同一个 AP 上
+			continue
+		}
+		// 白名单: 配置了 preferred_ssid 时只允许列表中的 SSID
+		if w.config.PreferredSSID != "" {
+			allowed := false
+			ssid := strings.Trim(r.ESSID, "\"")
+			for _, s := range strings.Split(w.config.PreferredSSID, ",") {
+				if ssid == strings.TrimSpace(s) {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				continue
+			}
 		}
 		if cooldowns != nil {
 			if expiry, ok := cooldowns[r.Address]; ok && now.Before(expiry) {
