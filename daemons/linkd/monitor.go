@@ -165,12 +165,13 @@ func parseLinkMetrics(nhdpData map[string]interface{}) []LinkMetric {
 			continue
 		}
 		bindto, _ := e["link_bindto"].(string)
-		if strings.Contains(bindto, ":") {
-			continue
-		}
 		iface, _ := e["if"].(string)
 		// 排除 lo + eth0, 保留 tgre+eth1+eth2 用于映射
 		if iface == "lo" || iface == "eth0" {
+			continue
+		}
+		// tgre 不跳 IPv6 (bindto 可能是 fe80::)
+		if !strings.HasPrefix(iface, "tgre") && strings.Contains(bindto, ":") {
 			continue
 		}
 		status, _ := e["link_status"].(string)
