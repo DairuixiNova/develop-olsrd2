@@ -372,6 +372,11 @@ func cleanStaleSubnetIPs(iface string) {
 			exec.Command("ip", "addr", "del", ip, "dev", iface).Run()
 		}
 	}
+
+	// 重启 dhcpcd 获取新 DHCP lease (链路切换后 AP 变了)
+	exec.Command("killall", "dhcpcd").Run()
+	time.Sleep(500 * time.Millisecond)
+	exec.Command("dhcpcd").Run()
 }
 
 // queryDistance 查本节点到 GW 的路径跳数 查本节点到 GW 的路径跳数 (domain_path_hops)
