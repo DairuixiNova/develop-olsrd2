@@ -601,39 +601,6 @@ func isSameSubnet(ip1, ip2 string, prefix int) bool {
 	return true
 }
 
-func getLocalIPForIface(ifname string) string {
-	ok, out, _ := run(5*time.Second, "ip", "-4", "addr", "show", "dev", ifname)
-	if !ok {
-		return ""
-	}
-
-	re := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+)`)
-	ips := re.FindAllStringSubmatch(out, -1)
-
-	// 优先级 1: 192.168.10.x (WAPI)
-	for _, m := range ips {
-		ip := m[1]
-		if strings.HasPrefix(ip, "192.168.10.") {
-			return ip
-		}
-	}
-	// 优先级 2: 10.x.x.x (下行/上行子网)
-	for _, m := range ips {
-		ip := m[1]
-		if strings.HasPrefix(ip, "10.") && !strings.HasPrefix(ip, "169.254.") {
-			return ip
-		}
-	}
-	// 优先级 3: 任意非 link-local
-	for _, m := range ips {
-		ip := m[1]
-		if !strings.HasPrefix(ip, "169.254.") {
-			return ip
-		}
-	}
-	return ""
-}
-
 // ============================================================
 // /31 隧道 IP 确定性分配 (Szudzik 配对)
 // ============================================================
@@ -713,14 +680,12 @@ func createTunnel(peerOriginator string, info neighborInfo, localOriginator stri
 	iface := info.iface
 	peerPhysIP := info.linkBindto
 
-	// 1. 获取本地物理 IP
+	// 1. 获取本地物理 IP — 必须与对端同子网 (直接 L2 邻居)
+	// 找不到同子网 IP 说明对端不在本地广播域内, 是跨级节点,
+	// 不应建 GRE 隧道 (隧道逐级两两建立, 不能跨级如 GW↔L3)
 	localPhysIP := getLocalIPForPeer(peerPhysIP)
 	if localPhysIP == "" {
-		// 找不到同子网 IP, 回退到 NHDP 发现的接口 IP
-		localPhysIP = getLocalIPForIface(iface)
-	}
-	if localPhysIP == "" {
-		log.warn("cannot get local IP on %s for %s", iface, peerOriginator)
+		log.info("SKIP %s: peer %s not in any local subnet (cross-level)", peerOriginator, peerPhysIP)
 		return nil
 	}
 
@@ -1186,6 +1151,17 @@ func mainLoop(tc *telnetClient, log *logger) {
 				if tun, exists := knownTunnels[originator]; exists {
 					// 已有隧道: 重置丢失计数, 检查 IP 变化
 					tun.missCount = 0
+
+					// 重新验证邻接关系: 对端必须仍在本地子网
+					// (防止跨级隧道残留, 如 GW↔L3 或恢复的旧隧道)
+					if getLocalIPForPeer(info.linkBindto) == "" {
+						log.info("REMOVE %s: peer %s not in local subnet (cross-level)",
+							originator, info.linkBindto)
+						removeTunnel(tun, tc, log)
+						delete(knownTunnels, originator)
+						continue
+					}
+
 					if tun.peerPhysicalIP != info.linkBindto {
 						log.info("peer %s IP changed: %s -> %s",
 							originator, tun.peerPhysicalIP, info.linkBindto)
