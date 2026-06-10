@@ -61,6 +61,18 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 
 	d.mu.Lock()
 	currentMetrics = metrics
+
+	// 收集 eth 口的邻居 originator (用于判断 tgre 是否为上行链路)
+	ethOriginators := make(map[string]bool)
+	for _, m := range metrics {
+		if strings.HasPrefix(m.Iface, "eth") {
+			ethOriginators[m.Originator] = true
+			if m.Dualstack != "" && m.Dualstack != "-" {
+				ethOriginators[m.Dualstack] = true
+			}
+		}
+	}
+
 	for _, m := range metrics {
 		iface := m.Iface
 
@@ -92,6 +104,14 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 			// GRE 隧道劣化时映射到对应 eth 口 (通过邻居 IP 匹配)
 			if strings.HasPrefix(iface, "tgre") {
 				targetIface = iface // 默认保持原名
+			}
+			// 只切上行 GRE: originator 在 eth 邻居中才切 (下游不切)
+			if strings.HasPrefix(iface, "tgre") && !ethOriginators[m.Originator] && !ethOriginators[m.Dualstack] {
+				d.log.warn("链路劣化: iface=%s 非上行链路, 跳过", iface)
+				delete(d.windows, iface)
+				delete(d.cursors, iface)
+				delete(d.filled, iface)
+				continue
 			}
 			d.log.warn("链路劣化检测: iface=%s missed=%d status=%s 连续%d次",
 				iface, m.MissedHello, m.Status, consecutiveHit)
