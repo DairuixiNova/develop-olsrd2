@@ -652,7 +652,8 @@ configure_wapi_mgmt() {
             | while read old; do ip route del \$old dev eth2 2>/dev/null || true; done
 
         # --- 配置新的管理 IP 和路由 ---
-        # eth1 主 STA 口 (src 指定源地址, 否则内核可能用主 IP 导致 CPE 不响应)
+        # CPE 管理流量不能走 MASQUERADE, 否则源 IP 被改导致 CPE 不响应
+        iptables -t nat -I POSTROUTING 1 -d 192.168.71.0/24 -j ACCEPT 2>/dev/null || true
         # eth1 用 /24 (部分 CPE 需要同子网才能响应)
         ip addr add ${mgmt_ip}/24 dev eth1 2>/dev/null || true
         # eth2 (统一 L3 配置, /32 点对点, 不存在则静默跳过)
