@@ -1069,6 +1069,14 @@ func mainLoop(tc *telnetClient, log *logger) {
 	knownTunnels := scanExistingTunnels(localOriginator, log)
 	log.info("startup recovery: %d tunnel(s) found", len(knownTunnels))
 
+	// 恢复的隧道也要加到 olsrd2
+	for _, tun := range knownTunnels {
+		out, err := tc.sendCommandOnce("/add_iface " + tun.name)
+		if err == nil {
+			log.info("/add_iface %s: %s", tun.name, strings.TrimSpace(out))
+		}
+	}
+
 	// 信号处理
 	done := make(chan struct{})
 	go func() {
