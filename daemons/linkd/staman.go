@@ -152,7 +152,9 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 		return w.switchToSSID(client, locked, "", "")
 	}
 
-	// 2. 扫描
+	// 2. 扫描前获取另一个口的当前 BSSID（防止双 CPE 连同一个 AP）
+	excludeBSSID := w.getOtherBSSID(badIface)
+
 	if err := client.Login(); err != nil {
 		return err
 	}
@@ -161,11 +163,11 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 	if err != nil {
 		return err
 	}
-	candidates := w.filterCandidates(results, badIface)
+	candidates := w.filterCandidates(results, badIface, excludeBSSID)
 	if len(candidates) == 0 {
 		w.log.warn("%s: 无可用 AP (已全部冷却, 重置冷却重试)", badIface)
 		w.clearCooldown(badIface)
-		candidates = w.filterCandidates(results, badIface)
+		candidates = w.filterCandidates(results, badIface, excludeBSSID)
 	}
 	if len(candidates) == 0 {
 		return fmt.Errorf("%s: 无可用 AP", badIface)
@@ -220,8 +222,8 @@ type apTrial struct {
 	distance          int
 }
 
-// filterCandidates 过滤: 兼容加密 + RSSI 阈值 + 冷却检查
-func (w *wapiStaManager) filterCandidates(results []ScanResult, iface string) []ScanResult {
+// filterCandidates 过滤: 加密兼容 + RSSI + 冷却 + 排除另一口已连 BSSID
+func (w *wapiStaManager) filterCandidates(results []ScanResult, iface string, excludeBSSID string) []ScanResult {
 	var filtered []ScanResult
 	w.mu.Lock()
 	cooldowns := w.apCooldowns[iface]
@@ -232,6 +234,9 @@ func (w *wapiStaManager) filterCandidates(results []ScanResult, iface string) []
 		rssi, err := strconv.Atoi(r.RSSI)
 		if err != nil || rssi < w.config.MinRSSI {
 			continue
+		}
+		if excludeBSSID != "" && r.Address == excludeBSSID {
+			continue // 双 CPE 互斥：不在同一个 AP 上
 		}
 		if cooldowns != nil {
 			if expiry, ok := cooldowns[r.Address]; ok && now.Before(expiry) {
@@ -392,9 +397,32 @@ func (w *wapiStaManager) clearCooldown(iface string) {
 	delete(w.apCooldowns, iface)
 }
 
+// getOtherBSSID 获取另一个 eth 口当前连接的 BSSID, 空表示不可用或不需排除
+func (w *wapiStaManager) getOtherBSSID(iface string) string {
+	if w.clientEth2 == nil {
+		return ""
+	}
+	other := "eth2"
+	if strings.HasPrefix(iface, "eth2") {
+		other = "eth1"
+	}
+	client := w.clientFor(other)
+	// 设置较短超时, 对方 CPE 不可达时快速跳过
+	client.SetTimeout(5 * time.Second)
+	if err := client.Login(); err != nil {
+		return ""
+	}
+	defer client.Logout()
+	st, err := client.GetStatus()
+	if err != nil || st.Mode != "Client" {
+		return ""
+	}
+	return st.BSSID
+}
+
 // pickBest (保留旧接口兼容, 供手动 switch 使用)
 func (w *wapiStaManager) pickBest(results []ScanResult) *ScanResult {
-	candidates := w.filterCandidates(results, "")
+	candidates := w.filterCandidates(results, "", "")
 	if len(candidates) == 0 {
 		return nil
 	}

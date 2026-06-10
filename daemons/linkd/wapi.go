@@ -149,6 +149,11 @@ type WapiClient struct {
 	log         *logger
 }
 
+// SetTimeout 设置 HTTP 请求超时
+func (c *WapiClient) SetTimeout(d time.Duration) {
+	c.client.Timeout = d
+}
+
 // NewWapiClient 创建 WapiClient, password 为原始密码 (内部计算 MD5)
 func NewWapiClient(baseURL, username, password string, l *logger) *WapiClient {
 	baseURL = strings.TrimRight(baseURL, "/")
