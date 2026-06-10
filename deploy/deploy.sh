@@ -591,27 +591,20 @@ deploy_linkd() {
         do_scp "$linkd_service" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd.service" || true
     fi
 
-    # 检测 eth2 是否 UP, 自动写入双 CPE 配置
-    local eth2_up
-    eth2_up=$(do_ssh "ip link show eth2 2>/dev/null | grep -c 'state UP'" 2>/dev/null || echo "0")
-    eth2_up=$(echo "$eth2_up" | tr -d '\r\n')
-
     do_ssh "
         cp /tmp/linkd /usr/sbin/linkd
         chmod +x /usr/sbin/linkd
         [ -f /tmp/linkd.conf ] && cp /tmp/linkd.conf /etc/linkd.conf
         [ -f /tmp/linkd.service ] && cp /tmp/linkd.service /etc/systemd/system/linkd.service
 
-        # 根据 eth2 状态自动配置双 CPE
-        if [ \"$eth2_up\" -gt 0 ] 2>/dev/null; then
-            if ! grep -q 'wapi_url_eth2' /etc/linkd.conf 2>/dev/null; then
-                echo 'wapi_url_eth2 = https://192.168.71.232' >> /etc/linkd.conf
-            else
-                sed -i 's|^#.*wapi_url_eth2.*|wapi_url_eth2 = https://192.168.71.232|' /etc/linkd.conf
-                sed -i 's|^wapi_url_eth2 = .*|wapi_url_eth2 = https://192.168.71.232|' /etc/linkd.conf
-            fi
-            echo 'linkd: 双 CPE 模式 (eth1+eth2)'
+        # 统一 L3 配置 (双 CPE), eth2 不可用时 linkd 静默忽略
+        if ! grep -q 'wapi_url_eth2' /etc/linkd.conf 2>/dev/null; then
+            echo 'wapi_url_eth2 = https://192.168.71.232' >> /etc/linkd.conf
+        else
+            sed -i 's|^#.*wapi_url_eth2.*|wapi_url_eth2 = https://192.168.71.232|' /etc/linkd.conf
+            sed -i 's|^wapi_url_eth2 = .*|wapi_url_eth2 = https://192.168.71.232|' /etc/linkd.conf
         fi
+        echo 'linkd: 双 CPE 模式 (eth1+eth2)'
 
         # 如果有旧 linkd 运行, 先停掉
         killall linkd 2>/dev/null || true
@@ -619,8 +612,8 @@ deploy_linkd() {
         echo \"linkd 已部署到 /usr/sbin/linkd\"
         grep wapi_url /etc/linkd.conf 2>/dev/null
 
-        # 启动 linkd (后台运行, syslog 输出)
-        nohup /usr/sbin/linkd --conf /etc/linkd.conf > /dev/null 2>&1 &
+        # 启动 linkd (trap HUP 防 adb shell 退出时被杀)
+        trap '' HUP; /usr/sbin/linkd --conf /etc/linkd.conf > /dev/null 2>&1 &
         sleep 2
         LINKDPID=\$(pidof linkd 2>/dev/null)
         if [ -n \"\$LINKDPID\" ]; then
@@ -645,16 +638,7 @@ configure_wapi_mgmt() {
     local cpe_eth1="192.168.71.231"
     local cpe_eth2="192.168.71.232"
 
-    # 检测 eth2 是否 UP → 自动判断 L2/L3
-    local has_eth2
-    has_eth2=$(do_ssh "ip link show eth2 2>/dev/null | grep -c 'state UP'" 2>/dev/null || echo "0")
-    has_eth2=$(echo "$has_eth2" | tr -d '\r\n')
-
-    if [ "$has_eth2" -gt 0 ]; then
-        say "检测到 eth2 UP, 配置双 CPE (L3 模式): eth1:$cpe_eth1 eth2:$cpe_eth2"
-    else
-        say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → eth1:$cpe_eth1 (L2 模式)"
-    fi
+    say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → eth1:$cpe_eth1 eth2:$cpe_eth2"
 
     do_ssh "
         # --- 清理旧的 WAPI 管理 IP/路由 (防止多次部署残留) ---
@@ -668,12 +652,12 @@ configure_wapi_mgmt() {
             | while read old; do ip route del \$old dev eth2 2>/dev/null || true; done
 
         # --- 配置新的管理 IP 和路由 ---
-        # eth1 主 STA 口
+        # eth1 主 STA 口 (src 指定源地址, 否则内核可能用主 IP 导致 CPE 不响应)
         ip addr add ${mgmt_ip}/32 dev eth1 2>/dev/null || true
-        ip route add ${cpe_eth1}/32 dev eth1 2>/dev/null || true
-        # eth2 仅 L3+ 使用 (双上行), 不存在则静默跳过
+        ip route replace ${cpe_eth1}/32 dev eth1 src ${mgmt_ip} 2>/dev/null || true
+        # eth2 (统一 L3 配置, 不存在则静默跳过)
         ip addr add ${mgmt_ip}/32 dev eth2 2>/dev/null || true
-        ip route add ${cpe_eth2}/32 dev eth2 2>/dev/null || true
+        ip route replace ${cpe_eth2}/32 dev eth2 src ${mgmt_ip} 2>/dev/null || true
     "
 }
 
