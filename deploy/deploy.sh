@@ -333,6 +333,9 @@ do_scp() {
     if [ -n "$ADB_USB" ]; then
         # ADB 直连: push 文件. 从 user@host:path 提取路径
         local src="$1" remote_path="${2#*:}"
+        local remote_dir
+        remote_dir="$(dirname "$remote_path")"
+        adb -s "$ADB_USB" shell "mkdir -p $remote_dir" 2>/dev/null
         adb -s "$ADB_USB" push "$src" "$remote_path"
         return
     fi
@@ -446,7 +449,7 @@ remove_auto_start() {
 
 deploy_files() {
     say "创建远程目录..."
-    do_ssh "mkdir -p $REMOTE_TMP /etc/olsrd2 && chmod 777 $REMOTE_TMP 2>/dev/null || true"
+    do_ssh "mkdir -p $REMOTE_TMP /etc/olsrd2 && chmod 777 $REMOTE_TMP 2>/dev/null"
 
     say "上传文件..."
     do_scp "$BIN_PATH" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2"
