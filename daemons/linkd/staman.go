@@ -380,11 +380,12 @@ func cleanStaleSubnetIPs(iface string) {
 	// 用 udhcpc 获取新 DHCP lease (dhcpcd 在 CPE 管理 IP 存在时报错)
 	exec.Command("udhcpc", "-i", iface, "-t", "5", "-n").Run()
 
-	// udhcpc 可能清除 CPE 管理路由, 重建
+	// udhcpc 脚本可能清除 CPE 管理 IP 和路由, 重建
 	cpeIP := "192.168.71.231"
 	if iface == "eth2" {
 		cpeIP = "192.168.71.232"
 	}
+	exec.Command("ip", "addr", "replace", "192.168.71.230/32", "dev", iface).Run()
 	exec.Command("ip", "route", "replace", cpeIP+"/32", "dev", iface, "src", "192.168.71.230").Run()
 }
 
