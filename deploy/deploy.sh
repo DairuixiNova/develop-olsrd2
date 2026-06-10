@@ -526,7 +526,7 @@ deploy_gre_meshd() {
             sudo cp /tmp/gre-meshd /usr/sbin/gre-meshd
             sudo chmod +x /usr/sbin/gre-meshd
             killall gre-meshd 2>/dev/null || true; sleep 1
-            sudo nohup /usr/sbin/gre-meshd --debug > /var/log/gre-meshd.log 2>&1 &
+            sudo nohup /usr/sbin/gre-meshd --debug > /var/log/gre-meshd.log 2>&1 < /dev/null &
             sleep 2
             echo \"gre-meshd PID: \$(pidof gre-meshd 2>/dev/null || echo 'pending')\"
         "
@@ -538,7 +538,7 @@ deploy_gre_meshd() {
             echo \"eth0=$downlink_ip/24\" > /etc/gre-meshd-downlink
             echo 'gre-meshd downlink: eth0=$downlink_ip/24'
             killall gre-meshd 2>/dev/null || true; sleep 1
-            nohup /usr/sbin/gre-meshd --debug > /var/log/gre-meshd.log 2>&1 &
+            nohup /usr/sbin/gre-meshd --debug > /var/log/gre-meshd.log 2>&1 < /dev/null &
             sleep 2
             echo \"gre-meshd PID: \$(pidof gre-meshd 2>/dev/null || echo 'pending')\"
         "
@@ -620,7 +620,7 @@ deploy_linkd() {
         grep wapi_url /etc/linkd.conf 2>/dev/null
 
         # 启动 linkd (trap HUP 防 adb shell 退出时被杀)
-        trap '' HUP; /usr/sbin/linkd --debug --conf /etc/linkd.conf > /var/log/linkd.log 2>&1 &
+        trap '' HUP; /usr/sbin/linkd --debug --conf /etc/linkd.conf > /var/log/linkd.log 2>&1 < /dev/null &
         sleep 2
         LINKDPID=\$(pidof linkd 2>/dev/null)
         if [ -n \"\$LINKDPID\" ]; then
