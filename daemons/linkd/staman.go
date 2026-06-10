@@ -304,10 +304,14 @@ func (w *wapiStaManager) tryConnect(client *WapiClient, ap ScanResult) (*StaStat
 	} else {
 		band = "2g"
 	}
+	enc := w.config.Encryption
+	if e := strings.Fields(ap.Encryption); len(e) > 0 {
+		enc = strings.ToLower(e[0]) // 用扫描到的实际加密类型
+	}
 	req := ConnectReq{
 		SSID:       ssid,
 		Key:        w.config.Key,
-		Encryption: w.config.Encryption,
+		Encryption: enc,
 		Band:       band,
 		Address:    ap.Address,
 	}
