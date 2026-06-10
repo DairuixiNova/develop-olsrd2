@@ -163,7 +163,7 @@ if [ -n "$ADB_USB" ]; then
     if [ -z "$TARGET_IP" ] || [ "$TARGET_IP" = "192.168.10.129" ]; then
         _detected=$(adb -s "$ADB_USB" shell "ifconfig eth1 2>/dev/null | grep 'inet addr' | awk '{print \$2}' | cut -d: -f2" 2>/dev/null | tr -d '\r\n' || true)
         case "$_detected" in
-            169.254.*|"") ;;  # link-local 或空, 跳过
+            169.254.*|192.168.71.*|"") ;;  # link-local 或空, 跳过
             *)
                 TARGET_IP="$_detected"
                 say "  设备 WAPI IP: $TARGET_IP"
