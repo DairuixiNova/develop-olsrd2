@@ -690,10 +690,11 @@ configure_wapi_mgmt() {
         # --- 配置新的管理 IP 和路由 ---
         # CPE 管理流量不能走 MASQUERADE, 否则源 IP 被改导致 CPE 不响应
         iptables -t nat -I POSTROUTING 1 -d 192.168.71.0/24 -j ACCEPT 2>/dev/null || true
-        # eth1 用 /24 (部分 CPE 需要同子网才能响应)
-        ip addr add ${mgmt_ip}/24 dev eth1 2>/dev/null || true
-        # eth2 (统一 L3 配置, /32 点对点, 不存在则静默跳过)
+        # 双口均用 /32, 避免 eth1 /24 占用整个子网导致 eth2 /32 加不上去
+        ip addr add ${mgmt_ip}/32 dev eth1 2>/dev/null || true
         ip addr add ${mgmt_ip}/32 dev eth2 2>/dev/null || true
+        # 显式 /32 路由, 各口到达各自 CPE
+        ip route replace ${cpe_eth1}/32 dev eth1 src ${mgmt_ip} 2>/dev/null || true
         ip route replace ${cpe_eth2}/32 dev eth2 src ${mgmt_ip} 2>/dev/null || true
     "
 }
