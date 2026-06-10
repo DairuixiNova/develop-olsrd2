@@ -347,7 +347,7 @@ func (w *wapiStaManager) tryConnect(client *WapiClient, ap ScanResult) (*StaStat
 }
 
 // cleanStaleSubnetIPs 清理链路切换后接口上残留的旧子网静态 IP
-// 仅删除 static 且非 CPE 管理/非 link-local 的 IP, DHCP 分配的保留
+// 删除 static 和 link-local(169.254) IP, 保留 CPE 管理和 DHCP
 func cleanStaleSubnetIPs(iface string) {
 	out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
 	if err != nil {
@@ -355,15 +355,15 @@ func cleanStaleSubnetIPs(iface string) {
 	}
 
 	// 匹配: inet 10.0.0.120/24 ... (不含 dynamic)
-	re := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+/\d+)`)
+	re := regexp.MustCompile(`inet\s+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+)`)
 	lines := strings.Split(string(out), "\n")
 	for _, line := range lines {
 		// 跳过 DHCP 分配的 IP (行内含 "dynamic")
 		if strings.Contains(line, "dynamic") {
 			continue
 		}
-		// 跳过 CPE 管理 IP + link-local
-		if strings.Contains(line, "192.168.71.") || strings.Contains(line, "169.254.") {
+		// 跳过 CPE 管理 IP. 169.254 也删(导致路由错误)
+		if strings.Contains(line, "192.168.71.") {
 			continue
 		}
 		m := re.FindStringSubmatch(line)
@@ -373,13 +373,26 @@ func cleanStaleSubnetIPs(iface string) {
 		}
 	}
 
-	// 重启 dhcpcd 获取新 DHCP lease (链路切换后 AP 变了)
-	exec.Command("killall", "dhcpcd").Run()
-	time.Sleep(500 * time.Millisecond)
-	exec.Command("dhcpcd").Run()
+	// 用 udhcpc 获取新 DHCP lease (dhcpcd 在 CPE 管理 IP 存在时报错)
+	exec.Command("udhcpc", "-i", iface, "-t", "5", "-n").Run()
 }
 
-// queryDistance 查本节点到 GW 的路径跳数 查本节点到 GW 的路径跳数 (domain_path_hops)
+// removeLinkLocalIPs 删除所有接口上的 169.254.x.x link-local 地址
+// 这些地址会导致 olsrd2 路由走错接口, 必须持续清理
+func removeLinkLocalIPs() {
+	for _, iface := range []string{"eth1", "eth2"} {
+		out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
+		if err != nil {
+			continue
+		}
+		re := regexp.MustCompile(`inet\s+(169\.254\.[0-9]+\.[0-9]+)/[0-9]+`)
+		for _, m := range re.FindAllStringSubmatch(string(out), -1) {
+			exec.Command("ip", "addr", "del", m[1]+"/16", "dev", iface).Run()
+		}
+	}
+}
+
+// queryDistance 查本节点到 GW 的路径跳数 (domain_path_hops)
 func (w *wapiStaManager) queryDistance(iface string) int {
 	conn, err := net.DialTimeout("tcp", w.telnetHost, 3*time.Second)
 	if err != nil {

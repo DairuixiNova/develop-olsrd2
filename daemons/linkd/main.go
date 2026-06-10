@@ -380,6 +380,9 @@ func mainLoop(tc *telnetClient, log *logger, cfg *linkdConfig) {
 		default:
 		}
 
+		// 持续清理 169.254 link-local IP (导致路由走错接口)
+		removeLinkLocalIPs()
+
 		nhdpData, err := queryNhdpJSON(tc, log)
 		if err == nil && nhdpData != nil {
 			metrics := parseLinkMetrics(nhdpData)
