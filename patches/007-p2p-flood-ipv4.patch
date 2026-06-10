@@ -84,10 +84,31 @@ index bb37adfc..9aca123e 100644
 +  OONF_WARN(LOG_RFC5444, "rfc5444_if_change done if=%s", managed->_managed_config.interface);
  }
 diff --git a/src/nhdp/nhdp/nhdp_interfaces.c b/src/nhdp/nhdp/nhdp_interfaces.c
-index cec24151..3ae3f672 100644
+index cec24151..0383cc03 100644
 --- a/src/nhdp/nhdp/nhdp_interfaces.c
 +++ b/src/nhdp/nhdp/nhdp_interfaces.c
-@@ -276,8 +276,8 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
+@@ -72,6 +72,7 @@ static int avl_comp_ifaddr(const void *k1, const void *k2);
+ 
+ static void _cb_generate_hello(struct oonf_timer_instance *ptr);
+ static void _cb_interface_event(struct oonf_rfc5444_interface_listener *, bool);
++static int _cb_os_interface_changed(struct os_interface_listener *);
+ 
+ /* global tree of nhdp interfaces, filters and addresses */
+ static struct avl_tree _interface_tree;
+@@ -226,6 +227,12 @@ nhdp_interface_add(const char *name) {
+     interf->os_if_listener.name = interf->rfc5444_if.interface->name;
+     os_interface_add(&interf->os_if_listener);
+ 
++    /* register os_interface callback so that when netlink data arrives
++     * (asynchronously), _cb_interface_event is called to populate
++     * local_ipv4/local_ipv6 and NHDP interface addresses. Critical for
++     * hot-added interfaces like GRE tunnels via /add_iface. */
++    interf->os_if_listener.if_changed = _cb_os_interface_changed;
++
+     /* initialize timers */
+     interf->_hello_timer.class = &_interface_hello_timer;
+ 
+@@ -276,8 +283,8 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
    struct nhdp_interface_addr *addr, *a_it;
    struct nhdp_link *lnk, *l_it;
  
@@ -98,7 +119,7 @@ index cec24151..3ae3f672 100644
  
    if (interf->_refcount > 1) {
      /* there are still users left */
-@@ -285,29 +285,44 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
+@@ -285,29 +292,44 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
      return;
    }
  
@@ -147,7 +168,34 @@ index cec24151..3ae3f672 100644
    oonf_class_free(&_interface_info, interf);
  }
  
-@@ -542,9 +557,19 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
+@@ -522,6 +544,26 @@ _cb_generate_hello(struct oonf_timer_instance *ptr) {
+   nhdp_writer_send_hello(nhdp_if);
+ }
+ 
++/**
++ * Callback triggered by os_interface when netlink data is ready.
++ * Bridges the os_interface listener to _cb_interface_event so that
++ * hot-added interfaces (e.g. GRE tunnels via /add_iface) get their
++ * local_ipv4/local_ipv6 and NHDP addresses populated when the
++ * asynchronous netlink dump completes.
++ * @param listener OS interface listener
++ * @return 0 on success
++ */
++static int
++_cb_os_interface_changed(struct os_interface_listener *listener) {
++  struct nhdp_interface *nhdp_if;
++
++  nhdp_if = container_of(listener, struct nhdp_interface, os_if_listener);
++  OONF_WARN(LOG_NHDP, "os_if_changed if=%s", nhdp_interface_get_name(nhdp_if));
++
++  _cb_interface_event(&nhdp_if->rfc5444_if, false);
++  return 0;
++}
++
+ /**
+  * Configuration of an interface changed,
+  *  fix the nhdp addresses if necessary
+@@ -542,9 +584,19 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
    struct netaddr_str nbuf;
  #endif
  
@@ -168,4 +216,4 @@ index cec24151..3ae3f672 100644
  
    /* mark all old addresses */
    avl_for_each_element_safe(&interf->_if_addresses, addr, _if_node, addr_it) {
-# PATCH_CHECKSUM: 916a9f0f289ee5d7c2d90564416082a29f916165a1dab0b5cc202864270b5487
+# PATCH_CHECKSUM: 006f03a6bc9dbaa68dd6b73b24d4e4fd015ccc341d1c98ca4286f10c06273a29
