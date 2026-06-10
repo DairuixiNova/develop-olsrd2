@@ -49,7 +49,11 @@ type logger struct {
 func newLogger(debug bool) (*logger, error) {
 	w, err := syslog.New(syslog.LOG_INFO|syslog.LOG_DAEMON, "linkd")
 	if err != nil {
-		return nil, err
+		// syslog 不可用 (如 Buildroot), 回退到 stderr 输出
+		if debug {
+			return &logger{writer: nil, debug: true}, nil
+		}
+		return &logger{writer: nil, debug: false}, nil
 	}
 	return &logger{writer: w, debug: debug}, nil
 }
