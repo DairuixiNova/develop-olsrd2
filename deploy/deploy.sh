@@ -664,7 +664,9 @@ configure_wapi_mgmt() {
         done
 
         # 重启 dhcpcd + 等 eth1/eth2 拿到 DHCP lease
+        # 先删旧 lease, 防止 dhcpcd 重新加回旧 IP (同子网重复 IP 问题)
         killall dhcpcd 2>/dev/null || true
+        rm -f /var/lib/dhcpcd/*.lease 2>/dev/null || true
         sleep 1
         dhcpcd
         for iface in eth1 eth2; do
