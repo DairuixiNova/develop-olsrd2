@@ -1,3 +1,25 @@
+diff --git a/src/base/oonf_http.c b/src/base/oonf_http.c
+index 7649143e..4b5c0069 100644
+--- a/src/base/oonf_http.c
++++ b/src/base/oonf_http.c
+@@ -584,7 +584,7 @@ _create_http_header(
+ 
+   abuf_init(&buf);
+ 
+-  abuf_appendf(&buf, "%s %d %s\r\n", HTTP_VERSION_1_0, code, _get_headertype_string(code));
++  abuf_appendf(&buf, "%s %d %s\r\n", HTTP_VERSION_1_1, code, _get_headertype_string(code));
+ 
+   /* Date */
+   os_core_gettimeofday(&currtime);
+@@ -594,7 +594,7 @@ _create_http_header(
+   abuf_appendf(&buf, "Server: %s\r\n", oonf_log_get_libdata()->version);
+ 
+   /* connection-type */
+-  abuf_puts(&buf, "Connection: closed\r\n");
++  abuf_puts(&buf, "Connection: close\r\n");
+ 
+   /* allow cross domain access */
+   abuf_puts(&buf, "Access-Control-Allow-Origin: *\r\n");
 diff --git a/src/base/oonf_telnet.c b/src/base/oonf_telnet.c
 index 628dd2a4..2668ffd2 100644
 --- a/src/base/oonf_telnet.c
@@ -35,4 +57,4 @@ index 628dd2a4..2668ffd2 100644
    /* set session parameters */
    _telnet_managed.config.allowed_sessions = config.allowed_sessions;
    _telnet_managed.config.session_timeout = config.timeout;
-# PATCH_CHECKSUM: b9616808d429f4432893216202f6eed28d301514058fb30c8842875acbab6f5d
+# PATCH_CHECKSUM: 88d5acb57fe63eebfeb47ac18834e295aafce1df4c15f746ce2de68f7bf676e5
