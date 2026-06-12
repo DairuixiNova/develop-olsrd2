@@ -165,6 +165,7 @@ func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) bool {
 	}
 }
 return connected
+}
 
 // LockInitial InitialConnect 后临时锁定切换, 防 NHDP 收敛期误触发
 func (w *wapiStaManager) LockInitial(d time.Duration) {
