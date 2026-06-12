@@ -180,10 +180,22 @@ func loadConfig(path string, log *logger) *linkdConfig {
 }
 
 // ============================================================
-// NHDP JSON 查询 (HTTP)
+// NHDP JSON 查询 (缓存优先, HTTP 回退)
 // ============================================================
 
+const nhdpCacheFile = "/tmp/nhdp.json"
+
 func queryNhdpJSON(log *logger) (map[string]interface{}, error) {
+	// 优先读 gre-meshd 写入的缓存 (tmpfs, 零争用)
+	raw, err := os.ReadFile(nhdpCacheFile)
+	if err == nil {
+		var data map[string]interface{}
+		if err := json.Unmarshal(raw, &data); err == nil {
+			return data, nil
+		}
+	}
+
+	// 回退: 直接 HTTP 查询 (gre-meshd 未运行时)
 	resp, err := http.Get("http://127.0.0.1:1980/telnet/nhdpinfo%20json%20link")
 	if err != nil {
 		log.warn("NHDP query failed: %v", err)

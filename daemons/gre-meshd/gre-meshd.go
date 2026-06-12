@@ -308,6 +308,33 @@ func queryNhdpJSON(log *logger) (map[string]interface{}, error) {
 	return data, nil
 }
 
+// writeNhdpCache 原子写入 NHDP JSON 缓存 (tmpfs, 供 linkd 读取)
+func writeNhdpCache(raw string) {
+	tmp := "/tmp/nhdp.json.tmp"
+	dst := "/tmp/nhdp.json"
+	os.WriteFile(tmp, []byte(raw), 0644)
+	os.Rename(tmp, dst)
+}
+
+// queryAndCacheNhdpJSON 查询 NHDP JSON 并缓存 (gre-meshd 主循环使用)
+func queryAndCacheNhdpJSON(log *logger) (map[string]interface{}, error) {
+	raw, err := httpCommand("nhdpinfo json link")
+	if err != nil {
+		log.warn("NHDP query failed: %v", err)
+		return nil, err
+	}
+
+	writeNhdpCache(raw)
+
+	var data map[string]interface{}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	if err := dec.Decode(&data); err != nil {
+		log.warn("NHDP JSON parse error: %v", err)
+		return nil, err
+	}
+	return data, nil
+}
+
 // ============================================================
 // 邻居过滤
 // ============================================================
@@ -980,7 +1007,7 @@ func mainLoop(log *logger) {
 			}
 		}
 
-		nhdpData, err := queryNhdpJSON(log)
+		nhdpData, err := queryAndCacheNhdpJSON(log)
 		if err != nil || nhdpData == nil {
 			goto sleep
 		}
