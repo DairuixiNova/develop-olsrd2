@@ -70,6 +70,7 @@ type wapiStaManager struct {
 	mu               sync.Mutex
 	running          bool
 	lockedSSID       string
+	initialLockUntil time.Time // InitialConnect 后锁定切换的截止时间
 	apCooldowns      map[string]map[string]time.Time // iface → bssid → cooldown 到期时间
 	cooldownDuration time.Duration
 }
@@ -123,7 +124,8 @@ func (w *wapiStaManager) HasEth2() bool {
 
 // InitialConnect 冷启动时自动连接到指定的初始 AP
 // 空字符串表示该接口不需要初始连接
-func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) {
+func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) bool {
+	connected := false
 	initMap := map[string]string{"eth1": ssidEth1, "eth2": ssidEth2}
 	for iface, ssid := range initMap {
 		if ssid == "" {
@@ -157,6 +159,23 @@ func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) {
 		w.log.info("InitialConnect %s: 当前=%s DHCP=%v 目标=%s, 开始切换", iface, st.SSID, hasDHCP, ssid)
 		if err := w.ManualSwitch(iface, ssid, "", ""); err != nil {
 			w.log.warn("InitialConnect %s: 切换失败: %v", iface, err)
+			} else {
+				connected = true
+			}
+		}
+	}
+	return connected
+}
+
+// LockInitial InitialConnect 后临时锁定, 防止 NHDP 收敛期误切换
+func (w *wapiStaManager) LockInitial(d time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.initialLockUntil = time.Now().Add(d)
+	w.log.info("InitialLock: %v 内禁止自动切换", d)
+}
+
+// LockInitial InitialConnect 后临时锁定, 防止 NHDP 收敛期误切换: %v", iface, err)
 		}
 	}
 }
@@ -184,6 +203,11 @@ func hasDHCPIP(iface string) bool {
 
 func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 	w.mu.Lock()
+	// InitialLock 期间禁止自动切换 (NHDP 收敛期)
+	if time.Now().Before(w.initialLockUntil) {
+		w.mu.Unlock()
+		return nil
+	}
 	if w.running {
 		w.mu.Unlock()
 		return nil
