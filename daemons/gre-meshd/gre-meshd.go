@@ -317,6 +317,7 @@ func writeNhdpCache(raw string) {
 }
 
 // queryAndCacheNhdpJSON 查询 NHDP JSON 并缓存 (gre-meshd 主循环使用)
+// 先验证 JSON 有效性, 再原子写入缓存, 避免缓存损坏数据
 func queryAndCacheNhdpJSON(log *logger) (map[string]interface{}, error) {
 	raw, err := httpCommand("nhdpinfo json link")
 	if err != nil {
@@ -324,14 +325,14 @@ func queryAndCacheNhdpJSON(log *logger) (map[string]interface{}, error) {
 		return nil, err
 	}
 
-	writeNhdpCache(raw)
-
 	var data map[string]interface{}
-	dec := json.NewDecoder(strings.NewReader(raw))
-	if err := dec.Decode(&data); err != nil {
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
 		log.warn("NHDP JSON parse error: %v", err)
 		return nil, err
 	}
+
+	// 仅 JSON 有效时才更新缓存
+	writeNhdpCache(raw)
 	return data, nil
 }
 
