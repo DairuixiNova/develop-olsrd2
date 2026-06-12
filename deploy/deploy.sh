@@ -666,6 +666,10 @@ configure_wapi_mgmt() {
         killall dhcpcd 2>/dev/null || true
         rm -f /var/lib/dhcpcd/*.lease 2>/dev/null || true
         sleep 1
+        # 临时 bootstrap IP: eth1 无 IP 时内核无法发包到 CPE
+        # DHCP 拿到 WAPI IP 后立即删除, 避免污染组播源地址
+        ip addr replace 192.168.71.230/32 dev eth1
+        ip addr replace 192.168.71.230/32 dev eth2
         dhcpcd
         for iface in eth1 eth2; do
             for i in \$(seq 1 15); do
@@ -676,6 +680,10 @@ configure_wapi_mgmt() {
                 sleep 1
             done
         done
+
+        # 删除 bootstrap IP (WAPI IP 已获取, 不再需要)
+        ip addr del 192.168.71.230/32 dev eth1 2>/dev/null || true
+        ip addr del 192.168.71.230/32 dev eth2 2>/dev/null || true
 
         # --- 清理旧的 WAPI 管理 IP (防止多次部署残留) ---
         ip addr show eth1 | grep 'inet ' | grep -o '192\.168\.71\.[0-9]*/[0-9]*' \
@@ -700,6 +708,7 @@ configure_wapi_mgmt() {
         # 纯 /32 路由, 内核自动用接口主 IP 做 ARP 源地址
         ip route replace ${cpe_eth1}/32 dev eth1
         ip route replace ${cpe_eth2}/32 dev eth2
+
     "
 }
 
