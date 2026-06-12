@@ -687,9 +687,16 @@ configure_wapi_mgmt() {
         ip route | grep '192.168.71.' | awk '{print \$1}' \
             | while read old; do ip route del \$old dev eth2 2>/dev/null || true; done
 
-        # --- 配置 CPE 管理路由 (纯路由, 不绑管理 IP) ---
+        # --- 配置 CPE 管理路由和防火墙规则 ---
         # CPE 管理流量不能走 MASQUERADE, 否则源 IP 被改导致 CPE 不响应
+        # 清理旧的重复规则 (每次部署都加, 累积)
+        while iptables -t nat -D POSTROUTING -d 192.168.71.0/24 -j ACCEPT 2>/dev/null; do :; done
         iptables -t nat -I POSTROUTING 1 -d 192.168.71.0/24 -j ACCEPT 2>/dev/null || true
+        # 防止 192.168.71.x 从其他节点通过 GRE 隧道泄漏过来控制本机 CPE
+        iptables -D FORWARD -d 192.168.71.0/24 -j DROP 2>/dev/null || true
+        iptables -I FORWARD -d 192.168.71.0/24 -j DROP 2>/dev/null || true
+        iptables -D OUTPUT -d 192.168.71.0/24 -o tgre+ -j DROP 2>/dev/null || true
+        iptables -I OUTPUT -d 192.168.71.0/24 -o tgre+ -j DROP 2>/dev/null || true
         # 纯 /32 路由, 内核自动用接口主 IP 做 ARP 源地址
         ip route replace ${cpe_eth1}/32 dev eth1
         ip route replace ${cpe_eth2}/32 dev eth2

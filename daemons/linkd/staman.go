@@ -405,6 +405,14 @@ func ensureCPERoutes() {
 		// replace 确保路由存在, 已存在则无操作
 		exec.Command("ip", "route", "replace", cpeIP+"/32", "dev", iface).Run()
 	}
+
+		// 防护: 禁止 192.168.71.x 通过 GRE 隧道访问 (防止跨节点 CPE 控制)
+		if err := exec.Command("iptables", "-C", "FORWARD", "-d", "192.168.71.0/24", "-j", "DROP").Run(); err != nil {
+			exec.Command("iptables", "-I", "FORWARD", "-d", "192.168.71.0/24", "-j", "DROP").Run()
+		}
+		if err := exec.Command("iptables", "-C", "OUTPUT", "-d", "192.168.71.0/24", "-o", "tgre+", "-j", "DROP").Run(); err != nil {
+			exec.Command("iptables", "-I", "OUTPUT", "-d", "192.168.71.0/24", "-o", "tgre+", "-j", "DROP").Run()
+		}
 }
 
 // removeLinkLocalIPs 删除所有接口上的 169.254.x.x link-local 地址
