@@ -161,9 +161,8 @@ func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) bool {
 			w.log.warn("InitialConnect %s: 切换失败: %v", iface, err)
 			} else {
 				connected = true
-			}
-		}
-	}
+			} else {
+				connected = true
 	return connected
 }
 
