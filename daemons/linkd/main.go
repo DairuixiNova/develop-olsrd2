@@ -275,8 +275,9 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		log.info("STA Manager: STUB (未配置 WAPI 密码)")
 	}
 
-	// 冷启动: 确保 CPE 可达 + 自动连接初始 AP
+	// 冷启动: 清旧 IP, 确保 CPE 可达, 自动连接初始 AP
 	if wapiMgr != nil {
+		cleanStaleIPsForBootstrap()
 		ensureCPERoutes()
 		wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2)
 	}
@@ -292,10 +293,9 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 
 	detector := NewDegradationDetector(staMgr, log)
 
-	// 冷启动宽限期: InitialConnect + DHCP + NHDP 收敛需要 ~30s
-	// 期间不启用劣化检测, 避免误判
-	const startupGrace = 30 * time.Second
-	startupTime := time.Now()
+	// 初始化完成标志: DHCP IP 就绪后才启用劣化检测
+	// 防止 NHDP 收敛期间的 status=heard 误触发切换
+	bootstrapDone := false
 
 	done := make(chan struct{})
 	go func() {
@@ -322,7 +322,10 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		nhdpData, err := queryNhdpJSON(log)
 		if err == nil && nhdpData != nil {
 			metrics := parseLinkMetrics(nhdpData)
-			if time.Since(startupTime) >= startupGrace {
+			if !bootstrapDone {
+				bootstrapDone = hasDHCPIP("eth1") || hasDHCPIP("eth2")
+			}
+			if bootstrapDone {
 				detector.Feed(metrics)
 			}
 		}
