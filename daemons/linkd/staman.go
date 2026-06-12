@@ -387,7 +387,7 @@ func ensureCPERoutes() {
 	cpeMgmtRe := regexp.MustCompile(`inet\s+192\.168\.71\.230`)
 	for _, iface := range []string{"eth1", "eth2"} {
 		out, _ := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
-		if cpeMgmtRe.Match(out) {
+		if cpeMgmtRe.Match(out) && strings.Contains(string(out), "dynamic") {
 			exec.Command("ip", "addr", "del", "192.168.71.230/32", "dev", iface).Run()
 		}
 	}

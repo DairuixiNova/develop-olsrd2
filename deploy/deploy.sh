@@ -681,9 +681,8 @@ configure_wapi_mgmt() {
             done
         done
 
-        # 删除 bootstrap IP (WAPI IP 已获取, 不再需要)
-        ip addr del 192.168.71.230/32 dev eth1 2>/dev/null || true
-        ip addr del 192.168.71.230/32 dev eth2 2>/dev/null || true
+        # bootstrap IP 由 linkd ensureCPERoutes 在 WAPI IP 就绪后自动清理
+        # (不要在此删除, linkd 可能还没启动)
 
         # --- 清理旧的 WAPI 管理 IP (防止多次部署残留) ---
         ip addr show eth1 | grep 'inet ' | grep -o '192\.168\.71\.[0-9]*/[0-9]*' \
