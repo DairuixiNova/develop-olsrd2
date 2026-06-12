@@ -133,6 +133,10 @@ func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) {
 		if client == nil {
 			continue
 		}
+
+		// 检查是否已有 DHCP IP (非 bootstrap), 有则说明已正常连接
+		hasDHCP := hasDHCPIP(iface)
+
 		if err := client.Login(); err != nil {
 			w.log.warn("InitialConnect %s: CPE 不可达, 跳过", iface)
 			continue
@@ -143,15 +147,29 @@ func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) {
 			w.log.warn("InitialConnect %s: 获取状态失败: %v", iface, err)
 			continue
 		}
-		if st.Mode == "Client" && st.SSID == ssid {
-			w.log.info("InitialConnect %s: 已连接 %s, 跳过", iface, ssid)
+
+		// CPE 状态和 DHCP 都确认时跳过, 防止 CPE 返回缓存状态误判
+		if hasDHCP && st.Mode == "Client" && st.SSID == ssid {
+			w.log.info("InitialConnect %s: 已连接 %s (DHCP OK), 跳过", iface, ssid)
 			continue
 		}
-		w.log.info("InitialConnect %s: 当前=%s, 目标=%s, 开始切换", iface, st.SSID, ssid)
+
+		w.log.info("InitialConnect %s: 当前=%s DHCP=%v 目标=%s, 开始切换", iface, st.SSID, hasDHCP, ssid)
 		if err := w.ManualSwitch(iface, ssid, "", ""); err != nil {
 			w.log.warn("InitialConnect %s: 切换失败: %v", iface, err)
 		}
 	}
+}
+
+// hasDHCPIP 检查接口是否有 DHCP 分配的 IP (非 bootstrap 192.168.71.x)
+func hasDHCPIP(iface string) bool {
+	out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
+	if err != nil {
+		return false
+	}
+	// 有 dynamic 标记且非 192.168.71.x 的 IP 才算 DHCP 成功
+	return strings.Contains(string(out), "dynamic") &&
+		!strings.Contains(string(out), "192.168.71.230")
 }
 
 // ============================================================
