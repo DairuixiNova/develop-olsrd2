@@ -372,12 +372,12 @@ func main() {
 	}
 	if *debugPort > 0 {
 		cfg.DebugPort = *debugPort
-		if *staInitEth1 != "" {
-			cfg.StaInitialEth1 = *staInitEth1
-		}
-		if *staInitEth2 != "" {
-			cfg.StaInitialEth2 = *staInitEth2
-		}
+	}
+	if *staInitEth1 != "" {
+		cfg.StaInitialEth1 = *staInitEth1
+	}
+	if *staInitEth2 != "" {
+		cfg.StaInitialEth2 = *staInitEth2
 	}
 
 	mainLoop(log, cfg)
