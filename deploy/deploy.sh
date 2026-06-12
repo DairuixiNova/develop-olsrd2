@@ -614,7 +614,7 @@ deploy_linkd() {
         echo 'linkd: 双 CPE 模式 (eth1+eth2)'
 
         # 如果有旧 linkd 运行, 先停掉
-        killall linkd 2>/dev/null || true
+        killall -9 linkd 2>/dev/null || true; sleep 1
         sleep 1
         echo \"linkd 已部署到 /usr/sbin/linkd\"
         grep wapi_url /etc/linkd.conf 2>/dev/null

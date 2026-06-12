@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/syslog"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -119,7 +120,7 @@ type tunnelInfo struct {
 }
 
 // ============================================================
-// HTTP 客户端 (每次新建连接, 不使用 keep-alive)
+// HTTP 客户端 (NHDP JSON 查询)
 // ============================================================
 
 var httpClient = &http.Client{
@@ -139,6 +140,38 @@ func httpCommand(cmd string) (string, error) {
 		return "", err
 	}
 	return string(body), nil
+}
+
+// ============================================================
+// Telnet 客户端 (/add_iface /del_iface 写命令, 避免阻塞 HTTP)
+// ============================================================
+
+const telnetAddr = "127.0.0.1:2009"
+
+// telnetCommand 通过独立 TCP 连接发送单条 telnet 命令
+// 用于 add_iface / del_iface 等低频管理命令
+// 与 HTTP NHDP 查询走不同端口, 彻底分离读写路径
+func telnetCommand(cmd string) (string, error) {
+	conn, err := net.DialTimeout("tcp", telnetAddr, 5*time.Second)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+
+	// 排空 telnet banner
+	conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	io.Copy(io.Discard, conn)
+
+	// 写命令
+	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := fmt.Fprintf(conn, "%s\n", cmd); err != nil {
+		return "", err
+	}
+
+	// 读响应直到连接关闭
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	body, _ := io.ReadAll(conn)
+	return strings.TrimSpace(string(body)), nil
 }
 
 // ============================================================
@@ -597,7 +630,7 @@ func createTunnel(peerOriginator string, info neighborInfo, localOriginator stri
 	}
 
 	// 8. 热添加到 NHDP (HTTP)
-	out, err := httpCommand("add_iface " + tunName)
+	out, err := telnetCommand("/add_iface " + tunName)
 	if err == nil && strings.Contains(out, "Added") {
 		log.info("/add_iface %s: OK", tunName)
 	} else {
@@ -626,7 +659,7 @@ func removeTunnel(tun *tunnelInfo, log *logger) {
 	log.info("DEL neighbor %s gone -> removing %s", tun.peerOriginator, tun.name)
 
 	// 1. 从 NHDP 热删除 (独立 TCP 连接)
-	out, err := httpCommand("del_iface " + tun.name)
+	out, err := telnetCommand("/del_iface " + tun.name)
 	if err == nil && strings.Contains(strings.ToLower(out), "removed") {
 		log.info("/del_iface %s: OK", tun.name)
 	} else {
@@ -977,7 +1010,7 @@ func mainLoop(log *logger) {
 
 	// 恢复的隧道也要加到 olsrd2
 	for _, tun := range knownTunnels {
-		out, err := httpCommand("add_iface " + tun.name)
+		out, err := telnetCommand("/add_iface " + tun.name)
 		if err == nil {
 			log.info("/add_iface %s: %s", tun.name, strings.TrimSpace(out))
 		}
