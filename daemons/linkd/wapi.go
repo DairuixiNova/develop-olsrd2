@@ -330,9 +330,10 @@ func (c *WapiClient) GetStatus() (*StaStatus, error) {
 	return &raw.SSIDList[0], nil
 }
 
-// WaitConnected 轮询等待连接建立 (mode=="Client" && bssid不为空)
+// WaitConnected 轮询等待连接建立, 验证 SSID 匹配
+// expectSSID 为空时不校验 SSID
 // timeout 为 0 时使用默认 60 秒
-func (c *WapiClient) WaitConnected(timeout time.Duration) (*StaStatus, error) {
+func (c *WapiClient) WaitConnected(expectSSID string, timeout time.Duration) (*StaStatus, error) {
 	if timeout == 0 {
 		timeout = 60 * time.Second
 	}
@@ -341,14 +342,18 @@ func (c *WapiClient) WaitConnected(timeout time.Duration) (*StaStatus, error) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
-	// 先立即查一次
 	for {
 		status, err := c.GetStatus()
 		if err != nil {
 			c.log.warn("WAPI: 查询状态失败: %v", err)
-		} else if status.Mode == "Client" && status.BSSID != "" &&
-			status.BSSID != "00:00:00:00:00:00" {
-			return status, nil
+		} else if status.Mode == "Client" &&
+			status.BSSID != "" && status.BSSID != "00:00:00:00:00:00" &&
+			status.SSID != "" {
+			// 必须验证 SSID 匹配, 防止 CPE 返回旧连接状态导致误判
+			if expectSSID == "" || status.SSID == expectSSID {
+				return status, nil
+			}
+			c.log.info("WAPI: 当前 SSID=%s != 目标=%s, 继续等待", status.SSID, expectSSID)
 		}
 
 		select {

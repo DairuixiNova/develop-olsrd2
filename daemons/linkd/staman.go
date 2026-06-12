@@ -385,7 +385,7 @@ func (w *wapiStaManager) tryConnect(client *WapiClient, ap ScanResult) (*StaStat
 		return nil, err
 	}
 	timeout := time.Duration(w.config.ConnectTimeout) * time.Second
-	return client.WaitConnected(timeout)
+	return client.WaitConnected(ssid, timeout)
 }
 
 // cleanStaleSubnetIPs 切换后清所有非 CPE 管理的 IP (含 DHCP/static/169.254)
@@ -717,7 +717,7 @@ func (w *wapiStaManager) switchToSSID(client *WapiClient, iface, ssid, encryptio
 	}
 
 	timeout := time.Duration(w.config.ConnectTimeout) * time.Second
-	newStatus, err := client.WaitConnected(timeout)
+	newStatus, err := client.WaitConnected(ssid, timeout)
 	if err != nil {
 		return fmt.Errorf("等待连接超时: %w", err)
 	}
