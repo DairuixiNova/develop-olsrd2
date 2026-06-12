@@ -671,25 +671,6 @@ deploy_linkd() {
 # 使用纯路由方式 (不绑管理 IP, 避免污染 eth 口主 IP 影响组播源地址)
 #   eth1 → 192.168.71.231
 #   eth2 → 192.168.71.232 (仅 L3 双上行)
-# ---- 等 linkd InitialConnect 建立 WAPI ----
-wait_wapi_ready() {
-    [ "$MODE" = "node" ] || return 0
-    # 如果没有传入 initial SSID, 不等待
-    [ -z "$LINKD_EXTRA_FLAGS" ] && return 0
-
-    say "等待 linkd InitialConnect 建立 WAPI 连接 (最多 30s)..."
-    do_ssh "
-        for i in \$(seq 1 30); do
-            if ip addr show eth1 2>/dev/null | grep -q 'dynamic'; then
-                echo '  eth1 DHCP OK (linkd InitialConnect 成功)'
-                exit 0
-            fi
-            sleep 1
-        done
-        echo '  WARNING: 30s 内未获取 WAPI IP, 可能需手动检查'
-    "
-}
-
 configure_wapi_mgmt() {
     [ "$MODE" = "node" ] || return 0
 
@@ -719,16 +700,7 @@ configure_wapi_mgmt() {
         killall dhcpcd 2>/dev/null || true
         rm -f /var/lib/dhcpcd/*.lease 2>/dev/null || true
         sleep 1
-        dhcpcd
-        for iface in eth1 eth2; do
-            for i in \$(seq 1 3); do
-                if ip addr show \$iface 2>/dev/null | grep -q 'dynamic'; then
-                    echo \"  \$iface DHCP OK\"
-                    break
-                fi
-                sleep 1
-            done
-        done
+        dhcpcd    # 后台运行, linkd InitialConnect 建立 WAPI 后 DHCP 自然到账
 
         # bootstrap IP 由 linkd ensureCPERoutes 在 WAPI IP 就绪后自动清理
         # (不要在此删除, linkd 可能还没启动)
@@ -787,10 +759,9 @@ main() {
     deploy_files
     configure_downlink
     start_service
-    configure_wapi_mgmt   # 路由+防火墙 (不等待 DHCP)
-    deploy_gre_meshd
-    deploy_linkd           # linkd InitialConnect 自动建立 WAPI
-    wait_wapi_ready        # 短等 WAPI 就绪 (DHCP 由 linkd 触发)
+    configure_wapi_mgmt   # 路由+防火墙+dhcpcd (不等待)
+    deploy_linkd           # linkd InitialConnect 先建立 WAPI
+    deploy_gre_meshd       # gre-meshd 后启动, NHDP 就绪后自动建隧道
     save_subnet
 
     echo ""
