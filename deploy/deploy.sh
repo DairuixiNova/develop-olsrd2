@@ -336,7 +336,16 @@ do_scp() {
         local remote_dir
         remote_dir="$(dirname "$remote_path")"
         adb -s "$ADB_USB" shell "mkdir -p $remote_dir" 2>/dev/null
-        adb -s "$ADB_USB" push "$src" "$remote_path"
+        if ! adb -s "$ADB_USB" push "$src" "$remote_path" 2>&1; then
+            err "ADB push 失败: $src → $remote_path"
+        fi
+        # 验证推送完整性 (比较文件大小)
+        local local_size remote_size
+        local_size=$(stat -c%s "$src" 2>/dev/null || echo 0)
+        remote_size=$(adb -s "$ADB_USB" shell "stat -c%s '$remote_path' 2>/dev/null" 2>/dev/null | tr -d '\r\n' || echo 0)
+        if [ "$local_size" != "$remote_size" ]; then
+            err "ADB push 校验失败: $src ($local_size bytes) → $remote_path ($remote_size bytes)"
+        fi
         return
     fi
     if [ -n "$VIA_HOST" ]; then
@@ -599,6 +608,10 @@ deploy_linkd() {
     fi
 
     do_ssh "
+        # 先停旧进程, 确保二进制可覆盖
+        killall -9 linkd 2>/dev/null || true
+        sleep 2
+
         cp /tmp/linkd /usr/sbin/linkd
         chmod +x /usr/sbin/linkd
         [ -f /tmp/linkd.conf ] && cp /tmp/linkd.conf /etc/linkd.conf
@@ -613,9 +626,6 @@ deploy_linkd() {
         fi
         echo 'linkd: 双 CPE 模式 (eth1+eth2)'
 
-        # 如果有旧 linkd 运行, 先停掉
-        killall -9 linkd 2>/dev/null || true; sleep 1
-        sleep 1
         echo \"linkd 已部署到 /usr/sbin/linkd\"
         grep wapi_url /etc/linkd.conf 2>/dev/null
 
