@@ -65,50 +65,25 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 
 	d.mu.Lock()
 
+	// 按接口聚合: 同一接口多个邻居时, 全部健康(symmetric+missed=0)才不劣化
+	// cursor 每周期只前进 1 格, 防止多邻居覆盖导致窗口快速填满
+	ifaceDegraded := make(map[string]int)
+
 	for _, m := range metrics {
 		iface := m.Iface
 
 		// eth0 = 下行口, 不检测劣化
-		if iface == "eth0" {
+		if iface == "eth0" || strings.HasPrefix(iface, "tgre") {
 			continue
 		}
 
-		// tgre = GRE 隧道, 不直接触发切换
-		// 劣化原因可能是: 下级节点 WAPI 异常 (与己无关) 或 GRE 隧道自身异常
-		// 真正本地 WAPI 劣化会通过 eth1/eth2 口体现, 由 eth 口的滑动窗口触发切换
-		if strings.HasPrefix(iface, "tgre") {
-			if _, exists := d.windows[iface]; !exists {
-				d.windows[iface] = &[windowSize]int{}
-				d.cursors[iface] = 0
-				d.filled[iface] = false
-			}
-			buf := d.windows[iface]
-			cur := d.cursors[iface]
-
-			degraded := 0
-			if m.MissedHello >= missedHelloThreshold || m.Status != "symmetric" {
-				degraded = 1
-			}
-			buf[cur] = degraded
-			d.cursors[iface] = (cur + 1) % windowSize
-			if d.cursors[iface] == 0 {
-				d.filled[iface] = true
-			}
-			if !d.filled[iface] {
-				continue
-			}
-
-			if d.hasConsecutiveHits(buf) {
-				d.log.warn("链路劣化: iface=%s missed=%d status=%s (GRE隧道, 不触发切换)",
-					iface, m.MissedHello, m.Status)
-				delete(d.windows, iface)
-				delete(d.cursors, iface)
-				delete(d.filled, iface)
-			}
-			continue
+		// 任一邻居不健康, 该接口标记为劣化
+		if m.MissedHello >= missedHelloThreshold || m.Status != "symmetric" {
+			ifaceDegraded[iface] = 1
 		}
+	}
 
-		// eth1/eth2 = 上行口, 滑动窗口劣化检测
+	for iface, degraded := range ifaceDegraded {
 		if _, exists := d.windows[iface]; !exists {
 			d.windows[iface] = &[windowSize]int{}
 			d.cursors[iface] = 0
@@ -117,11 +92,6 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 
 		buf := d.windows[iface]
 		cur := d.cursors[iface]
-
-		degraded := 0
-		if m.MissedHello >= missedHelloThreshold || m.Status != "symmetric" {
-			degraded = 1
-		}
 
 		buf[cur] = degraded
 		d.cursors[iface] = (cur + 1) % windowSize
@@ -133,8 +103,8 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 		}
 
 		if d.hasConsecutiveHits(buf) {
-			d.log.warn("链路劣化检测: iface=%s missed=%d status=%s 连续%d次",
-				iface, m.MissedHello, m.Status, consecutiveHit)
+			d.log.warn("链路劣化检测: iface=%s 连续%d次",
+				iface, consecutiveHit)
 			actions = append(actions, switchAction{iface: iface})
 			delete(d.windows, iface)
 			delete(d.cursors, iface)
