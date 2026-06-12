@@ -167,9 +167,8 @@ func hasDHCPIP(iface string) bool {
 	if err != nil {
 		return false
 	}
-	// 有 dynamic 标记且非 192.168.71.x 的 IP 才算 DHCP 成功
-	return strings.Contains(string(out), "dynamic") &&
-		!strings.Contains(string(out), "192.168.71.230")
+	// 有 dynamic 标记即表示 DHCP 已成功获取 WAPI IP
+	return strings.Contains(string(out), "dynamic")
 }
 
 // ============================================================
