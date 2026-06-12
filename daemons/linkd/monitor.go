@@ -65,48 +65,50 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 
 	d.mu.Lock()
 
-	// 每个邻居独立滑动窗口, key=iface:originator
-	// 多邻居自然稀释误报: 各窗口独立填充, 不会互相污染
+	// 按接口聚合: 全部邻居健康(symmetric+missed=0)才不劣化
+	// 多邻居自然稀释: GW 正常时单邻居离线不触发切换
+	ifaceHealthy := make(map[string]bool)
 	for _, m := range metrics {
 		iface := m.Iface
-
-		// eth0 = 下行口, 不检测劣化
 		if iface == "eth0" || strings.HasPrefix(iface, "tgre") {
 			continue
 		}
-
-		// 每个邻居用 iface:originator 做独立窗口 key
-		key := iface + ":" + m.Originator
-		if _, exists := d.windows[key]; !exists {
-			d.windows[key] = &[windowSize]int{}
-			d.cursors[key] = 0
-			d.filled[key] = false
+		if _, exists := ifaceHealthy[iface]; !exists {
+			ifaceHealthy[iface] = true
 		}
+		if m.MissedHello >= missedHelloThreshold || m.Status != "symmetric" {
+			ifaceHealthy[iface] = false
+		}
+	}
 
-		buf := d.windows[key]
-		cur := d.cursors[key]
+	for iface, healthy := range ifaceHealthy {
+		if _, exists := d.windows[iface]; !exists {
+			d.windows[iface] = &[windowSize]int{}
+			d.cursors[iface] = 0
+			d.filled[iface] = false
+		}
+		buf := d.windows[iface]
+		cur := d.cursors[iface]
 
 		degraded := 0
-		if m.MissedHello >= missedHelloThreshold || m.Status != "symmetric" {
+		if !healthy {
 			degraded = 1
 		}
-
 		buf[cur] = degraded
-		d.cursors[key] = (cur + 1) % windowSize
-		if d.cursors[key] == 0 {
-			d.filled[key] = true
+		d.cursors[iface] = (cur + 1) % windowSize
+		if d.cursors[iface] == 0 {
+			d.filled[iface] = true
 		}
-		if !d.filled[key] {
+		if !d.filled[iface] {
 			continue
 		}
-
 		if d.hasConsecutiveHits(buf) {
-			d.log.warn("链路劣化检测: iface=%s neighbor=%s 连续%d次",
-				iface, m.Originator, consecutiveHit)
+			d.log.warn("链路劣化检测: iface=%s 连续%d次",
+				iface, consecutiveHit)
 			actions = append(actions, switchAction{iface: iface})
-			delete(d.windows, key)
-			delete(d.cursors, key)
-			delete(d.filled, key)
+			delete(d.windows, iface)
+			delete(d.cursors, iface)
+			delete(d.filled, iface)
 		}
 	}
 	d.mu.Unlock()
