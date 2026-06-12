@@ -7,10 +7,9 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"net"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -73,7 +72,6 @@ type wapiStaManager struct {
 	running          bool
 	lockedSSID       string
 	apCooldowns      map[string]map[string]time.Time // iface → bssid → cooldown 到期时间
-	telnetHost       string // olsrd2 telnet, 用于查 domain_distance
 	cooldownDuration time.Duration
 }
 
@@ -98,7 +96,6 @@ func NewWapiStaManager(eth1, eth2 *WapiClient, config *WapiConfig, l *logger) *w
 		config:           config,
 		log:              l,
 		apCooldowns:      make(map[string]map[string]time.Time),
-		telnetHost:       "127.0.0.1:2009",
 		cooldownDuration: 5 * time.Minute,
 	}
 }
@@ -406,34 +403,14 @@ func removeLinkLocalIPs() {
 
 // queryDistance 查本节点到 GW 的路径跳数 (domain_path_hops)
 func (w *wapiStaManager) queryDistance(iface string) int {
-	conn, err := net.DialTimeout("tcp", w.telnetHost, 3*time.Second)
+	resp, err := http.Get("http://127.0.0.1:1980/telnet/olsrv2info%20json%20route")
 	if err != nil {
 		return -1
 	}
-	defer conn.Close()
+	defer resp.Body.Close()
 
-	conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	fmt.Fprintf(conn, "/olsrv2info json route\n")
-
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	var buf bytes.Buffer
-	tmp := make([]byte, 4096)
-	for {
-		n, err := conn.Read(tmp)
-		if n > 0 {
-			buf.Write(tmp[:n])
-		}
-		if err != nil {
-			break
-		}
-	}
-	result := buf.String()
-	idx := strings.Index(result, "{")
-	if idx < 0 {
-		return -1
-	}
 	var data map[string]interface{}
-	if err := json.Unmarshal([]byte(result[idx:]), &data); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
 		return -1
 	}
 	routes, _ := data["route"].([]interface{})

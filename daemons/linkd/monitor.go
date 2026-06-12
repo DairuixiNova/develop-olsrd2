@@ -5,6 +5,11 @@
 //
 // 不用 domain_metric_in_raw: ff_dat_metric 的 RFC 7181 压缩编码对
 // 瞬态丢包几乎不响应 (80% 丢包 30s 后值不变), 无法用于实时劣化检测。
+//
+// 切换策略:
+//   - eth1/eth2 = 上行口 (STA 连 AP), 滑动窗口检测劣化, 多邻居自然稀释/单邻居触发
+//   - eth0 = 下行口 (AP 服务下级节点), 不检测劣化
+//   - tgre = GRE 隧道, 永远不直接触发切换; 经 eth0 的下行 tgre 跳过, 经 eth1/eth2 的上行 tgre 由对应 eth 口判断
 
 package main
 
@@ -57,25 +62,53 @@ func NewDegradationDetector(staMgr StaManager, log *logger) *DegradationDetector
 func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 	type switchAction struct{ iface string }
 	var actions []switchAction
-	var currentMetrics []LinkMetric // 用于 tgre → eth 映射
 
 	d.mu.Lock()
-	currentMetrics = metrics
-
-	// 收集 eth 口的邻居 originator (用于判断 tgre 是否为上行链路)
-	ethOriginators := make(map[string]bool)
-	for _, m := range metrics {
-		if strings.HasPrefix(m.Iface, "eth") {
-			ethOriginators[m.Originator] = true
-			if m.Dualstack != "" && m.Dualstack != "-" {
-				ethOriginators[m.Dualstack] = true
-			}
-		}
-	}
 
 	for _, m := range metrics {
 		iface := m.Iface
 
+		// eth0 = 下行口, 不检测劣化
+		if iface == "eth0" {
+			continue
+		}
+
+		// tgre = GRE 隧道, 不直接触发切换
+		// 劣化原因可能是: 下级节点 WAPI 异常 (与己无关) 或 GRE 隧道自身异常
+		// 真正本地 WAPI 劣化会通过 eth1/eth2 口体现, 由 eth 口的滑动窗口触发切换
+		if strings.HasPrefix(iface, "tgre") {
+			if _, exists := d.windows[iface]; !exists {
+				d.windows[iface] = &[windowSize]int{}
+				d.cursors[iface] = 0
+				d.filled[iface] = false
+			}
+			buf := d.windows[iface]
+			cur := d.cursors[iface]
+
+			degraded := 0
+			if m.MissedHello >= missedHelloThreshold || m.Status != "symmetric" {
+				degraded = 1
+			}
+			buf[cur] = degraded
+			d.cursors[iface] = (cur + 1) % windowSize
+			if d.cursors[iface] == 0 {
+				d.filled[iface] = true
+			}
+			if !d.filled[iface] {
+				continue
+			}
+
+			if d.hasConsecutiveHits(buf) {
+				d.log.warn("链路劣化: iface=%s missed=%d status=%s (GRE隧道, 不触发切换)",
+					iface, m.MissedHello, m.Status)
+				delete(d.windows, iface)
+				delete(d.cursors, iface)
+				delete(d.filled, iface)
+			}
+			continue
+		}
+
+		// eth1/eth2 = 上行口, 滑动窗口劣化检测
 		if _, exists := d.windows[iface]; !exists {
 			d.windows[iface] = &[windowSize]int{}
 			d.cursors[iface] = 0
@@ -84,7 +117,7 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 
 		buf := d.windows[iface]
 		cur := d.cursors[iface]
-		// 劣化判定: missed_hello >= 1 或 link_status 非 symmetric
+
 		degraded := 0
 		if m.MissedHello >= missedHelloThreshold || m.Status != "symmetric" {
 			degraded = 1
@@ -100,22 +133,9 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 		}
 
 		if d.hasConsecutiveHits(buf) {
-			targetIface := iface
-			// GRE 隧道劣化时映射到对应 eth 口 (通过邻居 IP 匹配)
-			if strings.HasPrefix(iface, "tgre") {
-				targetIface = iface // 默认保持原名
-			}
-			// 只切上行 GRE: originator 在 eth 邻居中才切 (下游不切)
-			if strings.HasPrefix(iface, "tgre") && !ethOriginators[m.Originator] && !ethOriginators[m.Dualstack] {
-				d.log.warn("链路劣化: iface=%s 非上行链路, 跳过", iface)
-				delete(d.windows, iface)
-				delete(d.cursors, iface)
-				delete(d.filled, iface)
-				continue
-			}
 			d.log.warn("链路劣化检测: iface=%s missed=%d status=%s 连续%d次",
 				iface, m.MissedHello, m.Status, consecutiveHit)
-			actions = append(actions, switchAction{iface: targetIface})
+			actions = append(actions, switchAction{iface: iface})
 			delete(d.windows, iface)
 			delete(d.cursors, iface)
 			delete(d.filled, iface)
@@ -124,34 +144,8 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 	d.mu.Unlock()
 
 	for _, a := range actions {
-		// tgre 口劣化: 找到同邻居的 eth 口传给 ScanAndSwitch
-		target := a.iface
-		if strings.HasPrefix(a.iface, "tgre") {
-			target = findEthForTgre(a.iface, currentMetrics)
-		}
-		d.staMgr.ScanAndSwitch(target)
+		d.staMgr.ScanAndSwitch(a.iface)
 	}
-}
-
-// findEthForTgre 通过邻居 IP 找到 tgre 隧道对应的 eth 接口
-func findEthForTgre(tgreIface string, metrics []LinkMetric) string {
-	var tgreOriginator, tgreDualstack string
-	for _, m := range metrics {
-		if m.Iface == tgreIface {
-			tgreOriginator = m.Originator
-			tgreDualstack = m.Dualstack
-			break
-		}
-	}
-	if tgreOriginator == "" {
-		return tgreIface
-	}
-	for _, m := range metrics {
-		if strings.HasPrefix(m.Iface, "eth") && (m.Originator == tgreOriginator || m.Dualstack == tgreOriginator || m.Originator == tgreDualstack) {
-			return m.Iface
-		}
-	}
-	return tgreIface
 }
 
 func (d *DegradationDetector) hasConsecutiveHits(buf *[windowSize]int) bool {
@@ -173,6 +167,7 @@ func (d *DegradationDetector) hasConsecutiveHits(buf *[windowSize]int) bool {
 }
 
 // parseLinkMetrics 从 NHDP JSON 解析链路指标
+// 保留 eth0 用于 tgre→eth 映射, lo 仍然排除
 func parseLinkMetrics(nhdpData map[string]interface{}) []LinkMetric {
 	var metrics []LinkMetric
 
@@ -188,8 +183,8 @@ func parseLinkMetrics(nhdpData map[string]interface{}) []LinkMetric {
 		}
 		bindto, _ := e["link_bindto"].(string)
 		iface, _ := e["if"].(string)
-		// 排除 lo + eth0, 保留 tgre+eth1+eth2 用于映射
-		if iface == "lo" || iface == "eth0" {
+		// 排除 lo
+		if iface == "lo" {
 			continue
 		}
 		// tgre 不跳 IPv6 (bindto 可能是 fe80::)

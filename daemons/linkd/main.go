@@ -1,26 +1,23 @@
 // linkd — 链路监控守护进程
 //
-// 通过持久 TCP 连接轮询 olsrd2 NHDP JSON API, 检测链路劣化。
+// 通过 HTTP 轮询 olsrd2 NHDP JSON API, 检测链路劣化。
 // 劣化时通过 WAPI CPE API 扫描/切换 AP。
 //
-// 依赖: olsrd2 telnet server (127.0.0.1:2009)
+// 依赖: olsrd2 HTTP server (127.0.0.1:1980)
 
 package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"log/syslog"
-	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -30,11 +27,8 @@ import (
 // ============================================================
 
 const (
-	pollInterval  = 2 * time.Second
-	telnetHost    = "127.0.0.1"
-	telnetPort    = 2009
-	telnetTimeout = 6 * time.Second
-	defaultConf   = "/etc/linkd.conf"
+	pollInterval = 2 * time.Second
+	defaultConf  = "/etc/linkd.conf"
 )
 
 // ============================================================
@@ -186,115 +180,19 @@ func loadConfig(path string, log *logger) *linkdConfig {
 }
 
 // ============================================================
-// Telnet 客户端 (持久 TCP 连接)
+// NHDP JSON 查询 (HTTP)
 // ============================================================
 
-type telnetClient struct {
-	conn net.Conn
-	mu   sync.Mutex
-	addr string
-}
-
-func newTelnetClient(addr string) *telnetClient {
-	return &telnetClient{addr: addr}
-}
-
-func (tc *telnetClient) dial() error {
-	conn, err := net.DialTimeout("tcp", tc.addr, 5*time.Second)
-	if err != nil {
-		return err
-	}
-	tc.conn = conn
-	conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	io.Copy(io.Discard, conn)
-	return nil
-}
-
-func (tc *telnetClient) Close() error {
-	tc.mu.Lock()
-	defer tc.mu.Unlock()
-	if tc.conn != nil {
-		err := tc.conn.Close()
-		tc.conn = nil
-		return err
-	}
-	return nil
-}
-
-func (tc *telnetClient) ensureConn() error {
-	// olsrd2 telnet 处理完每条命令就关闭连接，必须每次重连。
-	// 调用方 (sendCommand) 持有 tc.mu，此处不需要额外加锁。
-	if tc.conn != nil {
-		tc.conn.Close()
-		tc.conn = nil
-	}
-	return tc.dial()
-}
-
-// sendCommand 发送命令并读取 JSON 响应 (括号平衡检测)
-func (tc *telnetClient) sendCommand(cmd string) (string, error) {
-	tc.mu.Lock()
-	defer tc.mu.Unlock()
-
-	if err := tc.ensureConn(); err != nil {
-		return "", err
-	}
-
-	// 排空残留 (用较长的超时确保清空 banner 和上次残留)
-	tc.conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-	io.Copy(io.Discard, tc.conn)
-
-	// 写命令
-	tc.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := fmt.Fprintf(tc.conn, "%s\n", cmd); err != nil {
-		tc.conn.Close()
-		tc.conn = nil
-		return "", fmt.Errorf("telnet write: %w", err)
-	}
-
-	// 读响应直到连接关闭 (olsrd2 telnet 每条命令后关闭连接)
-	var buf bytes.Buffer
-	tmp := make([]byte, 4096)
-	overallDeadline := time.Now().Add(5 * time.Second)
-
-	for {
-		tc.conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-		n, err := tc.conn.Read(tmp)
-		if n > 0 {
-			buf.Write(tmp[:n])
-		}
-		if err != nil {
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-				if time.Now().After(overallDeadline) {
-					break
-				}
-				continue
-			}
-			break
-		}
-	}
-	return buf.String(), nil
-}
-
-// ============================================================
-// NHDP JSON 查询
-// ============================================================
-
-func queryNhdpJSON(tc *telnetClient, log *logger) (map[string]interface{}, error) {
-	out, err := tc.sendCommand("/nhdpinfo json link")
+func queryNhdpJSON(log *logger) (map[string]interface{}, error) {
+	resp, err := http.Get("http://127.0.0.1:1980/telnet/nhdpinfo%20json%20link")
 	if err != nil {
 		log.warn("NHDP query failed: %v", err)
 		return nil, err
 	}
-
-	idx := strings.Index(out, "{")
-	if idx < 0 {
-		log.warn("NHDP response contains no JSON")
-		return nil, fmt.Errorf("no JSON in response")
-	}
+	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	dec := json.NewDecoder(strings.NewReader(out[idx:]))
+	dec := json.NewDecoder(resp.Body)
 	if err := dec.Decode(&data); err != nil {
 		log.warn("NHDP JSON parse error: %v", err)
 		return nil, err
@@ -306,8 +204,8 @@ func queryNhdpJSON(tc *telnetClient, log *logger) (map[string]interface{}, error
 // 主循环
 // ============================================================
 
-func runOnce(tc *telnetClient, log *logger) {
-	nhdpData, err := queryNhdpJSON(tc, log)
+func runOnce(log *logger) {
+	nhdpData, err := queryNhdpJSON(log)
 	if err != nil || nhdpData == nil {
 		fmt.Fprintln(os.Stderr, "NHDP not available")
 		os.Exit(1)
@@ -318,7 +216,7 @@ func runOnce(tc *telnetClient, log *logger) {
 	printLinkMetrics(metrics)
 }
 
-func mainLoop(tc *telnetClient, log *logger, cfg *linkdConfig) {
+func mainLoop(log *logger, cfg *linkdConfig) {
 	log.info("linkd starting")
 
 	// 选择 StaManager: 有 WAPI 配置用真实实现, 否则用 stub
@@ -383,7 +281,7 @@ func mainLoop(tc *telnetClient, log *logger, cfg *linkdConfig) {
 		// 持续清理 169.254 link-local IP (导致路由走错接口)
 		removeLinkLocalIPs()
 
-		nhdpData, err := queryNhdpJSON(tc, log)
+		nhdpData, err := queryNhdpJSON(log)
 		if err == nil && nhdpData != nil {
 			metrics := parseLinkMetrics(nhdpData)
 			detector.Feed(metrics)
@@ -414,12 +312,9 @@ func main() {
 	debugPort := flag.Int("debug-port", 0, "调试控制台端口 (0=禁用, 如 2010)")
 	flag.Parse()
 
-	tc := newTelnetClient(fmt.Sprintf("%s:%d", telnetHost, telnetPort))
-	defer tc.Close()
-
 	if *once {
 		log := noopLogger()
-		runOnce(tc, log)
+		runOnce(log)
 		return
 	}
 
@@ -437,5 +332,5 @@ func main() {
 		cfg.DebugPort = *debugPort
 	}
 
-	mainLoop(tc, log, cfg)
+	mainLoop(log, cfg)
 }

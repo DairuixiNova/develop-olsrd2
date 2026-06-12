@@ -1,9 +1,9 @@
 // gre-meshd — GRE 隧道自动管理守护进程
 //
-// 通过持久 TCP 连接轮询 olsrd2 NHDP JSON API, 自动创建/删除 GRE 隧道。
+// 通过 HTTP 轮询 olsrd2 NHDP JSON API, 自动创建/删除 GRE 隧道。
 // 隧道 IP 使用 /31 子网, 基于 originator IP 确定性分配 (Szudzik 配对)。
 //
-// 依赖: olsrd2 telnet server (127.0.0.1:2009), ip 命令
+// 依赖: olsrd2 HTTP server (127.0.0.1:1980), ip 命令
 
 package main
 
@@ -15,7 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/syslog"
-	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -23,7 +23,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -36,16 +35,14 @@ var version = "unknown"
 // ============================================================
 
 const (
-	pollInterval     = 2                // 轮询间隔 (秒)
-	missCountLimit   = 3                // 连续丢失次数阈值 (3次×2s=6s)
-	telnetHost       = "127.0.0.1"
-	telnetPort       = 2009
-	telnetTimeout    = 6 * time.Second
-	tunnelPrefix     = "tgre"           // 隧道名前缀
-	tunnelMode       = "gre"            // 隧道类型
+	pollInterval     = 2         // 轮询间隔 (秒)
+	missCountLimit   = 3         // 连续丢失次数阈值 (3次×2s=6s)
+	httpBase         = "http://127.0.0.1:1980/telnet/"
+	tunnelPrefix     = "tgre"    // 隧道名前缀
+	tunnelMode       = "gre"     // 隧道类型
 	tunnelTTL        = 64
-	tunnelIPPoolOct3 = 254              // 隧道 IP 使用 10.254.x.x
-	originatorPrefix = "10.255."        // 节点 originator 前缀
+	tunnelIPPoolOct3 = 254       // 隧道 IP 使用 10.254.x.x
+	originatorPrefix = "10.255." // 节点 originator 前缀
 	downlinkConf     = "/etc/gre-meshd-downlink"
 )
 
@@ -125,172 +122,19 @@ type tunnelInfo struct {
 // Telnet 客户端 (持久 TCP 连接)
 // ============================================================
 
-type telnetClient struct {
-	conn net.Conn
-	mu   sync.Mutex
-	addr string
-}
-
-func newTelnetClient(addr string) *telnetClient {
-	return &telnetClient{addr: addr}
-}
-
-func (tc *telnetClient) dial() error {
-	conn, err := net.DialTimeout("tcp", tc.addr, 5*time.Second)
-	if err != nil {
-		return err
-	}
-	tc.conn = conn
-	// 排空欢迎横幅
-	conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-	io.Copy(io.Discard, conn)
-	return nil
-}
-
-func (tc *telnetClient) Close() error {
-	tc.mu.Lock()
-	defer tc.mu.Unlock()
-	if tc.conn != nil {
-		err := tc.conn.Close()
-		tc.conn = nil
-		return err
-	}
-	return nil
-}
-
-// ensureConn 确保连接可用 (olsrd2 telnet 每条命令后关闭连接, 必须每次重连)
-func (tc *telnetClient) ensureConn() error {
-	if tc.conn != nil {
-		tc.conn.Close()
-		tc.conn = nil
-	}
-	return tc.dial()
-}
-
-// sendCommand 发送命令并读取响应, 用于 JSON 输出命令
-// 通过括号平衡检测 JSON 完整性, 读到完整 JSON 后立即返回
-func (tc *telnetClient) sendCommand(cmd string) (string, error) {
-	tc.mu.Lock()
-	defer tc.mu.Unlock()
-
-	if err := tc.ensureConn(); err != nil {
-		return "", err
-	}
-
-	// 排空残留数据
-	tc.conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-	io.Copy(io.Discard, tc.conn)
-
-	// 写命令
-	tc.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := fmt.Fprintf(tc.conn, "%s\n", cmd); err != nil {
-		tc.conn.Close()
-		tc.conn = nil
-		return "", fmt.Errorf("telnet write: %w", err)
-	}
-
-	// 读响应, 括号平衡检测
-	var buf bytes.Buffer
-	tmp := make([]byte, 4096)
-	overallDeadline := time.Now().Add(3 * time.Second)
-	foundBrace := false
-	depth := 0
-
-	for {
-		tc.conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-		n, err := tc.conn.Read(tmp)
-		if n > 0 {
-			buf.Write(tmp[:n])
-			// 从第一个 { 开始计数括号平衡
-			raw := buf.Bytes()
-			if !foundBrace {
-				idx := bytes.IndexByte(raw, '{')
-				if idx >= 0 {
-					foundBrace = true
-					for _, b := range raw[idx:] {
-						if b == '{' {
-							depth++
-						} else if b == '}' {
-							depth--
-						}
-					}
-				}
-			} else {
-				for _, b := range tmp[:n] {
-					if b == '{' {
-						depth++
-					} else if b == '}' {
-						depth--
-					}
-				}
-			}
-			if foundBrace && depth == 0 {
-				break // JSON 完整
-			}
-		}
-		if err != nil {
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-				if time.Now().After(overallDeadline) {
-					break
-				}
-				continue
-			}
-			tc.conn.Close()
-			tc.conn = nil
-			break
-		}
-	}
-	return buf.String(), nil
-}
-
-// sendCommandOnce 用独立 TCP 连接发送单条命令, 避免与持久 JSON 连接竞争
-// 用于 /add_iface /del_iface 等低频管理命令
-func (tc *telnetClient) sendCommandOnce(cmd string) (string, error) {
-	conn, err := net.DialTimeout("tcp", tc.addr, 5*time.Second)
+// httpCommand 向 olsrd2 HTTP server 发送 telnet 命令并返回响应
+// cmd 格式如 "nhdpinfo json link", 内部做 URL 编码
+func httpCommand(cmd string) (string, error) {
+	resp, err := http.Get(httpBase + strings.ReplaceAll(cmd, " ", "%20"))
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
-
-	// 排空欢迎横幅
-	conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-	io.Copy(io.Discard, conn)
-
-	// 写命令
-	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := fmt.Fprintf(conn, "%s\n", cmd); err != nil {
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
 		return "", err
 	}
-
-	// 逐行读取, 检测到响应关键词后返回
-	overallDeadline := time.Now().Add(5 * time.Second)
-	var buf bytes.Buffer
-	tmp := make([]byte, 4096)
-	for {
-		conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-		n, err := conn.Read(tmp)
-		if n > 0 {
-			buf.Write(tmp[:n])
-			body := string(buf.Bytes())
-			if strings.Contains(body, "Added") ||
-				strings.Contains(body, "Failed") ||
-				strings.Contains(body, "removed") ||
-				strings.Contains(body, "not found") ||
-				strings.Contains(body, "Usage:") {
-				break
-			}
-		}
-		if err != nil {
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-				if time.Now().After(overallDeadline) {
-					break
-				}
-				continue
-			}
-			break
-		}
-	}
-	return buf.String(), nil
+	return string(body), nil
 }
 
 // ============================================================
@@ -347,7 +191,7 @@ func writeOriginatorCache(originator string) {
 // 本机 Originator 检测
 // ============================================================
 
-func getLocalOriginator(tc *telnetClient, log *logger) string {
+func getLocalOriginator(log *logger) string {
 	// 方法 1: 配置文件
 	data, err := os.ReadFile("/etc/gre-meshd-originator")
 	if err == nil {
@@ -371,7 +215,7 @@ func getLocalOriginator(tc *telnetClient, log *logger) string {
 	}
 
 	// 方法 3: 从 OLSRv2 查询本机真实 originator
-	originator := getOriginatorFromOlsrv2(tc, log)
+	originator := getOriginatorFromOlsrv2(log)
 	if originator != "" {
 		writeOriginatorCache(originator)
 		return originator
@@ -413,8 +257,8 @@ func getLocalOriginator(tc *telnetClient, log *logger) string {
 	return "" // 不写缓存, 等 olsrv2 可用后由周期性复检纠正
 }
 
-func getOriginatorFromOlsrv2(tc *telnetClient, log *logger) string {
-	out, err := tc.sendCommand("/olsrv2info json originator")
+func getOriginatorFromOlsrv2(log *logger) string {
+	out, err := httpCommand("olsrv2info json originator")
 	if err != nil {
 		log.warn("olsrv2 query failed: %v", err)
 		return ""
@@ -448,21 +292,15 @@ func getOriginatorFromOlsrv2(tc *telnetClient, log *logger) string {
 // NHDP JSON 查询
 // ============================================================
 
-func queryNhdpJSON(tc *telnetClient, log *logger) (map[string]interface{}, error) {
-	out, err := tc.sendCommand("/nhdpinfo json link")
+func queryNhdpJSON(log *logger) (map[string]interface{}, error) {
+	out, err := httpCommand("nhdpinfo json link")
 	if err != nil {
 		log.warn("NHDP query failed: %v", err)
 		return nil, err
 	}
 
-	idx := strings.Index(out, "{")
-	if idx < 0 {
-		log.warn("NHDP response contains no JSON")
-		return nil, fmt.Errorf("no JSON in response")
-	}
-
 	var data map[string]interface{}
-	dec := json.NewDecoder(strings.NewReader(out[idx:]))
+	dec := json.NewDecoder(strings.NewReader(out))
 	if err := dec.Decode(&data); err != nil {
 		log.warn("NHDP JSON parse error: %v", err)
 		return nil, err
@@ -680,7 +518,7 @@ func shouldSkipTunnel(localPhysIP, peerPhysIP string, log *logger) bool {
 	return false
 }
 
-func createTunnel(peerOriginator string, info neighborInfo, localOriginator string, tc *telnetClient, log *logger) *tunnelInfo {
+func createTunnel(peerOriginator string, info neighborInfo, localOriginator string, log *logger) *tunnelInfo {
 	iface := info.iface
 	peerPhysIP := info.linkBindto
 
@@ -726,8 +564,8 @@ func createTunnel(peerOriginator string, info neighborInfo, localOriginator stri
 		return nil
 	}
 
-	// 8. 热添加到 NHDP (独立 TCP 连接, 避免与 JSON 查询竞争)
-	out, err := tc.sendCommandOnce("/add_iface " + tunName)
+	// 8. 热添加到 NHDP (HTTP)
+	out, err := httpCommand("add_iface " + tunName)
 	if err == nil && strings.Contains(out, "Added") {
 		log.info("/add_iface %s: OK", tunName)
 	} else {
@@ -752,11 +590,11 @@ func createTunnel(peerOriginator string, info neighborInfo, localOriginator stri
 	}
 }
 
-func removeTunnel(tun *tunnelInfo, tc *telnetClient, log *logger) {
+func removeTunnel(tun *tunnelInfo, log *logger) {
 	log.info("DEL neighbor %s gone -> removing %s", tun.peerOriginator, tun.name)
 
 	// 1. 从 NHDP 热删除 (独立 TCP 连接)
-	out, err := tc.sendCommandOnce("/del_iface " + tun.name)
+	out, err := httpCommand("del_iface " + tun.name)
 	if err == nil && strings.Contains(strings.ToLower(out), "removed") {
 		log.info("/del_iface %s: OK", tun.name)
 	} else {
@@ -1076,16 +914,16 @@ func fixDhcpcdConfig(log *logger) {
 // 主循环
 // ============================================================
 
-func cleanupAll(tunnels map[string]*tunnelInfo, tc *telnetClient, log *logger) {
+func cleanupAll(tunnels map[string]*tunnelInfo, log *logger) {
 	for originator, tun := range tunnels {
-		removeTunnel(tun, tc, log)
+		removeTunnel(tun, log)
 		delete(tunnels, originator)
 	}
 }
 
-func mainLoop(tc *telnetClient, log *logger) {
+func mainLoop(log *logger) {
 	// === 初始化 ===
-	localOriginator := getLocalOriginator(tc, log)
+	localOriginator := getLocalOriginator(log)
 	if localOriginator == "" {
 		log.err("cannot determine local originator, exiting")
 		os.Exit(1)
@@ -1107,7 +945,7 @@ func mainLoop(tc *telnetClient, log *logger) {
 
 	// 恢复的隧道也要加到 olsrd2
 	for _, tun := range knownTunnels {
-		out, err := tc.sendCommandOnce("/add_iface " + tun.name)
+		out, err := httpCommand("add_iface " + tun.name)
 		if err == nil {
 			log.info("/add_iface %s: %s", tun.name, strings.TrimSpace(out))
 		}
@@ -1134,7 +972,7 @@ func mainLoop(tc *telnetClient, log *logger) {
 
 		// 周期性复检 originator (每 10 个周期 ≈ 20s)
 		if pollCount%10 == 0 {
-			olsrv2Originator := getOriginatorFromOlsrv2(tc, log)
+			olsrv2Originator := getOriginatorFromOlsrv2(log)
 			if olsrv2Originator != "" && olsrv2Originator != localOriginator {
 				log.info("originator corrected: %s -> %s", localOriginator, olsrv2Originator)
 				localOriginator = olsrv2Originator
@@ -1142,7 +980,7 @@ func mainLoop(tc *telnetClient, log *logger) {
 			}
 		}
 
-		nhdpData, err := queryNhdpJSON(tc, log)
+		nhdpData, err := queryNhdpJSON(log)
 		if err != nil || nhdpData == nil {
 			goto sleep
 		}
@@ -1161,7 +999,7 @@ func mainLoop(tc *telnetClient, log *logger) {
 					if getLocalIPForPeer(info.linkBindto) == "" {
 						log.info("REMOVE %s: peer %s not in local subnet (cross-level)",
 							originator, info.linkBindto)
-						removeTunnel(tun, tc, log)
+						removeTunnel(tun, log)
 						delete(knownTunnels, originator)
 						continue
 					}
@@ -1169,16 +1007,16 @@ func mainLoop(tc *telnetClient, log *logger) {
 					if tun.peerPhysicalIP != info.linkBindto {
 						log.info("peer %s IP changed: %s -> %s",
 							originator, tun.peerPhysicalIP, info.linkBindto)
-						removeTunnel(tun, tc, log)
+						removeTunnel(tun, log)
 						delete(knownTunnels, originator)
-						newTun := createTunnel(originator, info, localOriginator, tc, log)
+						newTun := createTunnel(originator, info, localOriginator, log)
 						if newTun != nil {
 							knownTunnels[originator] = newTun
 						}
 					}
 				} else {
 					// 新邻居
-					newTun := createTunnel(originator, info, localOriginator, tc, log)
+					newTun := createTunnel(originator, info, localOriginator, log)
 					if newTun != nil {
 						knownTunnels[originator] = newTun
 					}
@@ -1190,7 +1028,7 @@ func mainLoop(tc *telnetClient, log *logger) {
 				if _, exists := active[originator]; !exists {
 					tun.missCount++
 					if tun.missCount >= missCountLimit {
-						removeTunnel(tun, tc, log)
+						removeTunnel(tun, log)
 						delete(knownTunnels, originator)
 					}
 				}
@@ -1212,7 +1050,7 @@ func mainLoop(tc *telnetClient, log *logger) {
 
 cleanup:
 	log.info("cleaning up %d tunnel(s)...", len(knownTunnels))
-	cleanupAll(knownTunnels, tc, log)
+	cleanupAll(knownTunnels, log)
 	log.info("gre-meshd stopped")
 }
 
@@ -1220,14 +1058,14 @@ cleanup:
 // --once 单次运行
 // ============================================================
 
-func runOnce(tc *telnetClient, log *logger) {
-	localOriginator := getLocalOriginator(tc, log)
+func runOnce(log *logger) {
+	localOriginator := getLocalOriginator(log)
 	if localOriginator == "" {
 		fmt.Fprintln(os.Stderr, "ERROR: cannot determine local originator")
 		os.Exit(1)
 	}
 
-	nhdpData, err := queryNhdpJSON(tc, log)
+	nhdpData, err := queryNhdpJSON(log)
 	if err != nil || nhdpData == nil {
 		fmt.Fprintln(os.Stderr, "NHDP not available")
 		os.Exit(1)
@@ -1257,12 +1095,9 @@ func main() {
 		os.Exit(0)
 	}
 
-	tc := newTelnetClient(fmt.Sprintf("%s:%d", telnetHost, telnetPort))
-	defer tc.Close()
-
 	if *once {
 		log := noopLogger()
-		runOnce(tc, log)
+		runOnce(log)
 		return
 	}
 
@@ -1272,5 +1107,5 @@ func main() {
 		os.Exit(1)
 	}
 
-	mainLoop(tc, log)
+	mainLoop(log)
 }
