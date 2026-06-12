@@ -322,7 +322,16 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		if err == nil && nhdpData != nil {
 			metrics := parseLinkMetrics(nhdpData)
 			if bootstrapReady.IsZero() && (hasDHCPIP("eth1") || hasDHCPIP("eth2")) {
-				bootstrapReady = time.Now().Add(60 * time.Second)
+				hasEthSym := false
+				for _, m := range metrics {
+					if strings.HasPrefix(m.Iface, "eth") && m.Status == "symmetric" {
+						hasEthSym = true
+						break
+					}
+				}
+				if hasEthSym {
+					bootstrapReady = time.Now().Add(30 * time.Second)
+				}
 			}
 			if !bootstrapReady.IsZero() && time.Now().After(bootstrapReady) {
 				detector.Feed(metrics)
