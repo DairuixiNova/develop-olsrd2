@@ -279,9 +279,7 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 	if wapiMgr != nil {
 		cleanStaleIPsForBootstrap()
 		ensureCPERoutes()
-		connected := wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2)
-		if connected {
-			// InitialConnect 建立了连接, 锁定 120s 防 NHDP 收敛期误切换
+		if wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2) {
 			wapiMgr.LockInitial(120 * time.Second)
 		}
 	}
@@ -326,16 +324,7 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		if err == nil && nhdpData != nil {
 			metrics := parseLinkMetrics(nhdpData)
 			if bootstrapReady.IsZero() && (hasDHCPIP("eth1") || hasDHCPIP("eth2")) {
-				hasEthSym := false
-				for _, m := range metrics {
-					if strings.HasPrefix(m.Iface, "eth") && m.Status == "symmetric" {
-						hasEthSym = true
-						break
-					}
-				}
-				if hasEthSym {
-					bootstrapReady = time.Now().Add(30 * time.Second)
-				}
+				bootstrapReady = time.Now().Add(60 * time.Second)
 			}
 			if !bootstrapReady.IsZero() && time.Now().After(bootstrapReady) {
 				detector.Feed(metrics)

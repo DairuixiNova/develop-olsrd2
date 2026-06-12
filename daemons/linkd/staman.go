@@ -70,7 +70,7 @@ type wapiStaManager struct {
 	mu               sync.Mutex
 	running          bool
 	lockedSSID       string
-	initialLockUntil time.Time // InitialConnect 后锁定切换的截止时间
+	initialLockUntil time.Time
 	apCooldowns      map[string]map[string]time.Time // iface → bssid → cooldown 到期时间
 	cooldownDuration time.Duration
 }
@@ -159,41 +159,29 @@ func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) bool {
 		w.log.info("InitialConnect %s: 当前=%s DHCP=%v 目标=%s, 开始切换", iface, st.SSID, hasDHCP, ssid)
 		if err := w.ManualSwitch(iface, ssid, "", ""); err != nil {
 			w.log.warn("InitialConnect %s: 切换失败: %v", iface, err)
-			} else {
-				connected = true
-			} else {
-				connected = true
-	return connected
+		} else {
+			connected = true
+		}
+	}
 }
+return connected
 
-// LockInitial InitialConnect 后临时锁定, 防止 NHDP 收敛期误切换
+// LockInitial InitialConnect 后临时锁定切换, 防 NHDP 收敛期误触发
 func (w *wapiStaManager) LockInitial(d time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.initialLockUntil = time.Now().Add(d)
-	w.log.info("InitialLock: %v 内禁止自动切换", d)
 }
 
-// LockInitial InitialConnect 后临时锁定, 防止 NHDP 收敛期误切换: %v", iface, err)
-		}
-	}
-}
-
-// hasDHCPIP 检查接口是否有 DHCP 分配的 IP (非 bootstrap 192.168.71.x)
+// hasDHCPIP 检查接口是否有 routable IP (非 bootstrap 非 link-local)
 func hasDHCPIP(iface string) bool {
 	out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
 	if err != nil {
 		return false
 	}
-	// 有任何非 bootstrap 非 link-local 的 routable IP 即表示 WAPI 已就绪
-	re := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+)`)
-	for _, m := range re.FindAllStringSubmatch(string(out), -1) {
-		ip := m[1]
-		if !strings.HasPrefix(ip, "192.168.71.") && !strings.HasPrefix(ip, "169.254.") {
-			return true
-		}
-	}
-	return false
+	// 有 dynamic 标记且非 192.168.71.x 的 IP 才算 DHCP 成功
+	return strings.Contains(string(out), "dynamic") &&
+		!strings.Contains(string(out), "192.168.71.230")
 }
 
 // ============================================================
@@ -202,7 +190,6 @@ func hasDHCPIP(iface string) bool {
 
 func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 	w.mu.Lock()
-	// InitialLock 期间禁止自动切换 (NHDP 收敛期)
 	if time.Now().Before(w.initialLockUntil) {
 		w.mu.Unlock()
 		return nil
