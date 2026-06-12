@@ -275,13 +275,13 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		log.info("STA Manager: STUB (未配置 WAPI 密码)")
 	}
 
-	// 冷启动: 清旧 IP, 确保 CPE 可达, 自动连接初始 AP
+	// 冷启动: 确保 CPE 可达, 自动连接初始 AP
 	if wapiMgr != nil {
-		cleanStaleIPsForBootstrap()
 		ensureCPERoutes()
-		if wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2) {
-				wapiMgr.LockInitial(120 * time.Second)
-			}
+		wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2)
+		if cfg.StaInitialEth1 != "" || cfg.StaInitialEth2 != "" {
+			wapiMgr.LockInitial(120 * time.Second)
+		}
 	}
 	// 启动调试控制台
 	if cfg.DebugPort > 0 && wapiMgr != nil {

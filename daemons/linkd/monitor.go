@@ -65,10 +65,8 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 
 	d.mu.Lock()
 
-	// 按接口聚合: 同一接口多个邻居时, 全部健康(symmetric+missed=0)才不劣化
-	// cursor 每周期只前进 1 格, 防止多邻居覆盖导致窗口快速填满
-	ifaceDegraded := make(map[string]int)
-
+	// 每个邻居独立滑动窗口, key=iface:originator
+	// 多邻居自然稀释误报: 各窗口独立填充, 不会互相污染
 	for _, m := range metrics {
 		iface := m.Iface
 
@@ -77,38 +75,38 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 			continue
 		}
 
-		// 任一邻居不健康, 该接口标记为劣化
+		// 每个邻居用 iface:originator 做独立窗口 key
+		key := iface + ":" + m.Originator
+		if _, exists := d.windows[key]; !exists {
+			d.windows[key] = &[windowSize]int{}
+			d.cursors[key] = 0
+			d.filled[key] = false
+		}
+
+		buf := d.windows[key]
+		cur := d.cursors[key]
+
+		degraded := 0
 		if m.MissedHello >= missedHelloThreshold || m.Status != "symmetric" {
-			ifaceDegraded[iface] = 1
+			degraded = 1
 		}
-	}
-
-	for iface, degraded := range ifaceDegraded {
-		if _, exists := d.windows[iface]; !exists {
-			d.windows[iface] = &[windowSize]int{}
-			d.cursors[iface] = 0
-			d.filled[iface] = false
-		}
-
-		buf := d.windows[iface]
-		cur := d.cursors[iface]
 
 		buf[cur] = degraded
-		d.cursors[iface] = (cur + 1) % windowSize
-		if d.cursors[iface] == 0 {
-			d.filled[iface] = true
+		d.cursors[key] = (cur + 1) % windowSize
+		if d.cursors[key] == 0 {
+			d.filled[key] = true
 		}
-		if !d.filled[iface] {
+		if !d.filled[key] {
 			continue
 		}
 
 		if d.hasConsecutiveHits(buf) {
-			d.log.warn("链路劣化检测: iface=%s 连续%d次",
-				iface, consecutiveHit)
+			d.log.warn("链路劣化检测: iface=%s neighbor=%s 连续%d次",
+				iface, m.Originator, consecutiveHit)
 			actions = append(actions, switchAction{iface: iface})
-			delete(d.windows, iface)
-			delete(d.cursors, iface)
-			delete(d.filled, iface)
+			delete(d.windows, key)
+			delete(d.cursors, key)
+			delete(d.filled, key)
 		}
 	}
 	d.mu.Unlock()

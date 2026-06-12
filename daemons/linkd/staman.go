@@ -431,35 +431,15 @@ func cleanStaleSubnetIPs(iface string) {
 		return
 	}
 
-	re := regexp.MustCompile(`inet\s+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+)`)
-	lines := strings.Split(string(out), "\n")
-	for _, line := range lines {
-		if strings.Contains(line, "192.168.71.") {
-			continue
-		}
-		m := re.FindStringSubmatch(line)
-		if m != nil {
-			ip := m[1]
-			exec.Command("ip", "addr", "del", ip, "dev", iface).Run()
-		}
+	// 只清理下行子网旧 IP (10.0.x.x), 保留 WAPI (192.168.10.x) 和 CPE (192.168.71.x)
+	// 不阻塞等 DHCP，ensureCPERoutes 在主循环中管理 IP 生命周期
+	re := regexp.MustCompile(`inet\s+(10\.\d+\.\d+\.\d+/[0-9]+)`)
+	for _, m := range re.FindAllStringSubmatch(string(out), -1) {
+		exec.Command("ip", "addr", "del", m[1], "dev", iface).Run()
 	}
-
-	// 用 udhcpc 获取新 DHCP lease (dhcpcd 在 CPE 管理 IP 存在时报错)
-	exec.Command("udhcpc", "-i", iface, "-t", "5", "-n").Run()
-
-	// 确保 CPE 管理路由存在 (纯路由, 内核自动用接口主 IP 做 ARP)
-	ensureCPERoutes()
 }
 
 // cleanStaleIPsForBootstrap 冷启动前清空 eth1/eth2 上全部 IP
-// WAPI IP + bootstrap IP 共存时内核路由异常, CPE 不可达
-// 全部删除后由 ensureCPERoutes 单独重建 bootstrap IP
-func cleanStaleIPsForBootstrap() {
-	for _, iface := range []string{"eth1", "eth2"} {
-		exec.Command("ip", "addr", "flush", "dev", iface).Run()
-	}
-}
-
 // ensureCPERoutes 确保 CPE 管理路由 + bootstrap IP 生命周期管理
 // eth1 → 192.168.71.231, eth2 → 192.168.71.232
 // 切换 AP 或 udhcpc 后路由可能丢失, 每次主循环都检查修复
@@ -764,9 +744,6 @@ func (w *wapiStaManager) switchToSSID(client *WapiClient, iface, ssid, encryptio
 	if err != nil {
 		return fmt.Errorf("等待连接超时: %w", err)
 	}
-
-	// 清理链路切换后残留的旧子网静态 IP
-	cleanStaleSubnetIPs(iface)
 
 	w.log.info("手动切换成功: → %s (bssid=%s, rssi=%s, rate=%sMbps)",
 		ssid, newStatus.BSSID, newStatus.RSSI, newStatus.BitRate)
