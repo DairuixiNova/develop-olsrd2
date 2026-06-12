@@ -163,8 +163,7 @@ func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) bool {
 			connected = true
 		}
 	}
-}
-return connected
+	return connected
 }
 
 // LockInitial InitialConnect 后临时锁定切换, 防 NHDP 收敛期误触发
@@ -174,7 +173,7 @@ func (w *wapiStaManager) LockInitial(d time.Duration) {
 	w.initialLockUntil = time.Now().Add(d)
 }
 
-// hasDHCPIP 检查接口是否有 routable IP (非 bootstrap 非 link-local)
+// hasDHCPIP 检查接口是否有 DHCP 分配的 IP (非 bootstrap 192.168.71.x)
 func hasDHCPIP(iface string) bool {
 	out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
 	if err != nil {

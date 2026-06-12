@@ -280,8 +280,8 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		cleanStaleIPsForBootstrap()
 		ensureCPERoutes()
 		if wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2) {
-			wapiMgr.LockInitial(120 * time.Second)
-		}
+				wapiMgr.LockInitial(120 * time.Second)
+			}
 	}
 	// 启动调试控制台
 	if cfg.DebugPort > 0 && wapiMgr != nil {
