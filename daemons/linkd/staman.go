@@ -352,18 +352,17 @@ func (w *wapiStaManager) tryConnect(client *WapiClient, ap ScanResult) (*StaStat
 }
 
 // cleanStaleSubnetIPs 切换后清所有非 CPE 管理的 IP (含 DHCP/static/169.254)
-// 然后 udhcpc 重新获取 lease, 仅保留 192.168.71.x
+// 然后 udhcpc 重新获取 lease, 最后确保 CPE 管理路由存在
+// 注意: 不使用 CPE 管理 IP (192.168.71.230), 纯路由方式避免污染 eth 口主 IP
 func cleanStaleSubnetIPs(iface string) {
 	out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
 	if err != nil {
 		return
 	}
 
-	// 匹配: inet 10.0.0.120/24 ... (全清 static+DHCP+169.254, 仅保留 CPE 管理)
 	re := regexp.MustCompile(`inet\s+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+)`)
 	lines := strings.Split(string(out), "\n")
 	for _, line := range lines {
-		// 跳过 CPE 管理 IP. 其余全清(切换后旧 DHCP/static/169.254 都删)
 		if strings.Contains(line, "192.168.71.") {
 			continue
 		}
@@ -377,13 +376,36 @@ func cleanStaleSubnetIPs(iface string) {
 	// 用 udhcpc 获取新 DHCP lease (dhcpcd 在 CPE 管理 IP 存在时报错)
 	exec.Command("udhcpc", "-i", iface, "-t", "5", "-n").Run()
 
-	// udhcpc 脚本可能清除 CPE 管理 IP 和路由, 重建
-	cpeIP := "192.168.71.231"
-	if iface == "eth2" {
-		cpeIP = "192.168.71.232"
+	// 确保 CPE 管理路由存在 (纯路由, 内核自动用接口主 IP 做 ARP)
+	ensureCPERoutes()
+}
+
+// ensureCPERoutes 确保 CPE 管理路由存在, 同时清理旧的 CPE 管理 IP
+// eth1 → 192.168.71.231, eth2 → 192.168.71.232
+// 切换 AP 或 udhcpc 后路由可能丢失, 每次主循环都检查修复
+func ensureCPERoutes() {
+	// 清理旧的 CPE 管理 IP (192.168.71.230), 它会污染 eth 口主 IP 导致组播源地址错误
+	cpeMgmtRe := regexp.MustCompile(`inet\s+192\.168\.71\.230`)
+	for _, iface := range []string{"eth1", "eth2"} {
+		out, _ := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
+		if cpeMgmtRe.Match(out) {
+			exec.Command("ip", "addr", "del", "192.168.71.230/32", "dev", iface).Run()
+		}
 	}
-	exec.Command("ip", "addr", "replace", "192.168.71.230/32", "dev", iface).Run()
-	exec.Command("ip", "route", "replace", cpeIP+"/32", "dev", iface, "src", "192.168.71.230").Run()
+
+	cpeRoutes := map[string]string{
+		"eth1": "192.168.71.231",
+		"eth2": "192.168.71.232",
+	}
+	for iface, cpeIP := range cpeRoutes {
+		// 检查 eth 口是否 up, 未 up 则跳过 (该口不可用)
+		out, err := exec.Command("ip", "link", "show", "dev", iface).Output()
+		if err != nil || !strings.Contains(string(out), "UP") {
+			continue
+		}
+		// replace 确保路由存在, 已存在则无操作
+		exec.Command("ip", "route", "replace", cpeIP+"/32", "dev", iface).Run()
+	}
 }
 
 // removeLinkLocalIPs 删除所有接口上的 169.254.x.x link-local 地址

@@ -280,6 +280,8 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 
 		// 持续清理 169.254 link-local IP (导致路由走错接口)
 		removeLinkLocalIPs()
+		// 确保 CPE 管理路由存在 (切换 AP 后可能丢失)
+		ensureCPERoutes()
 
 		nhdpData, err := queryNhdpJSON(log)
 		if err == nil && nhdpData != nil {

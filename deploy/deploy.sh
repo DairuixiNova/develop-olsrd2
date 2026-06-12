@@ -632,24 +632,22 @@ deploy_linkd() {
     say "linkd 部署完成"
 }
 
-# ---- 配置 WAPI CPE 管理 IP ----
+# ---- 配置 WAPI CPE 管理路由 ----
 # 节点通过 STA 口访问本机的 WAPI CPE 管理页面
-# 所有节点使用相同的管理 IP (/32 不 ARP), CPE IP 按接口区分
+# 使用纯路由方式 (不绑管理 IP, 避免污染 eth 口主 IP 影响组播源地址)
 #   eth1 → 192.168.71.231
 #   eth2 → 192.168.71.232 (仅 L3 双上行)
-#   本地  → 192.168.71.230 (开发调试)
 configure_wapi_mgmt() {
     [ "$MODE" = "node" ] || return 0
 
-    local mgmt_ip="192.168.71.230"
     local cpe_eth1="192.168.71.231"
     local cpe_eth2="192.168.71.232"
 
-    say "配置 WAPI CPE 管理 IP: $mgmt_ip/32 → eth1:$cpe_eth1 eth2:$cpe_eth2"
+    say "配置 WAPI CPE 管理路由: eth1→$cpe_eth1 eth2→$cpe_eth2"
 
     do_ssh "
         # --- 清理残留 IP (含 DHCP, 同子网多个 IP 会导致路由问题) ---
-        # 仅保留 CPE 管理 IP, 其余全清
+        # 清除非 CPE 的 IP, 仅保留 DHCP 获取的 IP
         for iface in eth1 eth2; do
             ip addr show \$iface 2>/dev/null | grep 'inet ' | awk '{print \$2}' \
             | while read ip; do
@@ -679,25 +677,22 @@ configure_wapi_mgmt() {
             done
         done
 
-        # --- 清理旧的 WAPI 管理 IP/路由 (防止多次部署残留) ---
-        ip addr show eth1 | grep 'inet ' | awk '{print \$2}' | grep '192.168.71.' \
+        # --- 清理旧的 WAPI 管理 IP (防止多次部署残留) ---
+        ip addr show eth1 | grep 'inet ' | grep -o '192\.168\.71\.[0-9]*/[0-9]*' \
             | while read old; do ip addr del \$old dev eth1 2>/dev/null || true; done
         ip route | grep '192.168.71.' | awk '{print \$1}' \
             | while read old; do ip route del \$old dev eth1 2>/dev/null || true; done
-        ip addr show eth2 | grep 'inet ' | awk '{print \$2}' | grep '192.168.71.' \
+        ip addr show eth2 | grep 'inet ' | grep -o '192\.168\.71\.[0-9]*/[0-9]*' \
             | while read old; do ip addr del \$old dev eth2 2>/dev/null || true; done
         ip route | grep '192.168.71.' | awk '{print \$1}' \
             | while read old; do ip route del \$old dev eth2 2>/dev/null || true; done
 
-        # --- 配置新的管理 IP 和路由 ---
+        # --- 配置 CPE 管理路由 (纯路由, 不绑管理 IP) ---
         # CPE 管理流量不能走 MASQUERADE, 否则源 IP 被改导致 CPE 不响应
         iptables -t nat -I POSTROUTING 1 -d 192.168.71.0/24 -j ACCEPT 2>/dev/null || true
-        # 双口均用 /32 (ip addr replace 不会因已存在而报错)
-        ip addr replace ${mgmt_ip}/32 dev eth1
-        ip addr replace ${mgmt_ip}/32 dev eth2
-        # 显式 /32 路由, 各口到达各自 CPE
-        ip route replace ${cpe_eth1}/32 dev eth1 src ${mgmt_ip}
-        ip route replace ${cpe_eth2}/32 dev eth2 src ${mgmt_ip}
+        # 纯 /32 路由, 内核自动用接口主 IP 做 ARP 源地址
+        ip route replace ${cpe_eth1}/32 dev eth1
+        ip route replace ${cpe_eth2}/32 dev eth2
     "
 }
 
