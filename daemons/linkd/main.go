@@ -293,9 +293,8 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 
 	detector := NewDegradationDetector(staMgr, log)
 
-	// 初始化完成标志: DHCP IP 就绪后才启用劣化检测
-	// 防止 NHDP 收敛期间的 status=heard 误触发切换
-	bootstrapDone := false
+	// DHCP 就绪后等 60s NHDP 收敛, 期间禁用劣化检测
+	var bootstrapReady time.Time
 
 	done := make(chan struct{})
 	go func() {
@@ -322,10 +321,10 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		nhdpData, err := queryNhdpJSON(log)
 		if err == nil && nhdpData != nil {
 			metrics := parseLinkMetrics(nhdpData)
-			if !bootstrapDone {
-				bootstrapDone = hasDHCPIP("eth1") || hasDHCPIP("eth2")
+			if bootstrapReady.IsZero() && (hasDHCPIP("eth1") || hasDHCPIP("eth2")) {
+				bootstrapReady = time.Now().Add(60 * time.Second)
 			}
-			if bootstrapDone {
+			if !bootstrapReady.IsZero() && time.Now().After(bootstrapReady) {
 				detector.Feed(metrics)
 			}
 		}
