@@ -376,10 +376,23 @@ build_binary() {
     say "二进制: $BIN_PATH ($(du -h "$BIN_PATH" | cut -f1))"
 }
 
+# 检查二进制是否比源码新, 是则跳过编译
+_go_fresh() {
+    local bin="$1" src_dir="$2"
+    [ -f "$bin" ] || return 1
+    local newest_src
+    newest_src=$(find "$src_dir" -name '*.go' -type f -newer "$bin" 2>/dev/null | head -1)
+    [ -z "$newest_src" ]
+}
+
 build_gre_meshd() {
     local gre_meshd_bin="$OUTPUT_DIR/gre-meshd"
     local gre_meshd_src="$PROJECT_DIR/daemons/gre-meshd"
 
+    if _go_fresh "$gre_meshd_bin" "$gre_meshd_src"; then
+        say "gre-meshd: 源码未变, 跳过编译 ($(du -h "$gre_meshd_bin" | cut -f1))"
+        return 0
+    fi
     say "编译 gre-meshd (Go)..."
     local goos="" goarch="" goarm=""
     case "$BUILD_PLATFORM" in
@@ -458,11 +471,18 @@ remove_auto_start() {
 
 deploy_files() {
     say "创建远程目录..."
-    do_ssh "mkdir -p $REMOTE_TMP /etc/olsrd2 && chmod 777 $REMOTE_TMP 2>/dev/null"
+    do_ssh "mkdir -p $REMOTE_TMP /tmp /etc/olsrd2 && chmod 777 $REMOTE_TMP 2>/dev/null"
 
-    say "上传文件..."
-    do_scp "$BIN_PATH" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2"
-    do_scp "$CONFIG_FILE" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2.conf"
+    say "上传文件 (并行)..."
+    # 并行推送 3 个二进制文件
+    do_scp "$BIN_PATH" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2" &
+    do_scp "$CONFIG_FILE" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2.conf" &
+    # gre-meshd 和 linkd 也并行推到 /tmp (后续 deploy 步骤直接 cp)
+    local gre_meshd_bin="$OUTPUT_DIR/gre-meshd"
+    local linkd_bin="$OUTPUT_DIR/linkd"
+    [ -f "$gre_meshd_bin" ] && do_scp "$gre_meshd_bin" "${TARGET_USER}@${TARGET_IP}:/tmp/gre-meshd" &
+    [ -f "$linkd_bin" ] && do_scp "$linkd_bin" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd" &
+    wait
 
     say "备份并安装..."
     do_ssh "
@@ -525,7 +545,7 @@ deploy_gre_meshd() {
     local gre_meshd_service="$PROJECT_DIR/daemons/gre-meshd/gre-meshd.service"
 
     say "部署 gre-meshd..."
-    do_scp "$gre_meshd_bin" "${TARGET_USER}@${TARGET_IP}:/tmp/gre-meshd"
+    # gre-meshd 二进制已在 deploy_files 阶段并行推送到 /tmp
     if [ -f "$gre_meshd_service" ]; then
         do_scp "$gre_meshd_service" "${TARGET_USER}@${TARGET_IP}:/tmp/gre-meshd.service" || true
     fi
@@ -561,6 +581,10 @@ build_linkd() {
 
     [ -f "$linkd_src/main.go" ] || return 0
 
+    if _go_fresh "$linkd_bin" "$linkd_src"; then
+        say "linkd: 源码未变, 跳过编译 ($(du -h "$linkd_bin" | cut -f1))"
+        return 0
+    fi
     say "编译 linkd (Go)..."
     local goos="" goarch="" goarm=""
     case "$BUILD_PLATFORM" in
@@ -599,7 +623,7 @@ deploy_linkd() {
     [ -f "$linkd_bin" ] || return 0
 
     say "部署 linkd..."
-    do_scp "$linkd_bin" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd"
+    # linkd 二进制已在 deploy_files 阶段并行推送到 /tmp
     if [ -f "$linkd_conf" ]; then
         do_scp "$linkd_conf" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd.conf" || true
     fi
@@ -647,6 +671,25 @@ deploy_linkd() {
 # 使用纯路由方式 (不绑管理 IP, 避免污染 eth 口主 IP 影响组播源地址)
 #   eth1 → 192.168.71.231
 #   eth2 → 192.168.71.232 (仅 L3 双上行)
+# ---- 等 linkd InitialConnect 建立 WAPI ----
+wait_wapi_ready() {
+    [ "$MODE" = "node" ] || return 0
+    # 如果没有传入 initial SSID, 不等待
+    [ -z "$LINKD_EXTRA_FLAGS" ] && return 0
+
+    say "等待 linkd InitialConnect 建立 WAPI 连接 (最多 30s)..."
+    do_ssh "
+        for i in \$(seq 1 30); do
+            if ip addr show eth1 2>/dev/null | grep -q 'dynamic'; then
+                echo '  eth1 DHCP OK (linkd InitialConnect 成功)'
+                exit 0
+            fi
+            sleep 1
+        done
+        echo '  WARNING: 30s 内未获取 WAPI IP, 可能需手动检查'
+    "
+}
+
 configure_wapi_mgmt() {
     [ "$MODE" = "node" ] || return 0
 
@@ -678,7 +721,7 @@ configure_wapi_mgmt() {
         sleep 1
         dhcpcd
         for iface in eth1 eth2; do
-            for i in \$(seq 1 15); do
+            for i in \$(seq 1 3); do
                 if ip addr show \$iface 2>/dev/null | grep -q 'dynamic'; then
                     echo \"  \$iface DHCP OK\"
                     break
@@ -744,9 +787,10 @@ main() {
     deploy_files
     configure_downlink
     start_service
-    configure_wapi_mgmt
+    configure_wapi_mgmt   # 路由+防火墙 (不等待 DHCP)
     deploy_gre_meshd
-    deploy_linkd
+    deploy_linkd           # linkd InitialConnect 自动建立 WAPI
+    wait_wapi_ready        # 短等 WAPI 就绪 (DHCP 由 linkd 触发)
     save_subnet
 
     echo ""
