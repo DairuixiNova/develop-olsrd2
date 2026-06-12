@@ -435,21 +435,12 @@ func cleanStaleSubnetIPs(iface string) {
 	ensureCPERoutes()
 }
 
-// cleanStaleIPsForBootstrap 冷启动前清理 eth1/eth2 上的旧 IP
-// 防止旧 DHCP/static IP 干扰 CPE 通信和 NHDP
+// cleanStaleIPsForBootstrap 冷启动前清空 eth1/eth2 上全部 IP
+// WAPI IP + bootstrap IP 共存时内核路由异常, CPE 不可达
+// 全部删除后由 ensureCPERoutes 单独重建 bootstrap IP
 func cleanStaleIPsForBootstrap() {
-	re := regexp.MustCompile(`inet\s+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+)`)
 	for _, iface := range []string{"eth1", "eth2"} {
-		out, _ := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
-		// 只保留 192.168.71.x, 其余全部清除
-		for _, line := range strings.Split(string(out), "\n") {
-			if strings.Contains(line, "192.168.71.") {
-				continue
-			}
-			if m := re.FindStringSubmatch(line); m != nil {
-				exec.Command("ip", "addr", "del", m[1], "dev", iface).Run()
-			}
-		}
+		exec.Command("ip", "addr", "flush", "dev", iface).Run()
 	}
 }
 
