@@ -180,6 +180,14 @@ func loadConfig(path string, log *logger) *linkdConfig {
 }
 
 // ============================================================
+// HTTP 客户端 (每次新建连接, 不使用 keep-alive)
+// ============================================================
+
+var httpClient = &http.Client{
+	Transport: &http.Transport{DisableKeepAlives: true},
+}
+
+// ============================================================
 // NHDP JSON 查询 (缓存优先, HTTP 回退)
 // ============================================================
 
@@ -196,7 +204,7 @@ func queryNhdpJSON(log *logger) (map[string]interface{}, error) {
 	}
 
 	// 回退: 直接 HTTP 查询 (gre-meshd 未运行时)
-	resp, err := http.Get("http://127.0.0.1:1980/telnet/nhdpinfo%20json%20link")
+	resp, err := httpClient.Get("http://127.0.0.1:1980/telnet/nhdpinfo%20json%20link")
 	if err != nil {
 		log.warn("NHDP query failed: %v", err)
 		return nil, err

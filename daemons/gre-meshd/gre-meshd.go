@@ -119,13 +119,17 @@ type tunnelInfo struct {
 }
 
 // ============================================================
-// Telnet 客户端 (持久 TCP 连接)
+// HTTP 客户端 (每次新建连接, 不使用 keep-alive)
 // ============================================================
+
+var httpClient = &http.Client{
+	Transport: &http.Transport{DisableKeepAlives: true},
+}
 
 // httpCommand 向 olsrd2 HTTP server 发送 telnet 命令并返回响应
 // cmd 格式如 "nhdpinfo json link", 内部做 URL 编码
 func httpCommand(cmd string) (string, error) {
-	resp, err := http.Get(httpBase + strings.ReplaceAll(cmd, " ", "%20"))
+	resp, err := httpClient.Get(httpBase + strings.ReplaceAll(cmd, " ", "%20"))
 	if err != nil {
 		return "", err
 	}

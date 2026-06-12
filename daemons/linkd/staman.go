@@ -9,7 +9,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -425,7 +424,7 @@ func removeLinkLocalIPs() {
 
 // queryDistance 查本节点到 GW 的路径跳数 (domain_path_hops)
 func (w *wapiStaManager) queryDistance(iface string) int {
-	resp, err := http.Get("http://127.0.0.1:1980/telnet/olsrv2info%20json%20route")
+	resp, err := httpClient.Get("http://127.0.0.1:1980/telnet/olsrv2info%20json%20route")
 	if err != nil {
 		return -1
 	}
