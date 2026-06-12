@@ -620,7 +620,7 @@ deploy_linkd() {
         grep wapi_url /etc/linkd.conf 2>/dev/null
 
         # 启动 linkd (trap HUP 防 adb shell 退出时被杀)
-        trap '' HUP; /usr/sbin/linkd --debug --conf /etc/linkd.conf > /var/log/linkd.log 2>&1 < /dev/null &
+        trap '' HUP; /usr/sbin/linkd --debug --conf /etc/linkd.conf ${LINKD_EXTRA_FLAGS} > /var/log/linkd.log 2>&1 < /dev/null &
         sleep 2
         LINKDPID=\$(pidof linkd 2>/dev/null)
         if [ -n \"\$LINKDPID\" ]; then
@@ -666,10 +666,6 @@ configure_wapi_mgmt() {
         killall dhcpcd 2>/dev/null || true
         rm -f /var/lib/dhcpcd/*.lease 2>/dev/null || true
         sleep 1
-        # 临时 bootstrap IP: eth1 无 IP 时内核无法发包到 CPE
-        # DHCP 拿到 WAPI IP 后立即删除, 避免污染组播源地址
-        ip addr replace 192.168.71.230/32 dev eth1
-        ip addr replace 192.168.71.230/32 dev eth2
         dhcpcd
         for iface in eth1 eth2; do
             for i in \$(seq 1 15); do

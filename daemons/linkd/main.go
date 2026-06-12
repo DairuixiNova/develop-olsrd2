@@ -92,17 +92,19 @@ func noopLogger() *logger {
 
 // linkdConfig 链接监控配置
 type linkdConfig struct {
-	WapiURL       string
-	WapiURLEth2   string // eth2 的 CPE (L3 双上行), 空则不启用
-	WapiUsername  string
-	WapiPassword  string
-	StaBand       string
-	StaEncryption string
-	StaKey        string
-	PreferredSSID string
-	MinRSSI       int
+	WapiURL        string
+	WapiURLEth2    string // eth2 的 CPE (L3 双上行), 空则不启用
+	WapiUsername   string
+	WapiPassword   string
+	StaBand        string
+	StaEncryption  string
+	StaKey         string
+	PreferredSSID  string
+	StaInitialEth1 string // eth1 冷启动初始 AP (deploy.sh 传入)
+	StaInitialEth2 string // eth2 冷启动初始 AP (仅 L3)
+	MinRSSI        int
 	ConnectTimeout int
-	DebugPort     int
+	DebugPort      int
 }
 
 // defaultConfig 返回带默认值的配置
@@ -162,6 +164,10 @@ func loadConfig(path string, log *logger) *linkdConfig {
 			cfg.StaKey = val
 		case "sta_preferred_ssid":
 			cfg.PreferredSSID = val
+		case "sta_initial_ssid":
+			cfg.StaInitialEth1 = val
+		case "sta_initial_ssid_eth2":
+			cfg.StaInitialEth2 = val
 		case "sta_min_rssi":
 			if v, err := strconv.Atoi(val); err == nil {
 				cfg.MinRSSI = v
@@ -269,6 +275,11 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		log.info("STA Manager: STUB (未配置 WAPI 密码)")
 	}
 
+	// 冷启动: 确保 CPE 可达 + 自动连接初始 AP
+	if wapiMgr != nil {
+		ensureCPERoutes()
+		wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2)
+	}
 	// 启动调试控制台
 	if cfg.DebugPort > 0 && wapiMgr != nil {
 		dc, err := startDebugConsole(cfg.DebugPort, wapiMgr, log)
@@ -332,6 +343,8 @@ func main() {
 	confPath := flag.String("conf", defaultConf, "配置文件路径")
 	wapiPass := flag.String("wapi-pass", "", "WAPI 密码 (覆盖配置文件)")
 	debugPort := flag.Int("debug-port", 0, "调试控制台端口 (0=禁用, 如 2010)")
+	staInitEth1 := flag.String("sta-initial-eth1", "", "eth1 冷启动初始 AP (覆盖配置文件)")
+	staInitEth2 := flag.String("sta-initial-eth2", "", "eth2 冷启动初始 AP (仅 L3, 覆盖配置文件)")
 	flag.Parse()
 
 	if *once {
@@ -352,6 +365,12 @@ func main() {
 	}
 	if *debugPort > 0 {
 		cfg.DebugPort = *debugPort
+		if *staInitEth1 != "" {
+			cfg.StaInitialEth1 = *staInitEth1
+		}
+		if *staInitEth2 != "" {
+			cfg.StaInitialEth2 = *staInitEth2
+		}
 	}
 
 	mainLoop(log, cfg)

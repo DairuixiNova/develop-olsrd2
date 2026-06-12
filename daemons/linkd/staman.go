@@ -9,12 +9,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"os/exec"
-	"regexp"
 	"time"
 )
 
@@ -114,6 +114,44 @@ func (w *wapiStaManager) clientFor(iface string) *WapiClient {
 // HasEth2 是否配置了 eth2 CPE
 func (w *wapiStaManager) HasEth2() bool {
 	return w.clientEth2 != nil
+}
+
+// ============================================================
+// ============================================================
+// InitialConnect (冷启动初始连接)
+// ============================================================
+
+// InitialConnect 冷启动时自动连接到指定的初始 AP
+// 空字符串表示该接口不需要初始连接
+func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) {
+	initMap := map[string]string{"eth1": ssidEth1, "eth2": ssidEth2}
+	for iface, ssid := range initMap {
+		if ssid == "" {
+			continue
+		}
+		client := w.clientFor(iface)
+		if client == nil {
+			continue
+		}
+		if err := client.Login(); err != nil {
+			w.log.warn("InitialConnect %s: CPE 不可达, 跳过", iface)
+			continue
+		}
+		st, err := client.GetStatus()
+		client.Logout()
+		if err != nil {
+			w.log.warn("InitialConnect %s: 获取状态失败: %v", iface, err)
+			continue
+		}
+		if st.Mode == "Client" && st.SSID == ssid {
+			w.log.info("InitialConnect %s: 已连接 %s, 跳过", iface, ssid)
+			continue
+		}
+		w.log.info("InitialConnect %s: 当前=%s, 目标=%s, 开始切换", iface, st.SSID, ssid)
+		if err := w.ManualSwitch(iface, ssid, "", ""); err != nil {
+			w.log.warn("InitialConnect %s: 切换失败: %v", iface, err)
+		}
+	}
 }
 
 // ============================================================
@@ -379,40 +417,50 @@ func cleanStaleSubnetIPs(iface string) {
 	ensureCPERoutes()
 }
 
-// ensureCPERoutes 确保 CPE 管理路由存在, 同时清理旧的 CPE 管理 IP
+// ensureCPERoutes 确保 CPE 管理路由 + bootstrap IP 生命周期管理
 // eth1 → 192.168.71.231, eth2 → 192.168.71.232
 // 切换 AP 或 udhcpc 后路由可能丢失, 每次主循环都检查修复
 func ensureCPERoutes() {
-	// 清理旧的 CPE 管理 IP (192.168.71.230), 它会污染 eth 口主 IP 导致组播源地址错误
 	cpeMgmtRe := regexp.MustCompile(`inet\s+192\.168\.71\.230`)
-	for _, iface := range []string{"eth1", "eth2"} {
-		out, _ := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
-		if cpeMgmtRe.Match(out) && strings.Contains(string(out), "dynamic") {
-			exec.Command("ip", "addr", "del", "192.168.71.230/32", "dev", iface).Run()
-		}
-	}
+	hasRealIP := regexp.MustCompile(`inet\s+((?!192\.168\.71\.|169\.254\.)\d+\.\d+\.\d+\.\d+)`)
 
 	cpeRoutes := map[string]string{
 		"eth1": "192.168.71.231",
 		"eth2": "192.168.71.232",
 	}
 	for iface, cpeIP := range cpeRoutes {
-		// 检查 eth 口是否 up, 未 up 则跳过 (该口不可用)
-		out, err := exec.Command("ip", "link", "show", "dev", iface).Output()
-		if err != nil || !strings.Contains(string(out), "UP") {
+		out, _ := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
+		outStr := string(out)
+
+		// 检查 eth 口是否 up, 未 up 则跳过
+		linkOut, err := exec.Command("ip", "link", "show", "dev", iface).Output()
+		if err != nil || !strings.Contains(string(linkOut), "UP") {
 			continue
 		}
-		// replace 确保路由存在, 已存在则无操作
+
+		// replace 确保路由存在
 		exec.Command("ip", "route", "replace", cpeIP+"/32", "dev", iface).Run()
+
+		hasCPERoute := strings.Contains(outStr, cpeIP)
+		hasDynamic := strings.Contains(outStr, "dynamic")
+		hasMgmtIP := cpeMgmtRe.Match(out)
+
+		if hasDynamic && hasMgmtIP {
+			// WAPI IP 就绪: 删除 bootstrap IP (避免污染组播源地址)
+			exec.Command("ip", "addr", "del", "192.168.71.230/32", "dev", iface).Run()
+		} else if !hasRealIP.Match(out) && hasCPERoute && !hasMgmtIP {
+			// 无任何可用 IP: 添加 bootstrap IP 使 CPE 可达
+			exec.Command("ip", "addr", "add", "192.168.71.230/32", "dev", iface).Run()
+		}
 	}
 
-		// 防护: 禁止 192.168.71.x 通过 GRE 隧道访问 (防止跨节点 CPE 控制)
-		if err := exec.Command("iptables", "-C", "FORWARD", "-d", "192.168.71.0/24", "-j", "DROP").Run(); err != nil {
-			exec.Command("iptables", "-I", "FORWARD", "-d", "192.168.71.0/24", "-j", "DROP").Run()
-		}
-		if err := exec.Command("iptables", "-C", "OUTPUT", "-d", "192.168.71.0/24", "-o", "tgre+", "-j", "DROP").Run(); err != nil {
-			exec.Command("iptables", "-I", "OUTPUT", "-d", "192.168.71.0/24", "-o", "tgre+", "-j", "DROP").Run()
-		}
+	// 防护: 禁止 192.168.71.x 通过 GRE 隧道访问 (防止跨节点 CPE 控制)
+	if err := exec.Command("iptables", "-C", "FORWARD", "-d", "192.168.71.0/24", "-j", "DROP").Run(); err != nil {
+		exec.Command("iptables", "-I", "FORWARD", "-d", "192.168.71.0/24", "-j", "DROP").Run()
+	}
+	if err := exec.Command("iptables", "-C", "OUTPUT", "-d", "192.168.71.0/24", "-o", "tgre+", "-j", "DROP").Run(); err != nil {
+		exec.Command("iptables", "-I", "OUTPUT", "-d", "192.168.71.0/24", "-o", "tgre+", "-j", "DROP").Run()
+	}
 }
 
 // removeLinkLocalIPs 删除所有接口上的 169.254.x.x link-local 地址
