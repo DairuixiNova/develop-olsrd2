@@ -167,8 +167,15 @@ func hasDHCPIP(iface string) bool {
 	if err != nil {
 		return false
 	}
-	// 有 dynamic 标记即表示 DHCP 已成功获取 WAPI IP
-	return strings.Contains(string(out), "dynamic")
+	// 有任何非 bootstrap 非 link-local 的 routable IP 即表示 WAPI 已就绪
+	re := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+)`)
+	for _, m := range re.FindAllStringSubmatch(string(out), -1) {
+		ip := m[1]
+		if !strings.HasPrefix(ip, "192.168.71.") && !strings.HasPrefix(ip, "169.254.") {
+			return true
+		}
+	}
+	return false
 }
 
 // ============================================================
