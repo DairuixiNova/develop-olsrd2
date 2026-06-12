@@ -422,7 +422,7 @@ func cleanStaleSubnetIPs(iface string) {
 // 切换 AP 或 udhcpc 后路由可能丢失, 每次主循环都检查修复
 func ensureCPERoutes() {
 	cpeMgmtRe := regexp.MustCompile(`inet\s+192\.168\.71\.230`)
-	hasRealIP := regexp.MustCompile(`inet\s+((?!192\.168\.71\.|169\.254\.)\d+\.\d+\.\d+\.\d+)`)
+	ipRe := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+)`)
 
 	cpeRoutes := map[string]string{
 		"eth1": "192.168.71.231",
@@ -441,14 +441,23 @@ func ensureCPERoutes() {
 		// replace 确保路由存在
 		exec.Command("ip", "route", "replace", cpeIP+"/32", "dev", iface).Run()
 
-		hasCPERoute := strings.Contains(outStr, cpeIP)
 		hasDynamic := strings.Contains(outStr, "dynamic")
 		hasMgmtIP := cpeMgmtRe.Match(out)
+
+		// 检查是否有非 192.168.71.x 且非 169.254.x.x 的 routable IP
+		hasRoutableIP := false
+		for _, m := range ipRe.FindAllStringSubmatch(outStr, -1) {
+			ip := m[1]
+			if !strings.HasPrefix(ip, "192.168.71.") && !strings.HasPrefix(ip, "169.254.") {
+				hasRoutableIP = true
+				break
+			}
+		}
 
 		if hasDynamic && hasMgmtIP {
 			// WAPI IP 就绪: 删除 bootstrap IP (避免污染组播源地址)
 			exec.Command("ip", "addr", "del", "192.168.71.230/32", "dev", iface).Run()
-		} else if !hasRealIP.Match(out) && hasCPERoute && !hasMgmtIP {
+		} else if !hasRoutableIP && !hasMgmtIP {
 			// 无任何可用 IP: 添加 bootstrap IP 使 CPE 可达
 			exec.Command("ip", "addr", "add", "192.168.71.230/32", "dev", iface).Run()
 		}

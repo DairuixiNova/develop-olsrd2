@@ -292,6 +292,11 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 
 	detector := NewDegradationDetector(staMgr, log)
 
+	// 冷启动宽限期: InitialConnect + DHCP + NHDP 收敛需要 ~30s
+	// 期间不启用劣化检测, 避免误判
+	const startupGrace = 30 * time.Second
+	startupTime := time.Now()
+
 	done := make(chan struct{})
 	go func() {
 		sigCh := make(chan os.Signal, 1)
@@ -317,7 +322,9 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		nhdpData, err := queryNhdpJSON(log)
 		if err == nil && nhdpData != nil {
 			metrics := parseLinkMetrics(nhdpData)
-			detector.Feed(metrics)
+			if time.Since(startupTime) >= startupGrace {
+				detector.Feed(metrics)
+			}
 		}
 
 		// 可中断 sleep
