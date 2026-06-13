@@ -200,9 +200,10 @@ var httpClient = &http.Client{
 const nhdpCacheFile = "/tmp/nhdp.json"
 
 func queryNhdpJSON(log *logger) (map[string]interface{}, error) {
-	// 优先读 gre-meshd 写入的缓存 (tmpfs, 零争用)
-	raw, err := os.ReadFile(nhdpCacheFile)
-	if err == nil {
+	// 优先读 gre-meshd 写入的缓存, 超过 5s 过期则跳过 (防陈旧的瞬态邻居)
+	info, err := os.Stat(nhdpCacheFile)
+	if err == nil && time.Since(info.ModTime()) < 5*time.Second {
+		raw, _ := os.ReadFile(nhdpCacheFile)
 		var data map[string]interface{}
 		if err := json.Unmarshal(raw, &data); err == nil {
 			return data, nil

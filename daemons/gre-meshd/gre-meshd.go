@@ -439,10 +439,11 @@ func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interf
 		if start >= 0 && end > start {
 			raw = raw[start : end+1]
 			// 无论解析是否成功都写缓存 (后续只要 JSON 修复就能用)
-			// 仅解析成功后写缓存, 用 Marshal 保证 JSON 有效
+			// 仅解析成功后写缓存
 			var data map[string]interface{}
 			if parseErr := json.Unmarshal([]byte(raw), &data); parseErr == nil {
-				return data, nil
+				writeNhdpCache(raw)
+			return data, nil
 			}
 		}
 	}
