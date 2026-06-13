@@ -688,9 +688,9 @@ configure_wapi_mgmt() {
             done
         done
 
-        # 重启 DHCP 客户端 (先杀掉所有旧进程, 防僵尸进程持旧租约)
-        killall udhcpc dhcpcd 2>/dev/null || true
-        sleep 1
+        # 重启 DHCP 客户端 (SIGKILL 强制杀, 防 SIGTERM 杀不掉的僵尸)
+        killall -9 udhcpc dhcpcd 2>/dev/null || true
+        sleep 2
         rm -f /var/lib/dhcpcd/*.lease /var/lib/dhcpcd/*.lease6 2>/dev/null || true
         rm -f /var/lib/misc/udhcpc*.lease 2>/dev/null || true
         dhcpcd    # 后台运行, linkd InitialConnect 建立 WAPI 后 DHCP 自然到账
