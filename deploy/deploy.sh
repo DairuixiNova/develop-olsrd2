@@ -40,7 +40,9 @@ print_usage() {
     echo "  --via     GW→VIA→TARGET 跳板 (仅 SSH 模式, 如 --via root@192.168.10.194)"
     echo "  --user    SSH 用户名 (默认: GW=cat, node=root)"
     echo "  --pass    SSH 密码"
-    echo "  --dry-run 仅显示操作，不执行"
+    echo "  --dry-run  仅显示操作，不执行"
+echo "  --sta-eth1  linkd eth1 冷启动初始 AP SSID (如 B0851G-5G)"
+echo "  --sta-eth2  linkd eth2 冷启动初始 AP SSID (仅 L3 双上行)"
     exit 1
 }
 
@@ -53,6 +55,8 @@ DRY_RUN=false
 SUBNET=""
 VIA_HOST=""  # L3+ 首次部署: GW→VIA→TARGET (如 root@192.168.10.194)
 ADB_USB=""   # ADB 直连模式: USB 路径 (如 usb:2-2), 跳过 SSH 跳板
+STA_ETH1=""  # linkd eth1 冷启动初始 SSID
+STA_ETH2=""  # linkd eth2 冷启动初始 SSID (仅 L3)
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -87,6 +91,14 @@ while [[ $# -gt 0 ]]; do
         --dry-run)
             DRY_RUN=true
             shift
+            ;;
+        --sta-eth1)
+            STA_ETH1="$2"
+            shift 2
+            ;;
+        --sta-eth2)
+            STA_ETH2="$2"
+            shift 2
             ;;
         -h|--help)
             print_usage
@@ -366,33 +378,18 @@ do_scp() {
 # ---- 步骤 ----
 
 build_binary() {
-    if [ ! -f "$BIN_PATH" ]; then
-        say "未找到编译产物，开始编译 ($BUILD_PLATFORM)..."
-        "$PROJECT_DIR/scripts/build.sh" "$BUILD_PLATFORM"
-    fi
+    say "编译 olsrd2 ($BUILD_PLATFORM)..."
+    "$PROJECT_DIR/scripts/build.sh" "$BUILD_PLATFORM"
     if [ ! -f "$BIN_PATH" ]; then
         err "编译失败: 找不到 $BIN_PATH"
     fi
     say "二进制: $BIN_PATH ($(du -h "$BIN_PATH" | cut -f1))"
 }
 
-# 检查二进制是否比源码新, 是则跳过编译
-_go_fresh() {
-    local bin="$1" src_dir="$2"
-    [ -f "$bin" ] || return 1
-    local newest_src
-    newest_src=$(find "$src_dir" -name '*.go' -type f -newer "$bin" 2>/dev/null | head -1)
-    [ -z "$newest_src" ]
-}
-
 build_gre_meshd() {
     local gre_meshd_bin="$OUTPUT_DIR/gre-meshd"
     local gre_meshd_src="$PROJECT_DIR/daemons/gre-meshd"
 
-    if _go_fresh "$gre_meshd_bin" "$gre_meshd_src"; then
-        say "gre-meshd: 源码未变, 跳过编译 ($(du -h "$gre_meshd_bin" | cut -f1))"
-        return 0
-    fi
     say "编译 gre-meshd (Go)..."
     local goos="" goarch="" goarm=""
     case "$BUILD_PLATFORM" in
@@ -581,10 +578,6 @@ build_linkd() {
 
     [ -f "$linkd_src/main.go" ] || return 0
 
-    if _go_fresh "$linkd_bin" "$linkd_src"; then
-        say "linkd: 源码未变, 跳过编译 ($(du -h "$linkd_bin" | cut -f1))"
-        return 0
-    fi
     say "编译 linkd (Go)..."
     local goos="" goarch="" goarm=""
     case "$BUILD_PLATFORM" in
@@ -623,6 +616,11 @@ deploy_linkd() {
     [ -f "$linkd_bin" ] || return 0
 
     say "部署 linkd..."
+    # 构造 linkd 额外参数 (初始连接 SSID)
+    local linkd_extra_flags=""
+    [ -n "$STA_ETH1" ] && linkd_extra_flags="$linkd_extra_flags --sta-initial-eth1=$STA_ETH1"
+    [ -n "$STA_ETH2" ] && linkd_extra_flags="$linkd_extra_flags --sta-initial-eth2=$STA_ETH2"
+    [ -n "$linkd_extra_flags" ] && say "  linkd 初始连接:$linkd_extra_flags"
     # linkd 二进制已在 deploy_files 阶段并行推送到 /tmp
     if [ -f "$linkd_conf" ]; then
         do_scp "$linkd_conf" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd.conf" || true
@@ -654,7 +652,7 @@ deploy_linkd() {
         grep wapi_url /etc/linkd.conf 2>/dev/null
 
         # 启动 linkd (trap HUP 防 adb shell 退出时被杀)
-        trap '' HUP; /usr/sbin/linkd --debug --conf /etc/linkd.conf ${LINKD_EXTRA_FLAGS} > /var/log/linkd.log 2>&1 < /dev/null &
+        trap '' HUP; /usr/sbin/linkd --debug --conf /etc/linkd.conf ${linkd_extra_flags} > /var/log/linkd.log 2>&1 < /dev/null &
         sleep 2
         LINKDPID=\$(pidof linkd 2>/dev/null)
         if [ -n \"\$LINKDPID\" ]; then

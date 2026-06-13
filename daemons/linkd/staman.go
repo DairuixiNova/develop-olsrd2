@@ -139,8 +139,19 @@ func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) bool {
 		// 检查是否已有 DHCP IP (非 bootstrap), 有则说明已正常连接
 		hasDHCP := hasDHCPIP(iface)
 
-		if err := client.Login(); err != nil {
-			w.log.warn("InitialConnect %s: CPE 不可达, 跳过", iface)
+		// 重试登录: 部署时 CPE 管理路由/bootstrap IP 可能未就绪
+		var loginErr error
+		for retry := 0; retry < 10; retry++ {
+			ensureCPERoutes() // 确保每次重试前路由/bootstrap IP 就位
+			loginErr = client.Login()
+			if loginErr == nil {
+				break
+			}
+			w.log.warn("InitialConnect %s: CPE 不可达 (重试%d/10): %v", iface, retry+1, loginErr)
+			time.Sleep(2 * time.Second)
+		}
+		if loginErr != nil {
+			w.log.warn("InitialConnect %s: CPE 不可达, 放弃", iface)
 			continue
 		}
 		st, err := client.GetStatus()
@@ -230,7 +241,16 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 		return w.switchToSSID(client, badIface, locked, "", "")
 	}
 
-	// 2. 扫描前获取另一个口的当前 BSSID（防止双 CPE 连同一个 AP）
+	// 2. 扫描前获取当前连接的 SSID (同 SSID 不切换)
+	currentSSID := ""
+	if err := client.Login(); err == nil {
+		if st, err := client.GetStatus(); err == nil && st.Mode == "Client" {
+			currentSSID = st.SSID
+		}
+		client.Logout()
+	}
+
+	// 3. 扫描前获取另一个口的当前 BSSID（防止双 CPE 连同一个 AP）
 	excludeBSSID := w.getOtherBSSID(badIface)
 
 	if err := client.Login(); err != nil {
@@ -251,7 +271,14 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 		return fmt.Errorf("%s: 无可用 AP", badIface)
 	}
 
-	// 3. 逐个尝试: RSSI 强的先试, 找到合格的就停
+	// 4. 同 SSID 不切换: 当前已连的 SSID 就是最佳候选, 无需切换
+	topSSID := strings.Trim(candidates[0].ESSID, "\"")
+	if currentSSID != "" && topSSID == currentSSID {
+		w.log.info("%s: 最佳候选 %s 与当前 SSID 相同, 无需切换", badIface, currentSSID)
+		return nil
+	}
+
+	// 5. 逐个尝试: RSSI 强的先试, 找到合格的就停
 	var lastErr error
 	var tried []apTrial
 	for _, c := range candidates {
@@ -288,7 +315,7 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 		w.addCooldown(badIface, bssid)
 	}
 
-	// 4. 全不合格: 选已尝试中最好的
+	// 6. 全不合格: 选已尝试中最好的
 	if len(tried) > 0 {
 		best := w.pickBestTrial(tried, currentDist)
 		w.log.warn("%s: 全部不合格, 回退到 %s (distance=%d)", badIface, best.ssid, best.distance)
@@ -406,7 +433,11 @@ func (w *wapiStaManager) tryConnect(client *WapiClient, ap ScanResult) (*StaStat
 	}
 	enc := w.config.Encryption
 	if e := strings.Fields(ap.Encryption); len(e) > 0 {
-		enc = strings.ToLower(e[0]) // 用扫描到的实际加密类型
+		enc = strings.ToLower(e[0])
+		// 映射 CPE 不识别的加密名: "mixed" → "psk2" (WPA2-PSK)
+		if enc == "mixed" {
+			enc = "psk2"
+		}
 	}
 	req := ConnectReq{
 		SSID:       ssid,
@@ -719,6 +750,16 @@ func (w *wapiStaManager) switchToSSID(client *WapiClient, iface, ssid, encryptio
 	}
 	if target == nil {
 		return fmt.Errorf("未找到 SSID %s", ssid)
+	}
+
+	// 从扫描结果映射加密: CPE 不识 "mixed" 等描述文本
+	if e := strings.Fields(target.Encryption); len(e) > 0 {
+		scanEnc := strings.ToLower(e[0])
+		if scanEnc == "mixed" {
+			enc = "psk2"
+		} else if enc == "" || enc == w.config.Encryption {
+			enc = scanEnc
+		}
 	}
 
 	band := w.config.Band

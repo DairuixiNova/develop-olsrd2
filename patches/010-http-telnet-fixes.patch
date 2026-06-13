@@ -20,8 +20,28 @@ index 7649143e..4b5c0069 100644
  
    /* allow cross domain access */
    abuf_puts(&buf, "Access-Control-Allow-Origin: *\r\n");
+diff --git a/src/base/oonf_stream_socket.c b/src/base/oonf_stream_socket.c
+index b5a1001e..e904d6d5 100644
+--- a/src/base/oonf_stream_socket.c
++++ b/src/base/oonf_stream_socket.c
+@@ -44,6 +44,7 @@
+  */
+ 
+ #include <errno.h>
++#include <sys/socket.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -469,6 +470,7 @@ _stream_close(struct oonf_stream_session *session) {
+   list_remove(&session->node);
+ 
+   oonf_socket_remove(&session->scheduler_entry);
++  shutdown(session->scheduler_entry.fd.fd, SHUT_RDWR);
+   os_fd_close(&session->scheduler_entry.fd);
+ 
+   abuf_free(&session->in);
 diff --git a/src/base/oonf_telnet.c b/src/base/oonf_telnet.c
-index 628dd2a4..2668ffd2 100644
+index 628dd2a4..2b5fb800 100644
 --- a/src/base/oonf_telnet.c
 +++ b/src/base/oonf_telnet.c
 @@ -66,6 +66,7 @@ struct _telnet_config {
@@ -37,8 +57,9 @@ index 628dd2a4..2668ffd2 100644
      "::1\0" ACL_DEFAULT_REJECT,
      "Allowed addressed to bind telnet socket to"),
 -  CFG_MAP_INT32_MINMAX(_telnet_config, osmc.port, "port", "2009", "Network port for telnet interface", 0, 1, 65535),
+-  CFG_MAP_INT32_MINMAX(_telnet_config, allowed_sessions, "allowed_sessions", "3",
 +  CFG_MAP_INT32_MINMAX(_telnet_config, osmc.port, "port", "2009", "Network port for telnet interface", 0, 0, 65535),
-   CFG_MAP_INT32_MINMAX(_telnet_config, allowed_sessions, "allowed_sessions", "3",
++  CFG_MAP_INT32_MINMAX(_telnet_config, allowed_sessions, "allowed_sessions", "32",
      "Maximum number of allowed simultaneous sessions", 0, 3, 1024),
    CFG_MAP_CLOCK(_telnet_config, timeout, "timeout", "120000", "Time until a telnet session is closed when idle"),
 +  CFG_MAP_BOOL(_telnet_config, enabled, "enabled", "true", "Enable telnet server"),
@@ -57,4 +78,4 @@ index 628dd2a4..2668ffd2 100644
    /* set session parameters */
    _telnet_managed.config.allowed_sessions = config.allowed_sessions;
    _telnet_managed.config.session_timeout = config.timeout;
-# PATCH_CHECKSUM: 88d5acb57fe63eebfeb47ac18834e295aafce1df4c15f746ce2de68f7bf676e5
+# PATCH_CHECKSUM: ee6f1911282e3b452a754879b528895d411c01a3abb31b82bf2d7b09eb8747a6

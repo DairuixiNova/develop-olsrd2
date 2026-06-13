@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -37,7 +38,7 @@ var version = "unknown"
 
 const (
 	pollInterval     = 2         // 轮询间隔 (秒)
-	missCountLimit   = 3         // 连续丢失次数阈值 (3次×2s=6s)
+	missCountLimit   = 10        // 连续丢失次数阈值 (10次×2s=20s, 容忍 WAPI 间歇性丢包)
 	httpBase         = "http://127.0.0.1:1980/telnet/"
 	tunnelPrefix     = "tgre"    // 隧道名前缀
 	tunnelMode       = "gre"     // 隧道类型
@@ -117,6 +118,8 @@ type tunnelInfo struct {
 	peerPhysicalIP string // 对端物理接口 IP (link_bindto)
 	iface          string // 本地物理接口名
 	missCount      int    // 连续丢失次数
+	changedCount   int    // IP 变化/跨级检测稳定化计数
+	changedIP      string // 待确认的新 IP
 }
 
 // ============================================================
@@ -148,30 +151,84 @@ func httpCommand(cmd string) (string, error) {
 
 const telnetAddr = "127.0.0.1:2009"
 
-// telnetCommand 通过独立 TCP 连接发送单条 telnet 命令
-// 用于 add_iface / del_iface 等低频管理命令
-// 与 HTTP NHDP 查询走不同端口, 彻底分离读写路径
-func telnetCommand(cmd string) (string, error) {
-	conn, err := net.DialTimeout("tcp", telnetAddr, 5*time.Second)
-	if err != nil {
+// telnetMgmt 通过持久连接发送管理命令 (add_iface/del_iface)
+func telnetMgmt(pt *persistentTelnet, cmd string) (string, error) {
+	return pt.query(cmd)
+}
+
+// ============================================================
+// 持久 telnet 连接 (复用以避免会话耗尽 + JSON 解析问题)
+// ============================================================
+
+type persistentTelnet struct {
+	conn net.Conn
+	mu   sync.Mutex
+	log  *logger
+}
+
+func newPersistentTelnet(log *logger) *persistentTelnet {
+	return &persistentTelnet{log: log}
+}
+
+func (p *persistentTelnet) query(cmd string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	// 连接断开时重连
+	if p.conn == nil {
+		conn, err := net.DialTimeout("tcp", telnetAddr, 5*time.Second)
+		if err != nil {
+			return "", err
+		}
+		// 排空 banner (最多等 300ms)
+		conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		io.Copy(io.Discard, conn)
+		p.conn = conn
+	}
+
+	// 写命令, 末尾不加换行符以避免 olsrd2 多回显一行
+	p.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := fmt.Fprintf(p.conn, "%s\r\n", cmd); err != nil {
+		p.conn.Close()
+		p.conn = nil
 		return "", err
 	}
-	defer conn.Close()
 
-	// 排空 telnet banner
-	conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-	io.Copy(io.Discard, conn)
-
-	// 写命令
-	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := fmt.Fprintf(conn, "%s\n", cmd); err != nil {
-		return "", err
+	// 读响应: 持续读到 500ms 内无新数据为止
+	var buf bytes.Buffer
+	tmp := make([]byte, 4096)
+	for {
+		p.conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		n, err := p.conn.Read(tmp)
+		if n > 0 {
+			buf.Write(tmp[:n])
+		}
+		if err != nil {
+			break // timeout 或 EOF 都退出
+		}
 	}
 
-	// 读响应直到连接关闭
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	body, _ := io.ReadAll(conn)
-	return strings.TrimSpace(string(body)), nil
+	// 清理响应: 去掉第一行(命令回显)和最后一行(prompt)
+	out := buf.String()
+	lines := strings.Split(out, "\n")
+	var clean []string
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || line == cmd || line == ">" {
+			continue
+		}
+		clean = append(clean, line)
+	}
+	return strings.Join(clean, "\n"), nil
+}
+
+func (p *persistentTelnet) close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.conn != nil {
+		p.conn.Close()
+		p.conn = nil
+	}
 }
 
 // ============================================================
@@ -354,23 +411,72 @@ func writeNhdpCache(raw string) {
 }
 
 // queryAndCacheNhdpJSON 查询 NHDP JSON 并缓存 (gre-meshd 主循环使用)
-// 先验证 JSON 有效性, 再原子写入缓存, 避免缓存损坏数据
-func queryAndCacheNhdpJSON(log *logger) (map[string]interface{}, error) {
-	raw, err := httpCommand("nhdpinfo json link")
+// 查询失败时回退到缓存, 避免一次 HTTP 错误导致所有邻居"丢失"
+func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interface{}, error) {
+	raw, err := pt.query("nhdpinfo json link")
+	if err == nil {
+		// 提取 JSON: 从第一个 { 到最后一个 }
+		start := strings.Index(raw, "{")
+		end := strings.LastIndex(raw, "}")
+		if start >= 0 && end > start {
+			raw = raw[start : end+1]
+			// 无论解析是否成功都写缓存 (后续只要 JSON 修复就能用)
+			writeNhdpCache(raw)
+			var data map[string]interface{}
+			if parseErr := json.Unmarshal([]byte(raw), &data); parseErr == nil {
+				return data, nil
+			}
+		}
+	}
+
+	// 回退缓存
+	cached, err := os.ReadFile("/tmp/nhdp.json")
 	if err != nil {
-		log.warn("NHDP query failed: %v", err)
 		return nil, err
 	}
-
 	var data map[string]interface{}
-	if err := json.Unmarshal([]byte(raw), &data); err != nil {
-		log.warn("NHDP JSON parse error: %v", err)
+	if err := json.Unmarshal(cached, &data); err != nil {
 		return nil, err
 	}
-
-	// 仅 JSON 有效时才更新缓存
-	writeNhdpCache(raw)
 	return data, nil
+}
+
+// ============================================================
+// 默认路由查询 (用于上联口去重)
+// ============================================================
+
+// getDefaultRouteInfo 通过持久连接查询 OLSR 默认路由网关
+func getDefaultRouteInfo(pt *persistentTelnet) string {
+	out, err := pt.query("/olsrv2info json route")
+	if err != nil {
+		return ""
+	}
+	if idx := strings.Index(out, "{"); idx >= 0 {
+		out = out[idx:]
+		if end := strings.LastIndex(out, "}"); end > 0 {
+			out = out[:end+1]
+		}
+	}
+	var data struct {
+		Route []struct {
+			Dst            string `json:"route_dst"`
+			Gateway        string `json:"route_gw"`
+			Lasthop        string `json:"route_lasthop"`
+		} `json:"route"`
+	}
+	json.Unmarshal([]byte(out), &data)
+	for _, r := range data.Route {
+		if strings.Contains(r.Dst, "0.0.0.0/0") || strings.Contains(r.Dst, "::/0") {
+			gw := r.Lasthop
+			if gw == "" || gw == "-" {
+				gw = r.Gateway
+			}
+			if gw != "" && gw != "-" {
+				return gw
+			}
+		}
+	}
+	return ""
 }
 
 // ============================================================
@@ -430,12 +536,23 @@ func filterNeighbors(nhdpData map[string]interface{}) map[string]neighborInfo {
 			bindto = originator
 		}
 
-		// 同一 originator 可能出现在多个接口, 只保留第一个
-		if _, exists := active[originator]; !exists {
-			active[originator] = neighborInfo{
-				iface:      iface,
-				linkBindto: bindto,
+		// 同一 originator 重复条目: 排除 GRE 隧道虚拟 MAC 条目
+		// GRE MAC 模式: 0a:xx:xx:xx:00:00 (来自10.x) 或 c0:a8:xx:xx:00:00 (来自192.168.x)
+		// 保留真实 MAC 的条目, 避免 linkBindto 在各轮询间变化导致隧道重建
+		mac, _ := e["link_mac"].(string)
+		isGreMAC := len(mac) >= 17 &&
+			((mac[0:5] == "0a:00" && mac[15:] == ":00") ||
+				(mac[0:5] == "c0:a8" && mac[15:] == ":00"))
+
+		if existing, exists := active[originator]; exists {
+			// 已有条目: 如果现有是 GRE MAC 而新条目不是, 替换
+			existingIsGre := len(existing.linkBindto) >= 7 &&
+				strings.HasPrefix(existing.linkBindto, "192.168.10.")
+			if existingIsGre && !isGreMAC {
+				active[originator] = neighborInfo{iface: iface, linkBindto: bindto}
 			}
+		} else {
+			active[originator] = neighborInfo{iface: iface, linkBindto: bindto}
 		}
 	}
 	return active
@@ -560,30 +677,43 @@ func getTunnelIPs(localOriginator, remoteOriginator string) (string, string, str
 // 隧道管理
 // ============================================================
 
+// 单调递增隧道编号, 防止同名复用导致 olsrd2 缓存旧 IP
+var _tunnelSeq int = -1
+
 func getNextTunnelName() string {
-	maxIdx := -1
-	ok, out, _ := run(5*time.Second, "ip", "link", "show")
-	if ok {
-		re := regexp.MustCompile(tunnelPrefix + `(\d+)`)
-		for _, m := range re.FindAllStringSubmatch(out, -1) {
-			idx, _ := strconv.Atoi(m[1])
-			if idx > maxIdx {
-				maxIdx = idx
+	if _tunnelSeq < 0 {
+		// 首次调用: 从文件恢复上次编号 (防进程重启后冲突)
+		data, _ := os.ReadFile("/tmp/gre-meshd-tun-seq")
+		if len(data) > 0 {
+			_tunnelSeq, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		}
+		// 确保不低于现有最大索引
+		ok, out, _ := run(5*time.Second, "ip", "link", "show")
+		if ok {
+			maxIdx := -1
+			re := regexp.MustCompile(tunnelPrefix + `(\d+)`)
+			for _, m := range re.FindAllStringSubmatch(out, -1) {
+				idx, _ := strconv.Atoi(m[1])
+				if idx > maxIdx {
+					maxIdx = idx
+				}
+			}
+			if maxIdx >= _tunnelSeq {
+				_tunnelSeq = maxIdx
 			}
 		}
 	}
-	return fmt.Sprintf("%s%d", tunnelPrefix, maxIdx+1)
+	_tunnelSeq++
+	// 持久化
+	os.WriteFile("/tmp/gre-meshd-tun-seq", []byte(strconv.Itoa(_tunnelSeq)), 0644)
+	return fmt.Sprintf("%s%d", tunnelPrefix, _tunnelSeq)
 }
 
 func shouldSkipTunnel(localPhysIP, peerPhysIP string, log *logger) bool {
-	// 不再跳过任何隧道: WAPI AP 做 L3 过滤仅转发 192.168.10.x,
-	// 跨子网必须走 GRE 隧道, 始终建隧道。
-	_ = localPhysIP
-	_ = peerPhysIP
 	return false
 }
 
-func createTunnel(peerOriginator string, info neighborInfo, localOriginator string, log *logger) *tunnelInfo {
+func createTunnel(pt *persistentTelnet, peerOriginator string, info neighborInfo, localOriginator string, log *logger) *tunnelInfo {
 	iface := info.iface
 	peerPhysIP := info.linkBindto
 
@@ -630,7 +760,7 @@ func createTunnel(peerOriginator string, info neighborInfo, localOriginator stri
 	}
 
 	// 8. 热添加到 NHDP (HTTP)
-	out, err := telnetCommand("/add_iface " + tunName)
+	out, err := telnetMgmt(pt, "/add_iface " + tunName)
 	if err == nil && strings.Contains(out, "Added") {
 		log.info("/add_iface %s: OK", tunName)
 	} else {
@@ -655,11 +785,11 @@ func createTunnel(peerOriginator string, info neighborInfo, localOriginator stri
 	}
 }
 
-func removeTunnel(tun *tunnelInfo, log *logger) {
+func removeTunnel(pt *persistentTelnet, tun *tunnelInfo, log *logger) {
 	log.info("DEL neighbor %s gone -> removing %s", tun.peerOriginator, tun.name)
 
 	// 1. 从 NHDP 热删除 (独立 TCP 连接)
-	out, err := telnetCommand("/del_iface " + tun.name)
+	out, err := telnetMgmt(pt, "/del_iface " + tun.name)
 	if err == nil && strings.Contains(strings.ToLower(out), "removed") {
 		log.info("/del_iface %s: OK", tun.name)
 	} else {
@@ -675,6 +805,17 @@ func removeTunnel(tun *tunnelInfo, log *logger) {
 
 	// 3. 删除隧道
 	run(5*time.Second, "ip", "link", "del", tun.name)
+}
+
+// findTunnelByPhysicalIP 通过物理 IP 查找已知隧道
+// 启动恢复的隧道可能用物理 IP 而非 originator 做 key
+func findTunnelByPhysicalIP(tunnels map[string]*tunnelInfo, physIP, iface string) string {
+	for k, t := range tunnels {
+		if t.peerPhysicalIP == physIP {
+			return k
+		}
+	}
+	return ""
 }
 
 // ============================================================
@@ -728,7 +869,7 @@ func scanExistingTunnels(localOriginator string, log *logger) map[string]*tunnel
 	for _, m := range tunRe.FindAllStringSubmatch(out, -1) {
 		tunName := tunnelPrefix + m[1]
 		remoteIP := m[2]
-		localIP := m[3]
+		localPhysIP := m[3] // 本机物理 IP, 用于反查接口
 
 		// 获取隧道上的 IP
 		okIP, ipOut, _ := run(5*time.Second, "ip", "-4", "addr", "show", "dev", tunName)
@@ -770,7 +911,7 @@ func scanExistingTunnels(localOriginator string, log *logger) map[string]*tunnel
 			peerTunIP = fmt.Sprintf("%s.%d", prefix, lastOctet-1)
 		}
 
-		iface := findIfaceForIP(localIP)
+		iface := findIfaceForIP(localPhysIP) // 用本机物理 IP 反查接口 (非隧道 IP)
 
 		recovered[peerOriginator] = &tunnelInfo{
 			name:           tunName,
@@ -779,7 +920,7 @@ func scanExistingTunnels(localOriginator string, log *logger) map[string]*tunnel
 			peerOriginator: peerOriginator,
 			peerPhysicalIP: remoteIP,
 			iface:          "",
-			missCount:      0,
+			missCount:      -missCountLimit * 2, // 恢复的隧道给 2 倍缓冲, 等 NHDP 收敛
 		}
 		if iface != "" {
 			recovered[peerOriginator].iface = iface
@@ -823,26 +964,38 @@ func prefixToNetmask(prefixLen int) string {
 }
 
 func persistIfaceStanza(iface, ip string, prefix int, log *logger) {
-	content, err := os.ReadFile("/etc/network/interfaces")
-	if err != nil {
-		content = []byte{}
-	}
-
-	if strings.Contains(string(content), "iface "+iface+" inet static") {
-		log.info("%s already in /etc/network/interfaces, skip", iface)
-		return
+	// 用 ip addr 检查当前配置, 不依赖文件内容 (文件可能被反复写入损坏)
+	ok, out, _ := run(5*time.Second, "ip", "-4", "addr", "show", "dev", iface)
+	if ok && strings.Contains(out, ip+"/"+strconv.Itoa(prefix)) {
+		return // 已配置, 跳过
 	}
 
 	mask := prefixToNetmask(prefix)
-	stanza := fmt.Sprintf("\n\nauto %s\niface %s inet static\n    address %s\n    netmask %s\n", iface, iface, ip, mask)
-
-	f, err := os.OpenFile("/etc/network/interfaces", os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
-	if err != nil {
-		log.warn("write /etc/network/interfaces failed: %v", err)
-		return
+	// 清理重复旧条目, 只保留一条
+	content, _ := os.ReadFile("/etc/network/interfaces")
+	lines := strings.Split(string(content), "\n")
+	var clean []string
+	skip := false
+	for _, line := range lines {
+		if strings.Contains(line, "iface "+iface+" inet static") {
+			skip = true
+			continue
+		}
+		if skip && strings.HasPrefix(strings.TrimSpace(line), "address") {
+			continue
+		}
+		if skip && strings.HasPrefix(strings.TrimSpace(line), "netmask") {
+			continue
+		}
+		if skip && strings.TrimSpace(line) == "" {
+			skip = false
+		}
+		clean = append(clean, line)
 	}
-	defer f.Close()
-	f.WriteString(stanza)
+	// 追加新条目
+	clean = append(clean, "", "auto "+iface, "iface "+iface+" inet static",
+		"    address "+ip, "    netmask "+mask)
+	os.WriteFile("/etc/network/interfaces", []byte(strings.Join(clean, "\n")+"\n"), 0644)
 	log.info("persisted %s to /etc/network/interfaces", iface)
 }
 
@@ -979,9 +1132,9 @@ func fixDhcpcdConfig(log *logger) {
 // 主循环
 // ============================================================
 
-func cleanupAll(tunnels map[string]*tunnelInfo, log *logger) {
+func cleanupAll(pt *persistentTelnet, tunnels map[string]*tunnelInfo, log *logger) {
 	for originator, tun := range tunnels {
-		removeTunnel(tun, log)
+		removeTunnel(pt, tun, log)
 		delete(tunnels, originator)
 	}
 }
@@ -1004,17 +1157,18 @@ func mainLoop(log *logger) {
 	// 配置下行口
 	setupDownlink(log)
 
-	// 启动恢复
+	// 启动恢复 (不在此阶段 add_iface, 避免与主循环 createTunnel 重复调用
+	// 导致 olsrd2 接口 refcount>1, del_iface 删不干净, 残留旧 IP 配置)
 	knownTunnels := scanExistingTunnels(localOriginator, log)
 	log.info("startup recovery: %d tunnel(s) found", len(knownTunnels))
 
-	// 恢复的隧道也要加到 olsrd2
-	for _, tun := range knownTunnels {
-		out, err := telnetCommand("/add_iface " + tun.name)
-		if err == nil {
-			log.info("/add_iface %s: %s", tun.name, strings.TrimSpace(out))
-		}
-	}
+	// 持久 telnet 连接 (复用, 避免会话耗尽+JSON解析问题)
+	pt := newPersistentTelnet(log)
+	defer pt.close()
+
+	// 默认路由规则清理过的邻居不再重建隧道
+	blockedOriginators := make(map[string]bool)
+	var _cachedDefaultGW string
 
 	// 信号处理
 	done := make(chan struct{})
@@ -1045,7 +1199,7 @@ func mainLoop(log *logger) {
 			}
 		}
 
-		nhdpData, err := queryAndCacheNhdpJSON(log)
+		nhdpData, err := queryAndCacheNhdpJSON(log, pt)
 		if err != nil || nhdpData == nil {
 			goto sleep
 		}
@@ -1053,35 +1207,97 @@ func mainLoop(log *logger) {
 		{
 			active := filterNeighbors(nhdpData)
 
+			// 上联口只建到默认路由网关的隧道 (同级/冗余邻居不建)
+			// 每 5 轮(10s)查一次 OLSR 路由, 避免频繁查询
+			if pollCount%5 == 0 {
+				_cachedDefaultGW = getDefaultRouteInfo(pt)
+			}
+			defaultGW := _cachedDefaultGW
+
+			// 找到默认路由邻居所在的接口 (只在此接口上去重)
+			defaultIface := ""
+			if defaultGW != "" {
+				for _, info := range active {
+					if info.linkBindto == defaultGW {
+						defaultIface = info.iface
+						break
+					}
+				}
+			}
+
 			// 处理新增/已有邻居
 			for originator, info := range active {
 				if tun, exists := knownTunnels[originator]; exists {
+					// OLSR 收敛后清理上联口非网关隧道
+					if defaultIface != "" && tun.iface == defaultIface && tun.peerPhysicalIP != defaultGW {
+						log.info("REMOVE %s: tunnel %s on uplink %s not default gw %s",
+							originator, tun.name, tun.iface, defaultGW)
+						removeTunnel(pt, tun, log)
+						delete(knownTunnels, originator)
+						blockedOriginators[originator] = true
+						continue
+					}
 					// 已有隧道: 重置丢失计数, 检查 IP 变化
 					tun.missCount = 0
 
-					// 重新验证邻接关系: 对端必须仍在本地子网
-					// (防止跨级隧道残留, 如 GW↔L3 或恢复的旧隧道)
+					// 重新验证邻接关系 (稳定化: 连续 missCountLimit 次才删)
 					if getLocalIPForPeer(info.linkBindto) == "" {
-						log.info("REMOVE %s: peer %s not in local subnet (cross-level)",
-							originator, info.linkBindto)
-						removeTunnel(tun, log)
-						delete(knownTunnels, originator)
+						if tun.changedCount == 0 {
+							tun.changedIP = info.linkBindto
+						}
+						tun.changedCount++
+						if tun.changedCount >= missCountLimit {
+							log.info("REMOVE %s: peer %s not in local subnet after %d polls (cross-level)",
+								originator, info.linkBindto, tun.changedCount)
+							removeTunnel(pt, tun, log)
+							delete(knownTunnels, originator)
+						blockedOriginators[originator] = true
+						}
 						continue
 					}
+					tun.changedCount = 0
 
+					// IP 变化稳定化: 连续确认后才重建隧道
 					if tun.peerPhysicalIP != info.linkBindto {
-						log.info("peer %s IP changed: %s -> %s",
-							originator, tun.peerPhysicalIP, info.linkBindto)
-						removeTunnel(tun, log)
-						delete(knownTunnels, originator)
-						newTun := createTunnel(originator, info, localOriginator, log)
-						if newTun != nil {
-							knownTunnels[originator] = newTun
+						if tun.changedIP != info.linkBindto {
+							tun.changedIP = info.linkBindto
+							tun.changedCount = 0
 						}
+						tun.changedCount++
+						if tun.changedCount >= missCountLimit {
+							log.info("peer %s IP changed: %s -> %s (confirmed after %d polls)",
+								originator, tun.peerPhysicalIP, info.linkBindto, tun.changedCount)
+							removeTunnel(pt, tun, log)
+							delete(knownTunnels, originator)
+						blockedOriginators[originator] = true
+							newTun := createTunnel(pt, originator, info, localOriginator, log)
+							if newTun != nil {
+								knownTunnels[originator] = newTun
+							}
+						}
+					} else {
+						tun.changedCount = 0
+					}
+				} else if matched := findTunnelByPhysicalIP(knownTunnels, info.linkBindto, info.iface); matched != "" {
+					// 恢复的隧道用物理 IP 做 key, 重映射为 originator
+					tun := knownTunnels[matched]
+					tun.missCount = 0
+					tun.changedCount = 0
+					delete(knownTunnels, matched)
+					knownTunnels[originator] = tun
+					log.info("REMAP %s: tunnel %s key %s -> %s", info.linkBindto, tun.name, matched, originator)
+					// 恢复的隧道可能不在 olsrd2 中 (olsrd2 也重启了)
+					out, err := telnetMgmt(pt, "/add_iface " + tun.name)
+					if err == nil && strings.Contains(out, "Added") {
+						log.info("/add_iface %s: OK (remap)", tun.name)
 					}
 				} else {
-					// 新邻居
-					newTun := createTunnel(originator, info, localOriginator, log)
+					// 新邻居: 上联口只建到默认路由网关的隧道 (过滤同级冗余邻居)
+					if blockedOriginators[originator] { continue }
+					if defaultIface != "" && info.iface == defaultIface && info.linkBindto != defaultGW {
+						continue
+					}
+					newTun := createTunnel(pt, originator, info, localOriginator, log)
 					if newTun != nil {
 						knownTunnels[originator] = newTun
 					}
@@ -1093,8 +1309,9 @@ func mainLoop(log *logger) {
 				if _, exists := active[originator]; !exists {
 					tun.missCount++
 					if tun.missCount >= missCountLimit {
-						removeTunnel(tun, log)
+						removeTunnel(pt, tun, log)
 						delete(knownTunnels, originator)
+						blockedOriginators[originator] = true
 					}
 				}
 			}
@@ -1115,7 +1332,7 @@ func mainLoop(log *logger) {
 
 cleanup:
 	log.info("cleaning up %d tunnel(s)...", len(knownTunnels))
-	cleanupAll(knownTunnels, log)
+	cleanupAll(pt, knownTunnels, log)
 	log.info("gre-meshd stopped")
 }
 

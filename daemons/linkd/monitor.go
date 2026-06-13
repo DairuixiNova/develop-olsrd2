@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	missedHelloThreshold = 1 // 劣化阈值: missed_hello >= 1
+	missedHelloThreshold = 2 // 劣化阈值: missed_hello >= 2 (单次瞬态Hello丢失不触发)
 	windowSize           = 5 // 滑动窗口大小 (5 * 2s = 10s)
-	consecutiveHit       = 3 // 连续超标次数
+	consecutiveHit       = 5 // 连续超标次数 (5次×2s=10s, 过滤 GRE 隧道删除等瞬态)
 )
 
 var missedHelloRe = regexp.MustCompile(`missed_hello=(\d+)`)
@@ -65,7 +65,11 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 
 	d.mu.Lock()
 
-	// 按接口聚合: 全部邻居健康(symmetric+missed=0)才不劣化
+	// 按接口聚合: 全部邻居 missed_hello=0 才不劣化。
+	// 不检查 link_status (symmetric/heard), 原因:
+	//   - 收敛期新邻居 status="heard" 是正常对称握手过程, 不应视为劣化
+	//   - missed_hello 是 NHDP 原生链路质量指标, Hello 丢失才递增
+	//   - 真正链路劣化时该接口所有邻居都会丢 Hello → missed_hello 必然增加
 	// 多邻居自然稀释: GW 正常时单邻居离线不触发切换
 	ifaceHealthy := make(map[string]bool)
 	for _, m := range metrics {
@@ -76,7 +80,7 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 		if _, exists := ifaceHealthy[iface]; !exists {
 			ifaceHealthy[iface] = true
 		}
-		if m.MissedHello >= missedHelloThreshold || m.Status != "symmetric" {
+		if m.MissedHello >= missedHelloThreshold {
 			ifaceHealthy[iface] = false
 		}
 	}
@@ -123,7 +127,7 @@ func (d *DegradationDetector) hasConsecutiveHits(buf *[windowSize]int) bool {
 		hit := 0
 		for offset := 0; offset < consecutiveHit; offset++ {
 			idx := (start + offset) % windowSize
-			if buf[idx] >= missedHelloThreshold {
+			if buf[idx] >= 1 { // buffer 存储二值 degraded 标志 (0/1)
 				hit++
 			} else {
 				break

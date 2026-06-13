@@ -338,30 +338,40 @@ func (c *WapiClient) WaitConnected(expectSSID string, timeout time.Duration) (*S
 		timeout = 60 * time.Second
 	}
 
+	// 状态轮询用更短的 HTTP 超时 (CPE 重连时 HTTP 不可靠, 短超时多试)
+	origTimeout := c.client.Timeout
+	c.SetTimeout(3 * time.Second)
+	defer c.SetTimeout(origTimeout)
+
 	deadline := time.Now().Add(timeout)
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
+	errorStreak := 0
 
 	for {
 		status, err := c.GetStatus()
 		if err != nil {
-			c.log.warn("WAPI: 查询状态失败: %v", err)
-		} else if status.Mode == "Client" &&
+			errorStreak++
+			c.log.warn("WAPI: 查询状态失败(%d): %v", errorStreak, err)
+			if errorStreak > 10 {
+				return nil, fmt.Errorf("CPE 连续%d次无响应, 放弃", errorStreak)
+			}
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+		errorStreak = 0
+
+		if status.Mode == "Client" &&
 			status.BSSID != "" && status.BSSID != "00:00:00:00:00:00" &&
 			status.SSID != "" {
-			// 必须验证 SSID 匹配, 防止 CPE 返回旧连接状态导致误判
 			if expectSSID == "" || status.SSID == expectSSID {
 				return status, nil
 			}
 			c.log.info("WAPI: 当前 SSID=%s != 目标=%s, 继续等待", status.SSID, expectSSID)
 		}
 
-		select {
-		case <-ticker.C:
-			if time.Now().After(deadline) {
-				return nil, fmt.Errorf("等待连接超时 (%v)", timeout)
-			}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("等待连接超时 (%v)", timeout)
 		}
+		time.Sleep(2 * time.Second)
 	}
 }
 

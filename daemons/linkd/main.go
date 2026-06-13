@@ -278,9 +278,11 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 	// 冷启动: 确保 CPE 可达, 自动连接初始 AP
 	if wapiMgr != nil {
 		ensureCPERoutes()
-		wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2)
+		log.info("DEBUG: before InitConnect staEth1=%q staEth2=%q", cfg.StaInitialEth1, cfg.StaInitialEth2)
+			wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2)
 		if cfg.StaInitialEth1 != "" || cfg.StaInitialEth2 != "" {
-			wapiMgr.LockInitial(120 * time.Second)
+			log.info("DEBUG: LockInitial staEth1=%q staEth2=%q", cfg.StaInitialEth1, cfg.StaInitialEth2)
+			wapiMgr.LockInitial(300 * time.Second) // 5min, 多节点部署 NHDP 收敛需更长时间
 		}
 	}
 	// 启动调试控制台
@@ -324,7 +326,7 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		if err == nil && nhdpData != nil {
 			metrics := parseLinkMetrics(nhdpData)
 			if bootstrapReady.IsZero() && (hasDHCPIP("eth1") || hasDHCPIP("eth2")) {
-				bootstrapReady = time.Now().Add(60 * time.Second)
+				bootstrapReady = time.Now().Add(90 * time.Second) // 等 NHDP 收敛稳定后再启用劣化检测
 			}
 			if !bootstrapReady.IsZero() && time.Now().After(bootstrapReady) {
 				detector.Feed(metrics)

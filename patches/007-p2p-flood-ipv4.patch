@@ -84,7 +84,7 @@ index bb37adfc..9aca123e 100644
 +  OONF_WARN(LOG_RFC5444, "rfc5444_if_change done if=%s", managed->_managed_config.interface);
  }
 diff --git a/src/nhdp/nhdp/nhdp_interfaces.c b/src/nhdp/nhdp/nhdp_interfaces.c
-index cec24151..0383cc03 100644
+index cec24151..9588999f 100644
 --- a/src/nhdp/nhdp/nhdp_interfaces.c
 +++ b/src/nhdp/nhdp/nhdp_interfaces.c
 @@ -72,6 +72,7 @@ static int avl_comp_ifaddr(const void *k1, const void *k2);
@@ -119,7 +119,7 @@ index cec24151..0383cc03 100644
  
    if (interf->_refcount > 1) {
      /* there are still users left */
-@@ -285,29 +292,44 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
+@@ -285,29 +292,50 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
      return;
    }
  
@@ -156,19 +156,26 @@ index cec24151..0383cc03 100644
  
 -  /* remove first from tree because we use the interface name as a key */
 -  avl_remove(&_interface_tree, &interf->_node);
--
-+  OONF_WARN(LOG_NHDP, "nhdp_if_remove step7 os_if if=%s", nhdp_interface_get_name(interf));
-   /* now clean up the rest */
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove step7 rfc5444 if=%s", nhdp_interface_get_name(interf));
++  /* remove rfc5444 interface FIRST (before os_interface_remove):
++   * oonf_rfc5444_remove_interface -> oonf_packet_remove_managed -> os_interface_remove
++   * cleans up the packet socket's OS listener. If we remove our OS listener first
++   * (old step7), the 200ms change timer on the OS interface can fire between steps,
++   * re-adding the _change_callback via _apply_managed. That callback then fires
++   * after the nhdp_interface is freed in step9 → use-after-free → crash. */
++  oonf_rfc5444_remove_interface(interf->rfc5444_if.interface, &interf->rfc5444_if);
+ 
+-  /* now clean up the rest */
++  OONF_WARN(LOG_NHDP, "nhdp_if_remove step8 os_if if=%s", nhdp_interface_get_name(interf));
++  /* now safe to remove our OS listener */
    os_interface_remove(&interf->os_if_listener);
-+
-+  OONF_WARN(LOG_NHDP, "nhdp_if_remove step8 rfc5444 if=%s", nhdp_interface_get_name(interf));
-   oonf_rfc5444_remove_interface(interf->rfc5444_if.interface, &interf->rfc5444_if);
+-  oonf_rfc5444_remove_interface(interf->rfc5444_if.interface, &interf->rfc5444_if);
 +
 +  OONF_WARN(LOG_NHDP, "nhdp_if_remove step9 free if=%s", nhdp_interface_get_name(interf));
    oonf_class_free(&_interface_info, interf);
  }
  
-@@ -522,6 +544,26 @@ _cb_generate_hello(struct oonf_timer_instance *ptr) {
+@@ -522,6 +550,26 @@ _cb_generate_hello(struct oonf_timer_instance *ptr) {
    nhdp_writer_send_hello(nhdp_if);
  }
  
@@ -195,7 +202,7 @@ index cec24151..0383cc03 100644
  /**
   * Configuration of an interface changed,
   *  fix the nhdp addresses if necessary
-@@ -542,9 +584,19 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
+@@ -542,9 +590,19 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
    struct netaddr_str nbuf;
  #endif
  
@@ -216,4 +223,4 @@ index cec24151..0383cc03 100644
  
    /* mark all old addresses */
    avl_for_each_element_safe(&interf->_if_addresses, addr, _if_node, addr_it) {
-# PATCH_CHECKSUM: 006f03a6bc9dbaa68dd6b73b24d4e4fd015ccc341d1c98ca4286f10c06273a29
+# PATCH_CHECKSUM: 0571e78b915559d0cd28778cff6443aba89d21f7b483a6fe966f7a103c0844c9

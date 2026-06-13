@@ -53,7 +53,7 @@ index dd1609e5..531cf0ef 100644
    return flood;
  }
 diff --git a/src/nhdp/nhdp/nhdp_writer.c b/src/nhdp/nhdp/nhdp_writer.c
-index 0c702a8b..119dde06 100644
+index 0c702a8b..83d8af4a 100644
 --- a/src/nhdp/nhdp/nhdp_writer.c
 +++ b/src/nhdp/nhdp/nhdp_writer.c
 @@ -98,6 +98,7 @@ static struct oonf_rfc5444_protocol *_protocol;
@@ -64,7 +64,7 @@ index 0c702a8b..119dde06 100644
  
  /**
   * Initialize nhdp writer
-@@ -164,22 +165,66 @@ nhdp_writer_send_hello(struct nhdp_interface *ninterf) {
+@@ -164,22 +165,73 @@ nhdp_writer_send_hello(struct nhdp_interface *ninterf) {
    OONF_DEBUG(LOG_NHDP_W, "Sending Hello to interface %s", nhdp_interface_get_name(ninterf));
  
    nhdp_domain_recalculate_mpr();
@@ -90,8 +90,11 @@ index 0c702a8b..119dde06 100644
 +
 +    /* Send unicast to all known (non-lost) neighbors on this interface */
 +    if (use_unicast) {
++      int _link_count = 0, _lost_count = 0, _sent_count = 0;
 +      list_for_each_element(&ninterf->_links, lnk, _if_node) {
++        _link_count++;
 +        if (lnk->status == NHDP_LINK_LOST) {
++          _lost_count++;
 +          continue;
 +        }
 +        if (lnk->neigh->_process_count == seq) {
@@ -104,6 +107,7 @@ index 0c702a8b..119dde06 100644
 +        utgt = oonf_rfc5444_add_target(ninterf->rfc5444_if.interface, &lnk->if_addr);
 +        if (utgt) {
 +          result = oonf_rfc5444_send_if(utgt, RFC6130_MSGTYPE_HELLO);
++          _sent_count++;
 +          if (result < 0) {
 +            OONF_DEBUG(LOG_NHDP_W, "Unicast Hello to %s failed: %s (%d)",
 +              netaddr_to_string(&buf, &lnk->if_addr), rfc5444_strerror(result), result);
@@ -124,6 +128,9 @@ index 0c702a8b..119dde06 100644
 +        }
 +        has_any_link = true;
 +      }
++
++      OONF_WARN(LOG_NHDP_W, "Hello unicast_loop if=%s links=%d lost=%d sent=%d any=%d",
++        nhdp_interface_get_name(ninterf), _link_count, _lost_count, _sent_count, has_any_link);
 +    }
  
 -  /* send IPV6 (if socket is active) */
@@ -144,7 +151,7 @@ index 0c702a8b..119dde06 100644
    }
  }
  
-@@ -210,8 +255,11 @@ _cb_addMessageHeader(struct rfc5444_writer *writer, struct rfc5444_writer_messag
+@@ -210,8 +262,11 @@ _cb_addMessageHeader(struct rfc5444_writer *writer, struct rfc5444_writer_messag
  
    target = oonf_rfc5444_get_target_from_writer(writer);
    if (target != target->interface->multicast6 && target != target->interface->multicast4) {
@@ -158,7 +165,7 @@ index 0c702a8b..119dde06 100644
    }
  
    /* get originator */
-@@ -255,8 +303,13 @@ _cb_addMessageTLVs(struct rfc5444_writer *writer) {
+@@ -255,8 +310,13 @@ _cb_addMessageTLVs(struct rfc5444_writer *writer) {
  
    target = oonf_rfc5444_get_target_from_writer(writer);
  
@@ -217,4 +224,4 @@ index 8530cc98..82d7c639 100644
    return forward;
  }
  
-# PATCH_CHECKSUM: e783bd1d6cbf238869b7d22a1ef110c8c7cc2e7485ab909ed13c4d46e4ee502b
+# PATCH_CHECKSUM: d10724003f1df50be7d05e58e1ea37b75b4d89e70f1cd9b0d6a4d43be0cfae24
