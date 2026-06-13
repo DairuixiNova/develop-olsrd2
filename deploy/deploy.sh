@@ -688,10 +688,11 @@ configure_wapi_mgmt() {
             done
         done
 
-        # 重启 dhcpcd (删除 lease 文件防复用旧 IP)
-        killall dhcpcd 2>/dev/null || true
-        rm -f /var/lib/dhcpcd/*.lease /var/lib/dhcpcd/*.lease6 2>/dev/null || true
+        # 重启 DHCP 客户端 (先杀掉所有旧进程, 防僵尸进程持旧租约)
+        killall udhcpc dhcpcd 2>/dev/null || true
         sleep 1
+        rm -f /var/lib/dhcpcd/*.lease /var/lib/dhcpcd/*.lease6 2>/dev/null || true
+        rm -f /var/lib/misc/udhcpc*.lease 2>/dev/null || true
         dhcpcd    # 后台运行, linkd InitialConnect 建立 WAPI 后 DHCP 自然到账
 
         # bootstrap IP 由 linkd ensureCPERoutes 在 WAPI IP 就绪后自动清理
