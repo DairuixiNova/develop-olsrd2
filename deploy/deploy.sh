@@ -266,16 +266,16 @@ configure_downlink() {
         # Assign new subnet gateway IP
         ip addr add ${net_ip}/${SUBNET#*/} dev eth0
 
-        # Persist (Buildroot compatible)
-        # Persist static IP
-        sed -i '/^auto eth0\$/d; /^iface eth0 inet/d' /etc/network/interfaces 2>/dev/null
-        cat >> /etc/network/interfaces << EOF
+        # Persist: 清理损坏文件后写干净条目 (不用 >> 追加防止无限增长)
+        grep -v 'address\|netmask' /etc/network/interfaces > /tmp/interfaces.clean 2>/dev/null
+        cat >> /tmp/interfaces.clean << EOF
 
 auto eth0
 iface eth0 inet static
     address $net_ip
     netmask 255.255.255.0
 EOF
+        mv /tmp/interfaces.clean /etc/network/interfaces
 
         # Configure dnsmasq for downlink DHCP
         cat > /etc/dnsmasq.conf << EOF

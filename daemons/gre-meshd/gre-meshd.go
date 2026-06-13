@@ -964,39 +964,14 @@ func prefixToNetmask(prefixLen int) string {
 }
 
 func persistIfaceStanza(iface, ip string, prefix int, log *logger) {
-	// 用 ip addr 检查当前配置, 不依赖文件内容 (文件可能被反复写入损坏)
+	// 只做运行时配置, 不写 /etc/network/interfaces (文件易被反复写入损坏)
 	ok, out, _ := run(5*time.Second, "ip", "-4", "addr", "show", "dev", iface)
 	if ok && strings.Contains(out, ip+"/"+strconv.Itoa(prefix)) {
-		return // 已配置, 跳过
+		return
 	}
-
-	mask := prefixToNetmask(prefix)
-	// 清理重复旧条目, 只保留一条
-	content, _ := os.ReadFile("/etc/network/interfaces")
-	lines := strings.Split(string(content), "\n")
-	var clean []string
-	skip := false
-	for _, line := range lines {
-		if strings.Contains(line, "iface "+iface+" inet static") {
-			skip = true
-			continue
-		}
-		if skip && strings.HasPrefix(strings.TrimSpace(line), "address") {
-			continue
-		}
-		if skip && strings.HasPrefix(strings.TrimSpace(line), "netmask") {
-			continue
-		}
-		if skip && strings.TrimSpace(line) == "" {
-			skip = false
-		}
-		clean = append(clean, line)
-	}
-	// 追加新条目
-	clean = append(clean, "", "auto "+iface, "iface "+iface+" inet static",
-		"    address "+ip, "    netmask "+mask)
-	os.WriteFile("/etc/network/interfaces", []byte(strings.Join(clean, "\n")+"\n"), 0644)
-	log.info("persisted %s to /etc/network/interfaces", iface)
+	// 添加 IP (dhcpcd 或其他服务可共存)
+	run(5*time.Second, "ip", "addr", "add", fmt.Sprintf("%s/%d", ip, prefix), "dev", iface)
+	log.info("configured %s with %s/%d", iface, ip, prefix)
 }
 
 func setupDownlink(log *logger) {
