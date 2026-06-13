@@ -115,6 +115,28 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 			delete(d.filled, iface)
 		}
 	}
+
+	// 邻居全部消失的接口: 写入 degraded=1
+	for iface := range d.windows {
+		if _, ok := ifaceHealthy[iface]; ok {
+			continue
+		}
+		buf := d.windows[iface]
+		cur := d.cursors[iface]
+		buf[cur] = 1
+		d.cursors[iface] = (cur + 1) % windowSize
+		if d.cursors[iface] == 0 {
+			d.filled[iface] = true
+		}
+		if d.filled[iface] && d.hasConsecutiveHits(buf) {
+			d.log.warn("链路劣化检测: iface=%s 邻居全部消失连续%d次",
+				iface, consecutiveHit)
+			actions = append(actions, switchAction{iface: iface})
+			delete(d.windows, iface)
+			delete(d.cursors, iface)
+			delete(d.filled, iface)
+		}
+	}
 	d.mu.Unlock()
 
 	for _, a := range actions {

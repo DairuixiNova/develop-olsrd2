@@ -318,9 +318,17 @@ func (c *WapiClient) GetStatus() (*StaStatus, error) {
 		return nil, fmt.Errorf("getStatus: %w", err)
 	}
 
-	// data.data 是嵌套 JSON 字符串, 需要二次解析
+	// data.data 是嵌套 JSON 字符串, CPE 可能附加垃圾数据, 截取到最后的 }
+	innerData := []byte(resp.Data.Data)
+	if idx := bytes.LastIndexByte(innerData, '}'); idx > 0 {
+		innerData = innerData[:idx+1]
+	}
+	// 重连期间 CPE 可能返回空 data, 视为"未就绪"而非错误
+	if len(innerData) == 0 {
+		return nil, fmt.Errorf("getStatus: empty inner data")
+	}
 	var raw systemInfoRaw
-	if err := json.Unmarshal([]byte(resp.Data.Data), &raw); err != nil {
+	if err := json.Unmarshal(innerData, &raw); err != nil {
 		return nil, fmt.Errorf("getStatus: parse nested json: %w", err)
 	}
 
@@ -335,31 +343,27 @@ func (c *WapiClient) GetStatus() (*StaStatus, error) {
 // timeout 为 0 时使用默认 60 秒
 func (c *WapiClient) WaitConnected(expectSSID string, timeout time.Duration) (*StaStatus, error) {
 	if timeout == 0 {
-		timeout = 60 * time.Second
+		timeout = 90 * time.Second // CPE 切换 SSID 需要较长时间
 	}
 
-	// 状态轮询用更短的 HTTP 超时 (CPE 重连时 HTTP 不可靠, 短超时多试)
 	origTimeout := c.client.Timeout
 	c.SetTimeout(3 * time.Second)
 	defer c.SetTimeout(origTimeout)
 
+	// CPE 重连时 WPA 握手期间 HTTP 不可达, 先等 5s 再轮询
+	time.Sleep(5 * time.Second)
+
+	// 切换后立即重新登录 (CPE 重连后旧 token 返回损坏数据)
+	c.Logout()
+	c.Login()
+
 	deadline := time.Now().Add(timeout)
-	errorStreak := 0
 
 	for {
 		status, err := c.GetStatus()
 		if err != nil {
-			errorStreak++
-			c.log.warn("WAPI: 查询状态失败(%d): %v", errorStreak, err)
-			if errorStreak > 10 {
-				return nil, fmt.Errorf("CPE 连续%d次无响应, 放弃", errorStreak)
-			}
-			time.Sleep(500 * time.Millisecond)
-			continue
-		}
-		errorStreak = 0
-
-		if status.Mode == "Client" &&
+			c.log.warn("WAPI: 查询状态失败: %v", err)
+		} else if status.Mode == "Client" &&
 			status.BSSID != "" && status.BSSID != "00:00:00:00:00:00" &&
 			status.SSID != "" {
 			if expectSSID == "" || status.SSID == expectSSID {

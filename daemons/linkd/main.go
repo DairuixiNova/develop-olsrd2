@@ -282,7 +282,7 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 			wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2)
 		if cfg.StaInitialEth1 != "" || cfg.StaInitialEth2 != "" {
 			log.info("DEBUG: LockInitial staEth1=%q staEth2=%q", cfg.StaInitialEth1, cfg.StaInitialEth2)
-			wapiMgr.LockInitial(300 * time.Second) // 5min, 多节点部署 NHDP 收敛需更长时间
+			wapiMgr.LockInitial(120 * time.Second) // 2min, bootstrap 90s 已覆盖收敛期
 		}
 	}
 	// 启动调试控制台
