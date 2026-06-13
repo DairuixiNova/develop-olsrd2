@@ -485,9 +485,11 @@ func getDefaultRouteInfo(pt *persistentTelnet) string {
 	json.Unmarshal([]byte(out), &data)
 	for _, r := range data.Route {
 		if strings.Contains(r.Dst, "0.0.0.0/0") || strings.Contains(r.Dst, "::/0") {
-			gw := r.Lasthop
+			// route_gw=直连下一跳; route_lasthop=OLSR终跳(可能跨级)
+			// 优先用route_gw匹配直接邻居,避免L3等节点误用lasthop
+			gw := r.Gateway
 			if gw == "" || gw == "-" {
-				gw = r.Gateway
+				gw = r.Lasthop
 			}
 			if gw != "" && gw != "-" {
 				return gw
