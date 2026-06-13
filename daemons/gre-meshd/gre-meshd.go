@@ -37,11 +37,11 @@ var version = "unknown"
 // ============================================================
 
 const (
-	pollInterval     = 2         // 轮询间隔 (秒)
-	missCountLimit   = 10        // 连续丢失次数阈值 (10次×2s=20s, 容忍 WAPI 间歇性丢包)
+	pollInterval     = 2  // 轮询间隔 (秒)
+	missCountLimit   = 10 // 连续丢失次数阈值 (10次×2s=20s, 容忍 WAPI 间歇性丢包)
 	httpBase         = "http://127.0.0.1:1980/telnet/"
-	tunnelPrefix     = "tgre"    // 隧道名前缀
-	tunnelMode       = "gre"     // 隧道类型
+	tunnelPrefix     = "tgre" // 隧道名前缀
+	tunnelMode       = "gre"  // 隧道类型
 	tunnelTTL        = 64
 	tunnelIPPoolOct3 = 254       // 隧道 IP 使用 10.254.x.x
 	originatorPrefix = "10.255." // 节点 originator 前缀
@@ -177,55 +177,63 @@ func (p *persistentTelnet) query(cmd string) (string, error) {
 	// 写命令并读响应, 断连自动重试
 	for retry := 0; retry < 2; retry++ {
 
-	// 连接断开时重连
-	if p.conn == nil {
-		conn, err := net.DialTimeout("tcp", telnetAddr, 5*time.Second)
-		if err != nil {
+		// 连接断开时重连
+		if p.conn == nil {
+			conn, err := net.DialTimeout("tcp", telnetAddr, 5*time.Second)
+			if err != nil {
+				return "", err
+			}
+			// 排空 banner (最多等 300ms)
+			conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+			io.Copy(io.Discard, conn)
+			p.conn = conn
+		}
+
+		// 写命令, 末尾不加换行符以避免 olsrd2 多回显一行
+		p.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if _, err := fmt.Fprintf(p.conn, "%s\r\n", cmd); err != nil {
+			p.conn.Close()
+			p.conn = nil
+			if retry == 0 {
+				continue
+			}
 			return "", err
 		}
-		// 排空 banner (最多等 300ms)
-		conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-		io.Copy(io.Discard, conn)
-		p.conn = conn
-	}
 
-	// 写命令, 末尾不加换行符以避免 olsrd2 多回显一行
-	p.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := fmt.Fprintf(p.conn, "%s\r\n", cmd); err != nil {
-		p.conn.Close()
-		p.conn = nil
-		if retry == 0 {
+		// 读响应: 持续读到 500ms 内无新数据为止
+		var buf bytes.Buffer
+		tmp := make([]byte, 4096)
+		for {
+			p.conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			n, err := p.conn.Read(tmp)
+			if n > 0 {
+				buf.Write(tmp[:n])
+			}
+			if err != nil {
+				break // timeout 或 EOF 都退出
+			}
+		}
+
+		// 空响应: olsrd2 已关闭连接 (/-prefix 命令后自动断连),
+		// write 成功但 read 拿到 0 字节, 连接已坏, 重连重试
+		if buf.Len() == 0 && retry == 0 {
+			p.conn.Close()
+			p.conn = nil
 			continue
 		}
-		return "", err
-	}
 
-	// 读响应: 持续读到 500ms 内无新数据为止
-	var buf bytes.Buffer
-	tmp := make([]byte, 4096)
-	for {
-		p.conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-		n, err := p.conn.Read(tmp)
-		if n > 0 {
-			buf.Write(tmp[:n])
+		// 清理响应: 去掉第一行(命令回显)和最后一行(prompt)
+		out := buf.String()
+		lines := strings.Split(out, "\n")
+		var clean []string
+		for _, line := range lines {
+			line = strings.TrimSpace(line)
+			if line == "" || line == cmd || line == ">" {
+				continue
+			}
+			clean = append(clean, line)
 		}
-		if err != nil {
-			break // timeout 或 EOF 都退出
-		}
-	}
-
-	// 清理响应: 去掉第一行(命令回显)和最后一行(prompt)
-	out := buf.String()
-	lines := strings.Split(out, "\n")
-	var clean []string
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" || line == cmd || line == ">" {
-			continue
-		}
-		clean = append(clean, line)
-	}
-	return strings.Join(clean, "\n"), nil
+		return strings.Join(clean, "\n"), nil
 	}
 	return "", fmt.Errorf("telnet retry exhausted")
 }
@@ -443,7 +451,7 @@ func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interf
 			var data map[string]interface{}
 			if parseErr := json.Unmarshal([]byte(raw), &data); parseErr == nil {
 				writeNhdpCache(raw)
-			return data, nil
+				return data, nil
 			}
 		}
 	}
@@ -478,9 +486,9 @@ func getDefaultRouteInfo(pt *persistentTelnet) string {
 	}
 	var data struct {
 		Route []struct {
-			Dst            string `json:"route_dst"`
-			Gateway        string `json:"route_gw"`
-			Lasthop        string `json:"route_lasthop"`
+			Dst     string `json:"route_dst"`
+			Gateway string `json:"route_gw"`
+			Lasthop string `json:"route_lasthop"`
 		} `json:"route"`
 	}
 	json.Unmarshal([]byte(out), &data)
@@ -781,7 +789,7 @@ func createTunnel(pt *persistentTelnet, peerOriginator string, info neighborInfo
 	}
 
 	// 8. 热添加到 NHDP (HTTP)
-	out, err := telnetMgmt(pt, "/add_iface " + tunName)
+	out, err := telnetMgmt(pt, "/add_iface "+tunName)
 	if err == nil && strings.Contains(out, "Added") {
 		log.info("/add_iface %s: OK", tunName)
 	} else {
@@ -810,7 +818,7 @@ func removeTunnel(pt *persistentTelnet, tun *tunnelInfo, log *logger) {
 	log.info("DEL neighbor %s gone -> removing %s", tun.peerOriginator, tun.name)
 
 	// 1. 从 NHDP 热删除 (独立 TCP 连接)
-	out, err := telnetMgmt(pt, "/del_iface " + tun.name)
+	out, err := telnetMgmt(pt, "/del_iface "+tun.name)
 	if err == nil && strings.Contains(strings.ToLower(out), "removed") {
 		log.info("/del_iface %s: OK", tun.name)
 	} else {
@@ -1247,7 +1255,7 @@ func mainLoop(log *logger) {
 								originator, info.linkBindto, tun.changedCount)
 							removeTunnel(pt, tun, log)
 							delete(knownTunnels, originator)
-						blockedOriginators[originator] = true
+							blockedOriginators[originator] = true
 						}
 						continue
 					}
@@ -1265,7 +1273,7 @@ func mainLoop(log *logger) {
 								originator, tun.peerPhysicalIP, info.linkBindto, tun.changedCount)
 							removeTunnel(pt, tun, log)
 							delete(knownTunnels, originator)
-						blockedOriginators[originator] = true
+							blockedOriginators[originator] = true
 							newTun := createTunnel(pt, originator, info, localOriginator, log)
 							if newTun != nil {
 								knownTunnels[originator] = newTun
@@ -1283,13 +1291,15 @@ func mainLoop(log *logger) {
 					knownTunnels[originator] = tun
 					log.info("REMAP %s: tunnel %s key %s -> %s", info.linkBindto, tun.name, matched, originator)
 					// 恢复的隧道可能不在 olsrd2 中 (olsrd2 也重启了)
-					out, err := telnetMgmt(pt, "/add_iface " + tun.name)
+					out, err := telnetMgmt(pt, "/add_iface "+tun.name)
 					if err == nil && strings.Contains(out, "Added") {
 						log.info("/add_iface %s: OK (remap)", tun.name)
 					}
 				} else {
 					// 新邻居: 上联口只建到默认路由网关的隧道 (过滤同级冗余邻居)
-					if blockedOriginators[originator] { continue }
+					if blockedOriginators[originator] {
+						continue
+					}
 					if defaultIface != "" && info.iface == defaultIface && info.linkBindto != defaultGW {
 						continue
 					}
