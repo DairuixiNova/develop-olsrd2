@@ -678,25 +678,19 @@ configure_wapi_mgmt() {
     say "配置 WAPI CPE 管理路由: eth1→$cpe_eth1 eth2→$cpe_eth2"
 
     do_ssh "
-        # --- 清理残留 IP (含 DHCP, 同子网多个 IP 会导致路由问题) ---
-        # 清除非 CPE 的 IP, 仅保留 DHCP 获取的 IP
+        # --- 彻底清理 eth1/eth2 残留静态 IP ---
+        # 用 grep -v 过滤 CPE IP 后逐个删除, 比 case 更可靠
         for iface in eth1 eth2; do
-            ip addr show \$iface 2>/dev/null | grep 'inet ' | awk '{print \$2}' \
-            | while read ip; do
-                case \"\$ip\" in
-                    192.168.71.*) ;;  # 保留 CPE管理
-                    *)
-                        ip addr del \"\$ip\" dev \$iface 2>/dev/null && \
-                            echo \"  清理 \$iface IP: \$ip\"
-                        ;;
-                esac
+            ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v '192.168.71.' \
+            | awk '{print \$2}' | while read ip; do
+                ip addr del \"\$ip\" dev \$iface 2>/dev/null && \
+                    echo \"  清理 \$iface IP: \$ip\"
             done
         done
 
-        # 重启 dhcpcd + 等 eth1/eth2 拿到 DHCP lease
-        # 先删旧 lease, 防止 dhcpcd 重新加回旧 IP (同子网重复 IP 问题)
+        # 重启 dhcpcd (删除 lease 文件防复用旧 IP)
         killall dhcpcd 2>/dev/null || true
-        rm -f /var/lib/dhcpcd/*.lease 2>/dev/null || true
+        rm -f /var/lib/dhcpcd/*.lease /var/lib/dhcpcd/*.lease6 2>/dev/null || true
         sleep 1
         dhcpcd    # 后台运行, linkd InitialConnect 建立 WAPI 后 DHCP 自然到账
 
