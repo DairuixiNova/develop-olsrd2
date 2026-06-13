@@ -174,6 +174,9 @@ func (p *persistentTelnet) query(cmd string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	// 写命令并读响应, 断连自动重试
+	for retry := 0; retry < 2; retry++ {
+
 	// 连接断开时重连
 	if p.conn == nil {
 		conn, err := net.DialTimeout("tcp", telnetAddr, 5*time.Second)
@@ -191,6 +194,9 @@ func (p *persistentTelnet) query(cmd string) (string, error) {
 	if _, err := fmt.Fprintf(p.conn, "%s\r\n", cmd); err != nil {
 		p.conn.Close()
 		p.conn = nil
+		if retry == 0 {
+			continue
+		}
 		return "", err
 	}
 
@@ -220,6 +226,8 @@ func (p *persistentTelnet) query(cmd string) (string, error) {
 		clean = append(clean, line)
 	}
 	return strings.Join(clean, "\n"), nil
+	}
+	return "", fmt.Errorf("telnet retry exhausted")
 }
 
 func (p *persistentTelnet) close() {
