@@ -412,9 +412,19 @@ func queryNhdpJSON(log *logger) (map[string]interface{}, error) {
 
 // writeNhdpCache 原子写入 NHDP JSON 缓存 (tmpfs, 供 linkd 读取)
 func writeNhdpCache(raw string) {
+	// 验证 JSON 有效才写缓存, 避免损坏数据导致 linkd 解析失败
+	var v map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return
+	}
+	// 用 Marshal 重新编码, 保证输出的 JSON 完全有效
+	clean, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
 	tmp := "/tmp/nhdp.json.tmp"
 	dst := "/tmp/nhdp.json"
-	os.WriteFile(tmp, []byte(raw), 0644)
+	os.WriteFile(tmp, clean, 0644)
 	os.Rename(tmp, dst)
 }
 
@@ -429,7 +439,7 @@ func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interf
 		if start >= 0 && end > start {
 			raw = raw[start : end+1]
 			// 无论解析是否成功都写缓存 (后续只要 JSON 修复就能用)
-			writeNhdpCache(raw)
+			// 仅解析成功后写缓存, 用 Marshal 保证 JSON 有效
 			var data map[string]interface{}
 			if parseErr := json.Unmarshal([]byte(raw), &data); parseErr == nil {
 				return data, nil
