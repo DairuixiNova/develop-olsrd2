@@ -76,9 +76,8 @@ func (l *logger) info(format string, args ...interface{}) {
 	if l.writer != nil {
 		l.writer.Info(msg)
 	}
-	if l.debug {
-		fmt.Fprintf(os.Stderr, "INFO: %s\n", msg)
-	}
+	fmt.Fprintf(os.Stderr, "INFO: %s\n", msg)
+	os.Stderr.Sync()
 }
 
 func (l *logger) warn(format string, args ...interface{}) {
@@ -86,9 +85,8 @@ func (l *logger) warn(format string, args ...interface{}) {
 	if l.writer != nil {
 		l.writer.Warning(msg)
 	}
-	if l.debug {
-		fmt.Fprintf(os.Stderr, "WARN: %s\n", msg)
-	}
+	fmt.Fprintf(os.Stderr, "WARN: %s\n", msg)
+	os.Stderr.Sync()
 }
 
 func (l *logger) err(format string, args ...interface{}) {
@@ -96,9 +94,8 @@ func (l *logger) err(format string, args ...interface{}) {
 	if l.writer != nil {
 		l.writer.Err(msg)
 	}
-	if l.debug {
-		fmt.Fprintf(os.Stderr, "ERROR: %s\n", msg)
-	}
+	fmt.Fprintf(os.Stderr, "ERROR: %s\n", msg)
+	os.Stderr.Sync()
 }
 
 // noopLogger 用于 --once 模式 (不写 syslog)
@@ -1215,6 +1212,12 @@ func mainLoop(log *logger) {
 			// 每 5 轮(10s)查一次 OLSR 路由, 避免频繁查询
 			if pollCount%5 == 0 {
 				_cachedDefaultGW = getDefaultRouteInfo(pt)
+				// 清空阻塞列表, 允许之前被误判的邻居重新尝试建隧道
+				if _cachedDefaultGW != "" {
+					for k := range blockedOriginators {
+						delete(blockedOriginators, k)
+					}
+				}
 			}
 			defaultGW := _cachedDefaultGW
 

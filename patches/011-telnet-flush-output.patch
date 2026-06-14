@@ -1,0 +1,15 @@
+diff --git a/src/base/oonf_telnet.c b/src/base/oonf_telnet.c
+index 628dd2a4..dee31969 100644
+--- a/src/base/oonf_telnet.c
++++ b/src/base/oonf_telnet.c
+@@ -432,6 +432,9 @@ _cb_telnet_receive_data(struct oonf_stream_session *session) {
+       chainCommands = true;
+     }
+     while (cmd) {
++      /* Discard leftover unsent output from previous command to prevent
++       * data mixing when TCP send buffer could not flush completely */
++      abuf_setlen(&session->out, 0);
+       len = abuf_getlen(&session->out);
+ 
+       /* handle difference between multicommand and singlecommand mode */
+# PATCH_CHECKSUM: 8e97bddc79e9fa87b28ed4be7794964d0f605c984eb0e13fca6f379dd80b2c89
