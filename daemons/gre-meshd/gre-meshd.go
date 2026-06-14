@@ -485,13 +485,12 @@ func fixTimestamps(raw string) string {
 // 查询失败/空数据时回退到缓存, 避免一次错误导致所有邻居"丢失"
 func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interface{}, error) {
 	raw, err := httpCommand("nhdpinfo json link")
+	var parseErr error
 	if err == nil {
 		// olsrd2 NHDP JSON 含时间后缀如 308m 非合法JSON, 预处理为纯数字
 		raw = fixTimestamps(raw)
-		dec := json.NewDecoder(strings.NewReader(raw))
 		var data map[string]interface{}
-		var decodeErr error
-		if decodeErr = dec.Decode(&data); decodeErr == nil {
+		if parseErr = json.Unmarshal([]byte(raw), &data); parseErr == nil {
 			links, _ := data["link"].([]interface{})
 			log.debug("queryNhdpJSON: HTTP OK, %d links", len(links))
 			jsonBytes, _ := json.Marshal(data)
@@ -501,7 +500,7 @@ func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interf
 			}
 			return data, nil
 		}
-		log.debug("queryNhdpJSON: decode failed: %v, raw=%q", decodeErr, raw[:min(200, len(raw))])
+		log.debug("queryNhdpJSON: decode failed: %v, raw=%q", parseErr, raw[:min(200, len(raw))])
 		os.WriteFile("/tmp/nhdp_dump.txt", []byte(raw), 0644)
 	}
 	if err != nil {
