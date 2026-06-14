@@ -55,8 +55,8 @@ var wapiSubnet = netip.MustParsePrefix("192.168.10.0/24") // WAPI AP 骨干网
 // ============================================================
 
 type logger struct {
-	writer *syslog.Writer
-	debug  bool
+	writer    *syslog.Writer
+	debugMode bool
 }
 
 func newLogger(debug bool) (*logger, error) {
@@ -64,11 +64,11 @@ func newLogger(debug bool) (*logger, error) {
 	if err != nil {
 		// syslog 不可用 (如 Buildroot), 回退到 stderr 输出
 		if debug {
-			return &logger{writer: nil, debug: true}, nil
+			return &logger{writer: nil, debugMode: true}, nil
 		}
-		return &logger{writer: nil, debug: false}, nil
+		return &logger{writer: nil, debugMode: false}, nil
 	}
-	return &logger{writer: w, debug: debug}, nil
+	return &logger{writer: w, debugMode: debug}, nil
 }
 
 func (l *logger) info(format string, args ...interface{}) {
@@ -95,6 +95,15 @@ func (l *logger) err(format string, args ...interface{}) {
 		l.writer.Err(msg)
 	}
 	fmt.Fprintf(os.Stderr, "ERROR: %s\n", msg)
+	os.Stderr.Sync()
+}
+
+func (l *logger) debug(format string, args ...interface{}) {
+	if !l.debugMode {
+		return
+	}
+	msg := fmt.Sprintf(format, args...)
+	fmt.Fprintf(os.Stderr, "DEBUG: %s\n", msg)
 	os.Stderr.Sync()
 }
 
@@ -416,42 +425,52 @@ func queryNhdpJSON(log *logger) (map[string]interface{}, error) {
 }
 
 // writeNhdpCache 原子写入 NHDP JSON 缓存 (tmpfs, 供 linkd 读取)
-func writeNhdpCache(raw string) {
-	// 验证 JSON 有效才写缓存, 避免损坏数据导致 linkd 解析失败
+// 空数据(0 links)不写入, 保留旧缓存防止 linkd 误判邻居全部消失
+// 返回写入的 link 数量
+func writeNhdpCache(raw string) int {
 	var v map[string]interface{}
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
-		return
+		return 0
 	}
-	// 用 Marshal 重新编码, 保证输出的 JSON 完全有效
+	links, _ := v["link"].([]interface{})
+	if len(links) == 0 {
+		return 0
+	}
+	v["cached_at"] = time.Now().Unix()
 	clean, err := json.Marshal(v)
 	if err != nil {
-		return
+		return 0
 	}
 	tmp := "/tmp/nhdp.json.tmp"
 	dst := "/tmp/nhdp.json"
 	os.WriteFile(tmp, clean, 0644)
 	os.Rename(tmp, dst)
+	return len(links)
 }
 
 // queryAndCacheNhdpJSON 查询 NHDP JSON 并缓存 (gre-meshd 主循环使用)
-// 查询失败时回退到缓存, 避免一次 HTTP 错误导致所有邻居"丢失"
+// 走 HTTP(1980)每次新连接, 无 telnet 持久连接数据残留问题
+// 查询失败/空数据时回退到缓存, 避免一次错误导致所有邻居"丢失"
 func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interface{}, error) {
-	raw, err := pt.query("nhdpinfo json link")
+	raw, err := httpCommand("nhdpinfo json link")
 	if err == nil {
-		// 提取 JSON: 从第一个 { 到最后一个 }
 		start := strings.Index(raw, "{")
 		end := strings.LastIndex(raw, "}")
 		if start >= 0 && end > start {
 			raw = raw[start : end+1]
-			// 无论解析是否成功都写缓存 (后续只要 JSON 修复就能用)
-			// 仅解析成功后写缓存
 			var data map[string]interface{}
 			if parseErr := json.Unmarshal([]byte(raw), &data); parseErr == nil {
-				writeNhdpCache(raw)
+				links, _ := data["link"].([]interface{})
+				log.debug("queryNhdpJSON: HTTP OK, %d links", len(links))
+				n := writeNhdpCache(raw)
+				if n == 0 {
+					log.debug("queryNhdpJSON: cache NOT updated (0 links, keeping old)")
+				}
 				return data, nil
 			}
 		}
 	}
+	log.debug("queryNhdpJSON: HTTP failed (%v), fallback to cache", err)
 
 	// 回退缓存
 	cached, err := os.ReadFile("/tmp/nhdp.json")
@@ -462,6 +481,8 @@ func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interf
 	if err := json.Unmarshal(cached, &data); err != nil {
 		return nil, err
 	}
+	links, _ := data["link"].([]interface{})
+	log.debug("queryNhdpJSON: cache fallback, %d links", len(links))
 	return data, nil
 }
 
@@ -469,10 +490,11 @@ func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interf
 // 默认路由查询 (用于上联口去重)
 // ============================================================
 
-// getDefaultRouteInfo 通过持久连接查询 OLSR 默认路由网关
-func getDefaultRouteInfo(pt *persistentTelnet) string {
-	out, err := pt.query("/olsrv2info json route")
+// getDefaultRouteInfo 通过 HTTP 查询 OLSR 默认路由网关
+func getDefaultRouteInfo(log *logger) string {
+	out, err := httpCommand("olsrv2info json route")
 	if err != nil {
+		log.debug("getDefaultRouteInfo: HTTP failed: %v", err)
 		return ""
 	}
 	if idx := strings.Index(out, "{"); idx >= 0 {
@@ -488,20 +510,23 @@ func getDefaultRouteInfo(pt *persistentTelnet) string {
 			Lasthop string `json:"route_lasthop"`
 		} `json:"route"`
 	}
-	json.Unmarshal([]byte(out), &data)
+	if err := json.Unmarshal([]byte(out), &data); err != nil {
+		log.debug("getDefaultRouteInfo: JSON parse error: %v", err)
+		return ""
+	}
 	for _, r := range data.Route {
 		if strings.Contains(r.Dst, "0.0.0.0/0") || strings.Contains(r.Dst, "::/0") {
-			// route_gw=直连下一跳; route_lasthop=OLSR终跳(可能跨级)
-			// 优先用route_gw匹配直接邻居,避免L3等节点误用lasthop
 			gw := r.Gateway
 			if gw == "" || gw == "-" {
 				gw = r.Lasthop
 			}
 			if gw != "" && gw != "-" {
+				log.debug("getDefaultRouteInfo: gw=%s", gw)
 				return gw
 			}
 		}
 	}
+	log.debug("getDefaultRouteInfo: no default route found")
 	return ""
 }
 
@@ -1211,7 +1236,7 @@ func mainLoop(log *logger) {
 			// 上联口只建到默认路由网关的隧道 (同级/冗余邻居不建)
 			// 每 5 轮(10s)查一次 OLSR 路由, 避免频繁查询
 			if pollCount%5 == 0 {
-				_cachedDefaultGW = getDefaultRouteInfo(pt)
+				_cachedDefaultGW = getDefaultRouteInfo(log)
 				// 清空阻塞列表, 允许之前被误判的邻居重新尝试建隧道
 				if _cachedDefaultGW != "" {
 					for k := range blockedOriginators {

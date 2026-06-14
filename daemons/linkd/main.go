@@ -206,7 +206,10 @@ func queryNhdpJSON(log *logger) (map[string]interface{}, error) {
 		raw, _ := os.ReadFile(nhdpCacheFile)
 		var data map[string]interface{}
 		if err := json.Unmarshal(raw, &data); err == nil {
-			return data, nil
+			links, _ := data["link"].([]interface{})
+			if len(links) > 0 {
+				return data, nil
+			}
 		}
 	}
 
