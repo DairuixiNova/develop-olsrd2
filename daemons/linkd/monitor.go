@@ -19,12 +19,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
-	missedHelloThreshold = 2 // 劣化阈值: missed_hello >= 2 (单次瞬态Hello丢失不触发)
-	windowSize           = 5 // 滑动窗口大小 (5 * 2s = 10s)
-	consecutiveHit       = 5 // 连续超标次数 (5次×2s=10s, 过滤 GRE 隧道删除等瞬态)
+	missedHelloThreshold = 2               // 劣化阈值: missed_hello >= 2 (单次瞬态Hello丢失不触发)
+	windowSize           = 15              // 滑动窗口大小 (15 * 2s = 30s)
+	consecutiveHit       = 15              // 连续超标次数 (15次×2s=30s, 过滤 CPE 微断流/路由收敛等瞬态)
+	switchCooldown       = 5 * time.Minute // 切换后冷却期, 防止乒乓切换
 )
 
 var missedHelloRe = regexp.MustCompile(`missed_hello=(\d+)`)
@@ -41,21 +43,23 @@ type LinkMetric struct {
 
 // DegradationDetector 滑动窗口劣化检测器
 type DegradationDetector struct {
-	mu      sync.Mutex
-	windows map[string]*[windowSize]int
-	cursors map[string]int
-	filled  map[string]bool
-	staMgr  StaManager
-	log     *logger
+	mu         sync.Mutex
+	windows    map[string]*[windowSize]int
+	cursors    map[string]int
+	filled     map[string]bool
+	lastSwitch map[string]time.Time // 接口上次切换时间, 用于冷却期
+	staMgr     StaManager
+	log        *logger
 }
 
 func NewDegradationDetector(staMgr StaManager, log *logger) *DegradationDetector {
 	return &DegradationDetector{
-		windows: make(map[string]*[windowSize]int),
-		cursors: make(map[string]int),
-		filled:  make(map[string]bool),
-		staMgr:  staMgr,
-		log:     log,
+		windows:    make(map[string]*[windowSize]int),
+		cursors:    make(map[string]int),
+		filled:     make(map[string]bool),
+		lastSwitch: make(map[string]time.Time),
+		staMgr:     staMgr,
+		log:        log,
 	}
 }
 
@@ -140,6 +144,14 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 	d.mu.Unlock()
 
 	for _, a := range actions {
+		d.mu.Lock()
+		if last, ok := d.lastSwitch[a.iface]; ok && time.Since(last) < switchCooldown {
+			d.log.warn("劣化切换冷却中: iface=%s (距上次切换 %v < %v)", a.iface, time.Since(last), switchCooldown)
+			d.mu.Unlock()
+			continue
+		}
+		d.lastSwitch[a.iface] = time.Now()
+		d.mu.Unlock()
 		d.staMgr.ScanAndSwitch(a.iface)
 	}
 }

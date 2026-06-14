@@ -280,7 +280,7 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 	if wapiMgr != nil {
 		ensureCPERoutes()
 		log.info("DEBUG: before InitConnect staEth1=%q staEth2=%q", cfg.StaInitialEth1, cfg.StaInitialEth2)
-			wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2)
+		wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2)
 		if cfg.StaInitialEth1 != "" || cfg.StaInitialEth2 != "" {
 			log.info("DEBUG: LockInitial staEth1=%q staEth2=%q", cfg.StaInitialEth1, cfg.StaInitialEth2)
 			wapiMgr.LockInitial(120 * time.Second) // 2min, bootstrap 90s 已覆盖收敛期
@@ -310,6 +310,7 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		close(done)
 	}()
 
+	var keepaliveTick int
 	for {
 		select {
 		case <-done:
@@ -323,6 +324,12 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		// 确保 CPE 管理路由存在 (切换 AP 后可能丢失)
 		ensureCPERoutes()
 
+		// 每 60s 保活 WAPI token, 防止 CPE 服务端 300s 会话过期导致 STA 微复位断流
+		keepaliveTick++
+		if keepaliveTick >= 30 {
+			keepaliveTick = 0
+			staMgr.KeepTokenAlive()
+		}
 		nhdpData, err := queryNhdpJSON(log)
 		if err == nil && nhdpData != nil {
 			metrics := parseLinkMetrics(nhdpData)

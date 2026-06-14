@@ -25,6 +25,7 @@ import (
 // StaManager 定义 STA 管理接口, 链路劣化时触发扫描切换
 type StaManager interface {
 	ScanAndSwitch(badIface string) error
+	KeepTokenAlive() // 定期保活 WAPI token, 防止 CPE 服务端会话过期断流
 }
 
 // ============================================================
@@ -43,6 +44,8 @@ func (s *stubStaManager) ScanAndSwitch(badIface string) error {
 	s.log.warn("STUB: ScanAndSwitch(badIface=%s) — 需要配置 WAPI CPE 连接信息", badIface)
 	return nil
 }
+
+func (s *stubStaManager) KeepTokenAlive() {}
 
 // ============================================================
 // WAPI 配置
@@ -685,6 +688,18 @@ func (w *wapiStaManager) ManualSwitch(iface, ssid, encryption, key string) error
 	defer client.Logout()
 
 	return w.switchToSSID(client, iface, ssid, encryption, key)
+}
+
+// KeepTokenAlive 定期刷新 WAPI token, 防止 CPE 服务端会话过期导致 STA 数据面微复位
+func (w *wapiStaManager) KeepTokenAlive() {
+	if err := w.clientEth1.ensureToken(); err != nil {
+		w.log.warn("KeepTokenAlive eth1: %v", err)
+	}
+	if w.clientEth2 != nil {
+		if err := w.clientEth2.ensureToken(); err != nil {
+			w.log.warn("KeepTokenAlive eth2: %v", err)
+		}
+	}
 }
 
 // GetStatusEth 查询指定接口的 STA 状态
