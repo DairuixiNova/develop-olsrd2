@@ -16,7 +16,6 @@ import (
 	"io"
 	"log/syslog"
 	"net"
-	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -128,27 +127,51 @@ type tunnelInfo struct {
 	changedIP      string // 待确认的新 IP
 }
 
-// ============================================================
-// HTTP 客户端 (NHDP JSON 查询)
-// ============================================================
-
-var httpClient = &http.Client{
-	Transport: &http.Transport{DisableKeepAlives: true},
-}
-
-// httpCommand 向 olsrd2 HTTP server 发送 telnet 命令并返回响应
-// cmd 格式如 "nhdpinfo json link", 内部做 URL 编码
+// httpCommand 向 olsrd2 HTTP server 发送 telnet 命令, 用 wget 执行
+// httpCommand 用 raw socket 发 HTTP/1.0 请求到 olsrd2
+// 每次新建连接, 指数退避重试最多 4 次
 func httpCommand(cmd string) (string, error) {
-	resp, err := httpClient.Get(httpBase + strings.ReplaceAll(cmd, " ", "%20"))
-	if err != nil {
-		return "", err
+	path := "/telnet/" + strings.ReplaceAll(cmd, " ", "%20")
+	request := fmt.Sprintf("GET %s HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n", path)
+	delays := []time.Duration{50, 200, 500, 1000} // ms
+
+	var lastErr error
+	for retry := 0; retry < len(delays)+1; retry++ {
+		if retry > 0 {
+			time.Sleep(delays[retry-1] * time.Millisecond)
+		}
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:1980", 3*time.Second)
+		if err != nil {
+			lastErr = fmt.Errorf("dial: %w", err)
+			continue
+		}
+		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		if _, err := fmt.Fprint(conn, request); err != nil {
+			conn.Close()
+			lastErr = fmt.Errorf("write: %w", err)
+			continue
+		}
+		body, err := io.ReadAll(conn)
+		conn.Close()
+		if err != nil {
+			lastErr = fmt.Errorf("read: %w", err)
+			continue
+		}
+		// 跳过HTTP头: \r\n\r\n 或 \n\n, 或直接找JSON {
+		rawStr := string(body)
+		if idx := strings.Index(rawStr, "\r\n\r\n"); idx >= 0 {
+			body = body[idx+4:]
+		} else if idx := strings.Index(rawStr, "\n\n"); idx >= 0 {
+			body = body[idx+2:]
+		} else if idx := strings.Index(rawStr, "{"); idx >= 0 {
+			body = body[idx:]
+		}
+		if len(body) > 0 {
+			return string(body), nil
+		}
+		lastErr = fmt.Errorf("empty body (%d bytes raw)", len(body))
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	return string(body), nil
+	return "", fmt.Errorf("httpCommand exhausted: %w", lastErr)
 }
 
 // ============================================================
@@ -449,28 +472,41 @@ func writeNhdpCache(raw string) int {
 }
 
 // queryAndCacheNhdpJSON 查询 NHDP JSON 并缓存 (gre-meshd 主循环使用)
+// fixTimestamps 修复 olsrd2 NHDP JSON 中的时间后缀
+// "308m" 等非合法 JSON number, Go json.Decoder 报 invalid character 'm'
+var timeSuffixRe = regexp.MustCompile(`:([0-9]+(\.[0-9]+)?)m\b`)
+
+func fixTimestamps(raw string) string {
+	return timeSuffixRe.ReplaceAllString(raw, ":$1")
+}
+
+// queryAndCacheNhdpJSON 查询 NHDP JSON 并缓存 (gre-meshd 主循环使用)
 // 走 HTTP(1980)每次新连接, 无 telnet 持久连接数据残留问题
 // 查询失败/空数据时回退到缓存, 避免一次错误导致所有邻居"丢失"
 func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interface{}, error) {
 	raw, err := httpCommand("nhdpinfo json link")
 	if err == nil {
-		start := strings.Index(raw, "{")
-		end := strings.LastIndex(raw, "}")
-		if start >= 0 && end > start {
-			raw = raw[start : end+1]
-			var data map[string]interface{}
-			if parseErr := json.Unmarshal([]byte(raw), &data); parseErr == nil {
-				links, _ := data["link"].([]interface{})
-				log.debug("queryNhdpJSON: HTTP OK, %d links", len(links))
-				n := writeNhdpCache(raw)
-				if n == 0 {
-					log.debug("queryNhdpJSON: cache NOT updated (0 links, keeping old)")
-				}
-				return data, nil
+		// olsrd2 NHDP JSON 含时间后缀如 308m 非合法JSON, 预处理为纯数字
+		raw = fixTimestamps(raw)
+		dec := json.NewDecoder(strings.NewReader(raw))
+		var data map[string]interface{}
+		var decodeErr error
+		if decodeErr = dec.Decode(&data); decodeErr == nil {
+			links, _ := data["link"].([]interface{})
+			log.debug("queryNhdpJSON: HTTP OK, %d links", len(links))
+			jsonBytes, _ := json.Marshal(data)
+			n := writeNhdpCache(string(jsonBytes))
+			if n == 0 {
+				log.debug("queryNhdpJSON: cache NOT updated (0 links, keeping old)")
 			}
+			return data, nil
 		}
+		log.debug("queryNhdpJSON: decode failed: %v, raw=%q", decodeErr, raw[:min(200, len(raw))])
+		os.WriteFile("/tmp/nhdp_dump.txt", []byte(raw), 0644)
 	}
-	log.debug("queryNhdpJSON: HTTP failed (%v), fallback to cache", err)
+	if err != nil {
+		log.debug("queryNhdpJSON: HTTP failed (%v), fallback to cache", err)
+	}
 
 	// 回退缓存
 	cached, err := os.ReadFile("/tmp/nhdp.json")
