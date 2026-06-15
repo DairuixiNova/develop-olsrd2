@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	missedHelloThreshold = 2               // 劣化阈值: missed_hello >= 2
+	missedHelloThreshold = 1               // 劣化阈值: missed_hello >= 1
 	windowSize           = 15              // 滑动窗口大小 (15 * 2s = 30s)
 	consecutiveHit       = 15              // 连续超标次数 (15次×2s=30s)
 	switchCooldown       = 5 * time.Minute // 切换后冷却期, 防止乒乓切换
