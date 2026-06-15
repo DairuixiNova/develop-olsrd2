@@ -295,6 +295,9 @@ EOF
         echo 'dnsmasq started on eth0'
 
         # MASQUERADE for WAPI AP L3 filtering workaround
+        # 先清理旧规则防止累积 (每次部署 -A 叠加)
+        while iptables -t nat -D POSTROUTING -o eth1 -j MASQUERADE 2>/dev/null; do :; done
+        while iptables -t nat -D POSTROUTING -o eth2 -j MASQUERADE 2>/dev/null; do :; done
         iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE 2>/dev/null
         iptables -t nat -A POSTROUTING -o eth2 -j MASQUERADE 2>/dev/null
     "
