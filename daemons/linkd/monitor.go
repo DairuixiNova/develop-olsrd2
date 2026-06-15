@@ -1,7 +1,7 @@
 // monitor.go — 链路劣化检测器
 //
-// 滑动窗口检测: 窗口大小 5 次 (10s), 用 NHDP 原生 missed_hello 指标。
-// missed_hello > 0 连续 3 次触发 ScanAndSwitch 切换 AP。
+// 滑动窗口检测: 窗口大小 15 次 (30s), 用 NHDP 原生 missed_hello 指标。
+// 连续 15 次或密度 >=8/15 次触发 ScanAndSwitch 切换 AP。
 //
 // 不用 domain_metric_in_raw: ff_dat_metric 的 RFC 7181 压缩编码对
 // 瞬态丢包几乎不响应 (80% 丢包 30s 后值不变), 无法用于实时劣化检测。
@@ -26,6 +26,7 @@ const (
 	missedHelloThreshold = 1               // 劣化阈值: missed_hello >= 1
 	windowSize           = 15              // 滑动窗口大小 (15 * 2s = 30s)
 	consecutiveHit       = 15              // 连续超标次数 (15次×2s=30s)
+	densityHit           = 8               // 密度阈值: 窗口内坏采样>=8次触发
 	switchCooldown       = 5 * time.Minute // 切换后冷却期, 防止乒乓切换
 	gwOriginator         = "192.168.10.1"  // GW 的 OLSR originator, 直连GW时跳数=1不切换
 )
@@ -118,6 +119,13 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 			delete(d.windows, iface)
 			delete(d.cursors, iface)
 			delete(d.filled, iface)
+		} else if d.hasDensity(buf) {
+			d.log.warn("链路劣化检测: iface=%s 密度%d/%d次",
+				iface, densityHit, windowSize)
+			actions = append(actions, switchAction{iface: iface})
+			delete(d.windows, iface)
+			delete(d.cursors, iface)
+			delete(d.filled, iface)
 		}
 	}
 
@@ -136,6 +144,13 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 		if d.filled[iface] && d.hasConsecutiveHits(buf) {
 			d.log.warn("链路劣化检测: iface=%s 邻居全部消失连续%d次, 触发切换",
 				iface, consecutiveHit)
+			actions = append(actions, switchAction{iface: iface})
+			delete(d.windows, iface)
+			delete(d.cursors, iface)
+			delete(d.filled, iface)
+		} else if d.filled[iface] && d.hasDensity(buf) {
+			d.log.warn("链路劣化检测: iface=%s 邻居消失密度%d/%d次, 触发切换",
+				iface, densityHit, windowSize)
 			actions = append(actions, switchAction{iface: iface})
 			delete(d.windows, iface)
 			delete(d.cursors, iface)
@@ -185,6 +200,14 @@ func (d *DegradationDetector) hasConsecutiveHits(buf *[windowSize]int) bool {
 		}
 	}
 	return false
+}
+
+func (d *DegradationDetector) hasDensity(buf *[windowSize]int) bool {
+	total := 0
+	for _, v := range buf {
+		total += v
+	}
+	return total >= densityHit
 }
 
 // parseLinkMetrics 从 NHDP JSON 解析链路指标
