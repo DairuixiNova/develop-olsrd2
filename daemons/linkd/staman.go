@@ -145,6 +145,7 @@ func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) bool {
 		// 重试登录: 部署时 CPE 管理路由/bootstrap IP 可能未就绪
 		var loginErr error
 		for retry := 0; retry < 10; retry++ {
+			removeLinkLocalIPs() // 清理 dhcpcd fallback 的 169.254, 避免干扰源 IP
 			ensureCPERoutes() // 确保每次重试前路由/bootstrap IP 就位
 			loginErr = client.Login()
 			if loginErr == nil {
@@ -164,9 +165,13 @@ func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) bool {
 			continue
 		}
 
-		// CPE 状态和 DHCP 都确认时跳过, 防止 CPE 返回缓存状态误判
-		if hasDHCP && st.Mode == "Client" && st.SSID == ssid {
-			w.log.info("InitialConnect %s: 已连接 %s (DHCP OK), 跳过", iface, ssid)
+		// 已在正确 SSID: 不切换, 直接等待 DHCP
+		if st.Mode == "Client" && st.SSID == ssid {
+			if hasDHCP {
+				w.log.info("InitialConnect %s: 已连接 %s (DHCP OK), 跳过", iface, ssid)
+			} else {
+				w.log.info("InitialConnect %s: 已在 %s, 等待 DHCP...", iface, ssid)
+			}
 			continue
 		}
 
@@ -498,10 +503,9 @@ func ensureCPERoutes() {
 		// replace 确保路由存在
 		exec.Command("ip", "route", "replace", cpeIP+"/32", "dev", iface).Run()
 
-		hasDynamic := strings.Contains(outStr, "dynamic")
 		hasMgmtIP := cpeMgmtRe.Match(out)
 
-		// 检查是否有非 192.168.71.x 且非 169.254.x.x 的 routable IP
+		// 检查是否有非 192.168.71.x 且非 169.254.x.x 的可路由 IP
 		hasRoutableIP := false
 		for _, m := range ipRe.FindAllStringSubmatch(outStr, -1) {
 			ip := m[1]
@@ -511,11 +515,11 @@ func ensureCPERoutes() {
 			}
 		}
 
-		if hasDynamic && hasMgmtIP {
-			// WAPI IP 就绪: 删除 bootstrap IP (避免污染组播源地址)
+		if hasRoutableIP && hasMgmtIP {
+			// 已有可路由 IP, 删除 bootstrap IP (避免污染组播源地址)
 			exec.Command("ip", "addr", "del", "192.168.71.230/32", "dev", iface).Run()
 		} else if !hasRoutableIP && !hasMgmtIP {
-			// 无任何可用 IP: 添加 bootstrap IP 使 CPE 可达
+			// 无任何可路由 IP: 添加 bootstrap IP 使内核有源地址可达 CPE
 			exec.Command("ip", "addr", "add", "192.168.71.230/32", "dev", iface).Run()
 		}
 	}

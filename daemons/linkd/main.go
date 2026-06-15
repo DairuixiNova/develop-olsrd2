@@ -281,6 +281,7 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 
 	// 冷启动: 确保 CPE 可达, 自动连接初始 AP
 	if wapiMgr != nil {
+		removeLinkLocalIPs() // 先清理 dhcpcd fallback 的 169.254, 避免干扰源 IP 选择
 		ensureCPERoutes()
 		log.info("DEBUG: before InitConnect staEth1=%q staEth2=%q", cfg.StaInitialEth1, cfg.StaInitialEth2)
 		wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2)

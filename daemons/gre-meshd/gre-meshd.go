@@ -525,44 +525,29 @@ func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interf
 // 默认路由查询 (用于上联口去重)
 // ============================================================
 
-// getDefaultRouteInfo 通过 HTTP 查询 OLSR 默认路由网关
-func getDefaultRouteInfo(log *logger) string {
-	out, err := httpCommand("olsrv2info json route")
-	if err != nil {
-		log.debug("getDefaultRouteInfo: HTTP failed: %v", err)
-		return ""
-	}
-	if idx := strings.Index(out, "{"); idx >= 0 {
-		out = out[idx:]
-		if end := strings.LastIndex(out, "}"); end > 0 {
-			out = out[:end+1]
+// getUplinkGateways 从 uplink 接口子网推导上级网关 (x.x.x.1)
+// 物理口 IP 由拓扑固定, 不受 GRE 隧道/路由波动干扰
+// 返回 map[iface]gateway, 仅包含有有效 /24 子网的接口
+func getUplinkGateways(log *logger) map[string]string {
+	gateways := make(map[string]string)
+	for _, iface := range []string{"eth1", "eth2"} {
+		out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
+		if err != nil {
+			continue
 		}
-	}
-	var data struct {
-		Route []struct {
-			Dst     string `json:"route_dst"`
-			Gateway string `json:"route_gw"`
-			Lasthop string `json:"route_lasthop"`
-		} `json:"route"`
-	}
-	if err := json.Unmarshal([]byte(out), &data); err != nil {
-		log.debug("getDefaultRouteInfo: JSON parse error: %v", err)
-		return ""
-	}
-	for _, r := range data.Route {
-		if strings.Contains(r.Dst, "0.0.0.0/0") || strings.Contains(r.Dst, "::/0") {
-			gw := r.Gateway
-			if gw == "" || gw == "-" {
-				gw = r.Lasthop
-			}
-			if gw != "" && gw != "-" {
-				log.debug("getDefaultRouteInfo: gw=%s", gw)
-				return gw
+		// 匹配 inet x.x.x.X/24 (只取 /24 子网, 忽略 /32 bootstrap 和 /16 link-local)
+		re := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+)\.\d+/(\d+)`)
+		for _, m := range re.FindAllStringSubmatch(string(out), -1) {
+			prefix, mask := m[1], m[2]
+			if mask == "24" {
+				gw := prefix + ".1"
+				gateways[iface] = gw
+				log.debug("getUplinkGateways: %s -> %s", iface, gw)
+				break
 			}
 		}
 	}
-	log.debug("getDefaultRouteInfo: no default route found")
-	return ""
+	return gateways
 }
 
 // ============================================================
@@ -1229,7 +1214,7 @@ func mainLoop(log *logger) {
 
 	// 默认路由规则清理过的邻居不再重建隧道
 	blockedOriginators := make(map[string]bool)
-	var _cachedDefaultGW string
+	var _cachedUplinkGWs map[string]string
 
 	// 信号处理
 	done := make(chan struct{})
@@ -1268,37 +1253,26 @@ func mainLoop(log *logger) {
 		{
 			active := filterNeighbors(nhdpData)
 
-			// 上联口只建到默认路由网关的隧道 (同级/冗余邻居不建)
-			// 每 5 轮(10s)查一次 OLSR 路由, 避免频繁查询
+			// 上联口只建到上级网关的隧道 (同级/冗余邻居不建)
+			// 每 5 轮(10s)重新推导网关, 从接口子网计算不受路由波动干扰
 			if pollCount%5 == 0 {
-				_cachedDefaultGW = getDefaultRouteInfo(log)
+				_cachedUplinkGWs = getUplinkGateways(log)
 				// 清空阻塞列表, 允许之前被误判的邻居重新尝试建隧道
-				if _cachedDefaultGW != "" {
+				if len(_cachedUplinkGWs) > 0 {
 					for k := range blockedOriginators {
 						delete(blockedOriginators, k)
 					}
 				}
 			}
-			defaultGW := _cachedDefaultGW
-
-			// 找到默认路由邻居所在的接口 (只在此接口上去重)
-			defaultIface := ""
-			if defaultGW != "" {
-				for _, info := range active {
-					if info.linkBindto == defaultGW {
-						defaultIface = info.iface
-						break
-					}
-				}
-			}
+			uplinkGWs := _cachedUplinkGWs
 
 			// 处理新增/已有邻居
 			for originator, info := range active {
 				if tun, exists := knownTunnels[originator]; exists {
-					// OLSR 收敛后清理上联口非网关隧道
-					if defaultIface != "" && tun.iface == defaultIface && tun.peerPhysicalIP != defaultGW {
-						log.info("REMOVE %s: tunnel %s on uplink %s not default gw %s",
-							originator, tun.name, tun.iface, defaultGW)
+					// 清理上联口非网关隧道: 每个 uplink 口只保留到该口网关的隧道
+					if expectedGW, ok := uplinkGWs[tun.iface]; ok && tun.peerPhysicalIP != expectedGW {
+						log.info("REMOVE %s: tunnel %s on uplink %s not gateway %s",
+							originator, tun.name, tun.iface, expectedGW)
 						removeTunnel(pt, tun, log)
 						delete(knownTunnels, originator)
 						blockedOriginators[originator] = true
@@ -1324,14 +1298,14 @@ func mainLoop(log *logger) {
 					}
 					tun.changedCount = 0
 
-					// IP 变化稳定化: 连续确认后才重建隧道
+					// IP 变化稳定化: 独立低阈值(3次=6s), 避免隧道长时间用旧 IP
 					if tun.peerPhysicalIP != info.linkBindto {
 						if tun.changedIP != info.linkBindto {
 							tun.changedIP = info.linkBindto
 							tun.changedCount = 0
 						}
 						tun.changedCount++
-						if tun.changedCount >= missCountLimit {
+						if tun.changedCount >= 3 {
 							log.info("peer %s IP changed: %s -> %s (confirmed after %d polls)",
 								originator, tun.peerPhysicalIP, info.linkBindto, tun.changedCount)
 							removeTunnel(pt, tun, log)
@@ -1359,11 +1333,11 @@ func mainLoop(log *logger) {
 						log.info("/add_iface %s: OK (remap)", tun.name)
 					}
 				} else {
-					// 新邻居: 上联口只建到默认路由网关的隧道 (过滤同级冗余邻居)
+					// 新邻居: 上联口只建到该口网关的隧道 (过滤同级冗余邻居)
 					if blockedOriginators[originator] {
 						continue
 					}
-					if defaultIface != "" && info.iface == defaultIface && info.linkBindto != defaultGW {
+					if expectedGW, ok := uplinkGWs[info.iface]; ok && info.linkBindto != expectedGW {
 						continue
 					}
 					newTun := createTunnel(pt, originator, info, localOriginator, log)

@@ -256,6 +256,9 @@ configure_downlink() {
     say "配置下行: eth0 ← $net_ip/${SUBNET#*/}"
 
     do_ssh "
+        # 确保 eth0 已启用 (冷启动后可能为 DOWN)
+        ip link set eth0 up
+
         # Flush all old non-link-local IPs on eth0
         ip addr show eth0 | grep 'inet ' | grep -v '169.254.' | awk '{print \$2}' \
             | while read old_ip; do
@@ -678,14 +681,17 @@ configure_wapi_mgmt() {
     say "配置 WAPI CPE 管理路由: eth1→$cpe_eth1 eth2→$cpe_eth2"
 
     do_ssh "
-        # --- 彻底清理 eth1/eth2 残留静态 IP ---
-        # 用 grep -v 过滤 CPE IP 后逐个删除, 比 case 更可靠
+        # --- 彻底清理 eth1/eth2 所有残留 IP (含 CPE bootstrap 192.168.71.x) ---
+        # eth 口上不应出现 192.168.71.x 地址, CPE 管理通过 /32 路由实现
         for iface in eth1 eth2; do
-            ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v '192.168.71.' \
+            ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v '169.254.' \
             | awk '{print \$2}' | while read ip; do
                 ip addr del \"\$ip\" dev \$iface 2>/dev/null && \
                     echo \"  清理 \$iface IP: \$ip\"
             done
+            # 同时清理该 iface 上的旧 192.168.71.x 路由 (防止残留)
+            ip route | grep '192.168.71.' | awk -v if=\$iface '\$NF==if {print \$1}' \
+                | while read old; do ip route del \"\$old\" dev \$iface 2>/dev/null || true; done
         done
 
         # 重启 DHCP 客户端 (SIGKILL 强制杀, 防 SIGTERM 杀不掉的僵尸)
@@ -694,19 +700,6 @@ configure_wapi_mgmt() {
         rm -f /var/lib/dhcpcd/*.lease /var/lib/dhcpcd/*.lease6 2>/dev/null || true
         rm -f /var/lib/misc/udhcpc*.lease 2>/dev/null || true
         dhcpcd    # 后台运行, linkd InitialConnect 建立 WAPI 后 DHCP 自然到账
-
-        # bootstrap IP 由 linkd ensureCPERoutes 在 WAPI IP 就绪后自动清理
-        # (不要在此删除, linkd 可能还没启动)
-
-        # --- 清理旧的 WAPI 管理 IP (防止多次部署残留) ---
-        ip addr show eth1 | grep 'inet ' | grep -o '192\.168\.71\.[0-9]*/[0-9]*' \
-            | while read old; do ip addr del \$old dev eth1 2>/dev/null || true; done
-        ip route | grep '192.168.71.' | awk '{print \$1}' \
-            | while read old; do ip route del \$old dev eth1 2>/dev/null || true; done
-        ip addr show eth2 | grep 'inet ' | grep -o '192\.168\.71\.[0-9]*/[0-9]*' \
-            | while read old; do ip addr del \$old dev eth2 2>/dev/null || true; done
-        ip route | grep '192.168.71.' | awk '{print \$1}' \
-            | while read old; do ip route del \$old dev eth2 2>/dev/null || true; done
 
         # --- 配置 CPE 管理路由和防火墙规则 ---
         # CPE 管理流量不能走 MASQUERADE, 否则源 IP 被改导致 CPE 不响应
