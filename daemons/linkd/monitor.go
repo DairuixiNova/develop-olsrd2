@@ -121,7 +121,7 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 		}
 	}
 
-	// 邻居全部消失: 仅告警不切换, CPE 已断开时切AP只会更乱, 让CPE自恢复
+	// 邻居全部消失: 同样触发切换, 丢包/干扰也可能导致全消失未必是CPE断开
 	for iface := range d.windows {
 		if _, ok := ifaceHealthy[iface]; ok {
 			continue
@@ -134,14 +134,12 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 			d.filled[iface] = true
 		}
 		if d.filled[iface] && d.hasConsecutiveHits(buf) {
-			d.log.warn("链路劣化检测: iface=%s 邻居全部消失连续%d次 (不切换,让CPE自恢复)",
+			d.log.warn("链路劣化检测: iface=%s 邻居全部消失连续%d次, 触发切换",
 				iface, consecutiveHit)
-			// 不触发切换, 重置窗口让 CPE 自恢复
-			for i := range buf {
-				buf[i] = 0
-			}
-			d.cursors[iface] = 0
-			d.filled[iface] = false
+			actions = append(actions, switchAction{iface: iface})
+			delete(d.windows, iface)
+			delete(d.cursors, iface)
+			delete(d.filled, iface)
 		}
 	}
 	d.mu.Unlock()

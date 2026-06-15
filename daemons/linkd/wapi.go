@@ -353,16 +353,27 @@ func (c *WapiClient) WaitConnected(expectSSID string, timeout time.Duration) (*S
 	// CPE 重连时 WPA 握手期间 HTTP 不可达, 先等 5s 再轮询
 	time.Sleep(5 * time.Second)
 
-	// 切换后立即重新登录 (CPE 重连后旧 token 返回损坏数据)
-	c.Logout()
-	c.Login()
-
+	// 切换后重新登录, 失败时轮询重试
 	deadline := time.Now().Add(timeout)
+	reLogin := true
 
 	for {
+		if reLogin {
+			c.Logout()
+			if err := c.Login(); err != nil {
+				c.log.warn("WAPI: relogin failed: %v", err)
+				if time.Now().After(deadline) {
+					return nil, fmt.Errorf("等待连接超时 (%v)", timeout)
+				}
+				time.Sleep(2 * time.Second)
+				continue
+			}
+			reLogin = false
+		}
 		status, err := c.GetStatus()
 		if err != nil {
 			c.log.warn("WAPI: 查询状态失败: %v", err)
+			reLogin = true // getStatus 失败可能是 token 过期, 重登录
 		} else if status.Mode == "Client" &&
 			status.BSSID != "" && status.BSSID != "00:00:00:00:00:00" &&
 			status.SSID != "" {
