@@ -350,8 +350,8 @@ func (c *WapiClient) WaitConnected(expectSSID string, timeout time.Duration) (*S
 	c.SetTimeout(3 * time.Second)
 	defer c.SetTimeout(origTimeout)
 
-	// CPE 重连时 WPA 握手期间 HTTP 不可达, 先等 5s 再轮询
-	time.Sleep(5 * time.Second)
+	// CPE WiFi 重连 + HTTP 启动实测需 10-20s, 等 15s 跳过大部分 dead zone
+	time.Sleep(15 * time.Second)
 
 	// 切换后重新登录, 失败时轮询重试
 	deadline := time.Now().Add(timeout)
@@ -365,7 +365,7 @@ func (c *WapiClient) WaitConnected(expectSSID string, timeout time.Duration) (*S
 				if time.Now().After(deadline) {
 					return nil, fmt.Errorf("等待连接超时 (%v)", timeout)
 				}
-				time.Sleep(2 * time.Second)
+				time.Sleep(5 * time.Second)
 				continue
 			}
 			reLogin = false
