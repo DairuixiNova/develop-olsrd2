@@ -569,10 +569,35 @@ RCLOCALEOF
                 echo 'rc.local 已创建 (eth1 调优持久化)'
             fi
         else
-            # Remove DHCP default routes on node, let olsrd2 handle routing
+            # --- Mesh 节点: eth STA 口性能调优 (防 dwmac-sunxi link flap) ---
+            for iface in eth1 eth2; do
+                ip link show \$iface 2>/dev/null | grep -q 'state UP' || continue
+                ethtool -G \$iface rx 1024 tx 1024 2>/dev/null
+                ethtool -A \$iface rx on tx on 2>/dev/null
+                echo f > /sys/class/net/\$iface/queues/rx-0/rps_cpus 2>/dev/null
+            done
+
+            # Remove DHCP default routes, let olsrd2 handle routing
             ip route show default | grep dhcp | while read r; do
                 ip route del \$r 2>/dev/null && echo \"已删DHCP默认路由\"
             done
+
+            # 持久化 (重启不丢失)
+            if [ ! -f /etc/rc.local ] || ! grep -q 'ethtool.*rx 1024' /etc/rc.local 2>/dev/null; then
+                cat > /etc/rc.local << RCLOCALEOF
+#!/bin/sh
+# olsrd2 node: STA 口性能调优 + 防 link flap
+ethtool -G eth1 rx 1024 tx 1024 2>/dev/null
+ethtool -A eth1 rx on tx on 2>/dev/null
+echo f > /sys/class/net/eth1/queues/rx-0/rps_cpus 2>/dev/null
+ethtool -G eth2 rx 1024 tx 1024 2>/dev/null
+ethtool -A eth2 rx on tx on 2>/dev/null
+echo f > /sys/class/net/eth2/queues/rx-0/rps_cpus 2>/dev/null
+exit 0
+RCLOCALEOF
+                chmod +x /etc/rc.local
+                echo 'rc.local 已创建 (STA 口调优持久化)'
+            fi
         fi
     "
 }
