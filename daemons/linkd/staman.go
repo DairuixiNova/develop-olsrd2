@@ -146,7 +146,7 @@ func (w *wapiStaManager) InitialConnect(ssidEth1, ssidEth2 string) bool {
 		var loginErr error
 		for retry := 0; retry < 10; retry++ {
 			removeLinkLocalIPs() // 清理 dhcpcd fallback 的 169.254, 避免干扰源 IP
-			ensureCPERoutes() // 确保每次重试前路由/bootstrap IP 就位
+			ensureCPERoutes()    // 确保每次重试前路由/bootstrap IP 就位
 			loginErr = client.Login()
 			if loginErr == nil {
 				break

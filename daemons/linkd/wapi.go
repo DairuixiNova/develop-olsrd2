@@ -88,9 +88,9 @@ type systemInfoRequest struct {
 }
 
 type systemInfoResponse struct {
-	Code    int              `json:"code"`
-	Message string           `json:"message"`
-	Data    systemInfoData   `json:"data"`
+	Code    int            `json:"code"`
+	Message string         `json:"message"`
+	Data    systemInfoData `json:"data"`
 }
 
 type systemInfoData struct {
