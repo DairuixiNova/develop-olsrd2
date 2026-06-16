@@ -1,0 +1,13 @@
+/.cproject
+/.project
+/.settings
+/cmake/version.cmake
+/.kdev4/
+/*.kdev4
+/*.tar.gz
+/*.tar.bz2
+/*.zip
+/*.deb
+/doxygen_sqlite3.db
+/doxygen_objdb_*.tmp
+/doxygen_entrydb_*.tmp

@@ -9,4 +9,4 @@ option(OONF_NO_TESTING "Disable tests" ON)
 option(OONF_NO_WERROR "Disable -Werror" OFF)
 
 # Add the upstream OONF build
-add_subdirectory(upstream/OONF)
+add_subdirectory(OONF)

@@ -35,8 +35,7 @@ OLSRv2 路由协议嵌入式部署，基于 OONF 框架。
 ## 项目结构
 
 ```
-├── upstream/OONF/     # 上游源码 (git submodule)
-├── patches/           # 自定义补丁 (.patch)，含 checksum 防篡改
+├── OONF/              # OLSR.org Network Framework 源码 (vendor)
 ├── toolchain/         # 交叉编译 CMake 工具链
 ├── daemons/
 │   ├── gre-meshd/     # GRE 隧道自动管理 (Go)
@@ -88,7 +87,7 @@ nc 127.0.0.1 2010
 ## 首次克隆
 
 ```bash
-git clone --recursive git@github.com:yuukang/olsrd2.git
+git clone git@github.com:yuukang/olsrd2.git
 ```
 
 ## 编译
@@ -129,25 +128,7 @@ git clone --recursive git@github.com:yuukang/olsrd2.git
 
 ADB 模式自动检测设备 IP，无需密码和跳板。USB 路径通过 `adb devices -l` 确认，每次拔插后需重新识别路径对应的节点身份。
 
-## 更新上游
-
-```bash
-git submodule update --remote upstream/OONF
-```
-
-## 补丁列表
-
-| 补丁 | 说明 |
-|------|------|
-| `001-version-from-build.patch` | 从预生成的 version.cmake 加载版本号，支持 `/` 字符的 SOVERSION |
-| `002-unicast-hello.patch` | unicast Hello + P2P 组播发送：P2P 接口用组播 target 发（GRE 封成单播），普通接口有邻居时单播、冷启动组播 |
-| `003-hot-iface.patch` | 接口热添加/热删除：`/add_iface` `/del_iface` 直接操作 NHDP 运行时，完整初始化 socket（组播地址、接口绑定、SO_BINDTODEVICE） |
-| `004-accept-unicast-ptp.patch` | P2P 接口单播包 metric 计算修复 |
-| `005-exclude-linklocal-acl.patch` | OS 层过滤 169.254.0.0/16 link-local 地址 + 192.168.71.0/24 WAPI CPE 管理网地址 |
-| `006-reflect-guard.patch` | 多网口节点组播回环防护：收到 src 为本机 IP 的 Hello 时跳过 |
-| `007-p2p-flood-ipv4.patch` | P2P 接口强制 IPv4 flooding，解决 GRE 链路因 dualstack 分类导致 IPv4 TC 转发被阻 |
-| `008-p2p-mpr-fallback.patch` | RFC7181 flooding MPR N2 为空时（P2P 单邻居）默认选为 flooding MPR + 同一邻居双链路时优先 GRE 隧道 |
-| `009-sym-guard.patch` | `neigh->symmetric` 上下溢保护 |
+## OONF 源码修改
 
 ## 接口热添加/热删除
 
@@ -173,68 +154,6 @@ unicast_hello   true
 ```
 
 有已知邻居时用单播发送，仅冷启动时回退组播。避免 WAPI STA 芯片组播队列拥塞导致丢包。
-
-## 补丁管理 (patch.sh)
-
-**切勿直接编辑 `patches/` 目录下的 `.patch` 文件！** 每个 patch 末尾包含 SHA256 checksum，直接编辑会导致校验失败，`apply` 会拒绝执行。
-
-所有补丁操作通过 `scripts/patch.sh` 完成：
-
-```bash
-# 基本操作
-./scripts/patch.sh apply                # 应用所有补丁
-./scripts/patch.sh apply --stop-after N  # 只应用到第 N 个补丁
-./scripts/patch.sh revert               # 回滚所有补丁（精准回滚）
-./scripts/patch.sh status               # 查看状态
-./scripts/patch.sh status --porcelain   # 机器可读格式
-./scripts/patch.sh verify               # 完整性验证
-```
-
-### 新建补丁
-
-修改未被任何现有 patch 占用的文件时，新建补丁会自动排除已应用 patch 的文件：
-
-```bash
-./scripts/patch.sh apply
-# 修改 upstream/OONF/ 源码 ...
-./scripts/patch.sh create --name <功能名称>
-```
-
-如果修改的文件已被其他 patch 占用，使用 `--force` 自动隔离（不同区域自动处理，同区域报错）：
-
-```bash
-./scripts/patch.sh create --name <新补丁名> --force
-```
-
-### 修改已有补丁
-
-```bash
-./scripts/patch.sh apply
-# 修改 upstream/OONF/ 源码 ...
-./scripts/patch.sh create --name <已有补丁名> --force --dry-run  # 先预览
-./scripts/patch.sh create --name <已有补丁名> --force            # 确认后覆盖
-```
-
-`create --force` 会自动检查补丁是否已应用（未应用会拒绝），并显示新旧 patch 的文件数/行数对比。文件数减少时会有醒目的 `⚠` 警告。
-
-### 同一文件被多个补丁修改（冲突处理）
-
-`create --force` 检测到同文件冲突时会报错提示。使用 `isolate` 命令自动隔离冲突 patch：
-
-```bash
-# 1. 隔离冲突（自动移走冲突 patch 到 tmp/）
-./scripts/patch.sh isolate <目标patch编号>
-
-# 2. 修改 upstream/OONF/ 源码
-
-# 3. 生成/覆盖补丁
-./scripts/patch.sh create --name <补丁名> --force
-
-# 4. 恢复 + 全量验证
-./scripts/patch.sh restore
-```
-
-`isolate` 会将冲突的 patch 移到 `tmp/`（已 gitignore），`restore` 恢复并重新 apply 全部。如果 `restore` 时报 warn（patch 无法 apply），说明修改区域有重叠，需要同样流程更新冲突的 patch。
 
 ## 版本历史
 

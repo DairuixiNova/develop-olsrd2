@@ -1,3 +1,0 @@
-[submodule "upstream/OONF"]
-	path = upstream/OONF
-	url = https://github.com/OLSR/OONF.git

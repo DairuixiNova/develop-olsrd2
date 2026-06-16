@@ -1,14 +1,14 @@
 /build*/
 /output/
-*.patch.orig
-*.patch.rej
 /toolchain/aarch64-linux-musl-cross/
 /toolchain/gcc-linaro-*/
 /version.cmake
-.patches-applied
 /tmp/
 /deploy/subnets.conf
 /deploy/deploy.conf
 /toolchain/arm-linux-musleabihf-cross
 __pycache__/daemons/linkd/linkd.conf
 daemons/linkd/linkd.conf
+/doc/
+/scripts/lubancat-update-firmware.sh
+/CLAUDE.md

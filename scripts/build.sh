@@ -3,8 +3,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-UPSTREAM_DIR="$PROJECT_DIR/upstream/OONF"
-PATCHES_DIR="$PROJECT_DIR/patches"
 TOOLCHAIN_DIR="$PROJECT_DIR/toolchain"
 
 PLATFORM="${1:-native}"
@@ -34,23 +32,16 @@ case "$PLATFORM" in
         ;;
 esac
 
-# ---- Apply patches to upstream ----
-apply_patches() {
-    "$SCRIPT_DIR/patch.sh" apply
-}
-
-# ---- Generate version info (before patches, to get clean state) ----
+# ---- Generate version info ----
 gen_version() {
-    local our_ver upstream_ver git_commit dev_suffix
+    local our_ver git_commit dev_suffix
     git_commit=$(git -C "$PROJECT_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")
 
     our_tag=$(git -C "$PROJECT_DIR" describe --tags --abbrev=0 2>/dev/null || echo "unknown")
     our_ver="${our_tag}-g${git_commit}"
 
-    upstream_ver=$(git -C "$UPSTREAM_DIR" describe --tags --match "v[0-9]*" --exclude "v0.[0-2].*" --exclude "v0.1" --exclude "v0.2.*" 2>/dev/null || echo "unknown")
-
     # -dev only when our project has uncommitted changes
-    if ! git -C "$PROJECT_DIR" diff-index --ignore-submodules=dirty --quiet HEAD -- 2>/dev/null; then
+    if ! git -C "$PROJECT_DIR" diff-index --quiet HEAD -- 2>/dev/null; then
         dev_suffix="-dev"
     else
         dev_suffix=""
@@ -58,10 +49,10 @@ gen_version() {
 
     cat > "$PROJECT_DIR/version.cmake" << EOF
 SET(OONF_VERSION "yuukang/olsrd2 ${our_ver}${dev_suffix}")
-SET(OONF_LIB_GIT "OONF ${upstream_ver}")
+SET(OONF_LIB_GIT "OONF bundled")
 EOF
 
-    echo "[build] Version: yuukang/OLSRd2 ${our_ver}${dev_suffix}, upstream ${upstream_ver}"
+    echo "[build] Version: yuukang/OLSRd2 ${our_ver}${dev_suffix}"
 }
 
 # ---- Configure CMake ----
@@ -161,7 +152,6 @@ build_go_binary() {
 main() {
     echo "[build] Target: $PLATFORM"
     gen_version
-    apply_patches
     configure_build
     echo "[build] Compiling..."
     if [ -n "$BUILD_TARGET" ]; then
@@ -170,13 +160,7 @@ main() {
         cmake --build "$BUILD_DIR" --parallel "$(nproc)"
     fi
     collect_output
-    revert_patches
     echo "[build] Done."
-}
-
-# ---- Revert patches ----
-revert_patches() {
-    "$SCRIPT_DIR/patch.sh" revert
 }
 
 main
