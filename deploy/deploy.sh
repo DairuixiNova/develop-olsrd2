@@ -326,8 +326,10 @@ _scp_cmd() {
 
 do_ssh() {
     if [ -n "$ADB_USB" ]; then
-        # ADB 直连: 直接传命令 (不能用管道, adb shell 交互模式会 hang)
-        adb -s "$ADB_USB" shell "$1"
+        # ADB 直连: base64 编码绕过命令长度限制和特殊字符问题
+        local encoded
+        encoded=$(echo "$1" | base64 -w0 2>/dev/null || echo "$1" | base64)
+        adb -s "$ADB_USB" shell "echo $encoded | base64 -d | sh"
         return
     fi
     if [ -n "$VIA_HOST" ]; then
@@ -485,6 +487,7 @@ deploy_files() {
     local linkd_bin="$OUTPUT_DIR/linkd"
     [ -f "$gre_meshd_bin" ] && do_scp "$gre_meshd_bin" "${TARGET_USER}@${TARGET_IP}:/tmp/gre-meshd" &
     [ -f "$linkd_bin" ] && do_scp "$linkd_bin" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd" &
+    do_scp "$PROJECT_DIR/deploy/monitor.sh" "${TARGET_USER}@${TARGET_IP}:/tmp/monitor.sh" &
     wait
 
     say "备份并安装..."
@@ -499,7 +502,7 @@ deploy_files() {
         chmod +x $REMOTE_BIN
 
         # 智能跳过 DOWN 的 eth2: 避免 olsrd2 每 1s Bad file descriptor
-        if [ \"$MODE\" = \"node\" ]; then
+        if [ $MODE = \"node\" ]; then
             eth2_state=\$(ip link show eth2 2>/dev/null | grep -o 'state [A-Z_]*' | awk '{print \$2}')
             if [ \"\$eth2_state\" != \"UP\" ]; then
                 sed -i '/^\[interface=eth2\]$/d' $REMOTE_CONF
@@ -538,56 +541,55 @@ start_service() {
         fi
         echo \"olsrd2 已启动 (PID: \$PID)\"
 
-        if [ \"$MODE\" = \"gw\" ]; then
-            # GW: 确保 WAN 口 MASQUERADE, mesh 流量才能出外网
+        if [ $MODE = \"gw\" ]; then
             iptables -t nat -C POSTROUTING -o eth1 -j MASQUERADE 2>/dev/null || \
                 iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE
-
-            # GW: eth0/eth1 性能调优 + 防 link flap (禁用 EEE)
             for iface in eth0 eth1; do
                 ethtool -G \$iface rx 1024 tx 1024 2>/dev/null
                 ethtool --set-eee \$iface eee off 2>/dev/null
                 echo f > /sys/class/net/\$iface/queues/rx-0/rps_cpus 2>/dev/null
             done
             sysctl -w net.core.netdev_budget=600 2>/dev/null
-
-            # 持久化 (重启不丢失)
-            if ! grep -q 'net.core.netdev_budget' /etc/sysctl.conf 2>/dev/null; then
-                echo 'net.core.netdev_budget = 600' >> /etc/sysctl.conf
-            fi
-            if [ ! -f /etc/rc.local ] || ! grep -q 'ethtool.*eth1.*rx 1024' /etc/rc.local 2>/dev/null; then
-                cat > /etc/rc.local << RCLOCALEOF
-#!/bin/sh
-# olsrd2 GW: eth1 性能调优 + 防 link flap
-ethtool -G eth0 rx 1024 tx 1024 2>/dev/null
-ethtool --set-eee eth0 eee off 2>/dev/null
-ethtool -G eth1 rx 1024 tx 1024 2>/dev/null
-ethtool --set-eee eth1 eee off 2>/dev/null
-echo f > /sys/class/net/eth1/queues/rx-0/rps_cpus 2>/dev/null
-echo f > /sys/class/net/eth0/queues/rx-0/rps_cpus 2>/dev/null
-sysctl -w net.core.netdev_budget=600 2>/dev/null
-exit 0
-RCLOCALEOF
-                chmod +x /etc/rc.local
-                echo 'rc.local 已创建 (eth1 调优持久化)'
-            fi
         else
-            # --- Mesh 节点: eth STA 口性能调优 (防 dwmac-sunxi link flap) ---
             for iface in eth1 eth2; do
                 ip link show \$iface 2>/dev/null | grep -q 'state UP' || continue
                 ethtool -G \$iface rx 1024 tx 1024 2>/dev/null
                 ethtool -A \$iface rx on tx on 2>/dev/null
                 echo f > /sys/class/net/\$iface/queues/rx-0/rps_cpus 2>/dev/null
             done
-
-            # Remove DHCP default routes, let olsrd2 handle routing
             ip route show default | grep dhcp | while read r; do
                 ip route del \$r 2>/dev/null && echo \"已删DHCP默认路由\"
             done
+        fi
+    "
 
-            # 持久化 (重启不丢失)
-            if [ ! -f /etc/rc.local ] || ! grep -q 'ethtool.*rx 1024' /etc/rc.local 2>/dev/null; then
-                cat > /etc/rc.local << RCLOCALEOF
+        # rc.local 持久化 (分开调用, 避免 ADB 命令过长)
+        if [ $MODE = \"gw\" ]; then
+            do_ssh "
+                if ! grep -q 'net.core.netdev_budget' /etc/sysctl.conf 2>/dev/null; then
+                    echo 'net.core.netdev_budget = 600' >> /etc/sysctl.conf
+                fi
+                if [ ! -f /etc/rc.local ] || ! grep -q 'ethtool.*rx 1024' /etc/rc.local 2>/dev/null; then
+                    cat > /etc/rc.local << RCLOCALEOF
+#!/bin/sh
+# olsrd2 GW: eth0/eth1 性能调优 + 防 link flap
+ethtool -G eth0 rx 1024 tx 1024 2>/dev/null
+ethtool --set-eee eth0 eee off 2>/dev/null
+ethtool -G eth1 rx 1024 tx 1024 2>/dev/null
+ethtool --set-eee eth1 eee off 2>/dev/null
+echo f > /sys/class/net/eth0/queues/rx-0/rps_cpus 2>/dev/null
+echo f > /sys/class/net/eth1/queues/rx-0/rps_cpus 2>/dev/null
+sysctl -w net.core.netdev_budget=600 2>/dev/null
+exit 0
+RCLOCALEOF
+                    chmod +x /etc/rc.local
+                    echo 'rc.local created'
+                fi
+            "
+        else
+            do_ssh "
+                if [ ! -f /etc/rc.local ] || ! grep -q 'ethtool.*rx 1024' /etc/rc.local 2>/dev/null; then
+                    cat > /etc/rc.local << RCLOCALEOF
 #!/bin/sh
 # olsrd2 node: STA 口性能调优 + 防 link flap
 ethtool -G eth1 rx 1024 tx 1024 2>/dev/null
@@ -598,11 +600,23 @@ ethtool -A eth2 rx on tx on 2>/dev/null
 echo f > /sys/class/net/eth2/queues/rx-0/rps_cpus 2>/dev/null
 exit 0
 RCLOCALEOF
-                chmod +x /etc/rc.local
-                echo 'rc.local 已创建 (STA 口调优持久化)'
-            fi
+                    chmod +x /etc/rc.local
+                    echo 'rc.local created'
+                fi
+            "
         fi
-    "
+
+        # Core Dump + 监控
+        do_ssh "
+            ulimit -c unlimited
+            echo '/tmp/core.%e.%p.%t' > /proc/sys/kernel/core_pattern 2>/dev/null
+            cp /tmp/monitor.sh /usr/sbin/monitor.sh 2>/dev/null
+            chmod +x /usr/sbin/monitor.sh 2>/dev/null
+            pkill -9 -f 'monitor.sh' 2>/dev/null || true
+            sleep 1
+            setsid sh -c 'nohup sh /usr/sbin/monitor.sh 8.8.8.8 /var/log/monitor > /dev/null 2>&1 &' 2>/dev/null
+            echo 'monitor started'
+        "
 }
 
 # ---- 主流程 ----
@@ -623,7 +637,7 @@ deploy_gre_meshd() {
             killall gre-meshd 2>/dev/null || true; sleep 1
             sudo nohup /usr/sbin/gre-meshd --debug > /var/log/gre-meshd.log 2>&1 < /dev/null &
             sleep 2
-            echo \"gre-meshd PID: \$(pidof gre-meshd 2>/dev/null || echo 'pending')\"
+            pidof gre-meshd 2>/dev/null && echo \"gre-meshd OK\" || echo \"gre-meshd pending\"
         "
     else
         local downlink_ip="${SUBNET%.0/24}.1"
@@ -635,7 +649,7 @@ deploy_gre_meshd() {
             killall gre-meshd 2>/dev/null || true; sleep 1
             nohup /usr/sbin/gre-meshd --debug > /var/log/gre-meshd.log 2>&1 < /dev/null &
             sleep 2
-            echo \"gre-meshd PID: \$(pidof gre-meshd 2>/dev/null || echo 'pending')\"
+            pidof gre-meshd 2>/dev/null && echo \"gre-meshd OK\" || echo \"gre-meshd pending\"
         "
     fi
     say "gre-meshd 部署完成"
