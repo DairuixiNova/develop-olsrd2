@@ -12,9 +12,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/syslog"
 	"net/http"
 	"os"
+	"regexp"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -199,8 +201,15 @@ var httpClient = &http.Client{
 
 const nhdpCacheFile = "/tmp/nhdp.json"
 
+var nhdpTimeSuffixRe = regexp.MustCompile(`:([0-9]+(\.[0-9]+)?)m\b`)
+
+// fixTimestamps 修复 olsrd2 NHDP JSON 中的时间后缀 (如 308m)
+func fixTimestamps(raw string) string {
+	return nhdpTimeSuffixRe.ReplaceAllString(raw, ":$1")
+}
+
 func queryNhdpJSON(log *logger) (map[string]interface{}, error) {
-	// 优先读 gre-meshd 写入的缓存, 超过 5s 过期则跳过 (防陈旧的瞬态邻居)
+	// 优先读 gre-meshd 写入的缓存, 超过 5s 过期则跳过
 	info, err := os.Stat(nhdpCacheFile)
 	if err == nil && time.Since(info.ModTime()) < 5*time.Second {
 		raw, _ := os.ReadFile(nhdpCacheFile)
@@ -221,9 +230,10 @@ func queryNhdpJSON(log *logger) (map[string]interface{}, error) {
 	}
 	defer resp.Body.Close()
 
+	body, _ := io.ReadAll(resp.Body)
+	fixed := []byte(fixTimestamps(string(body)))
 	var data map[string]interface{}
-	dec := json.NewDecoder(resp.Body)
-	if err := dec.Decode(&data); err != nil {
+	if err := json.Unmarshal(fixed, &data); err != nil {
 		log.warn("NHDP JSON parse error: %v", err)
 		return nil, err
 	}
