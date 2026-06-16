@@ -543,11 +543,12 @@ start_service() {
             iptables -t nat -C POSTROUTING -o eth1 -j MASQUERADE 2>/dev/null || \
                 iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE
 
-            # GW: eth1 性能调优 + 防 link flap (禁用 EEE)
-            ethtool -G eth1 rx 1024 tx 1024 2>/dev/null
-            ethtool --set-eee eth1 eee off 2>/dev/null
-            echo f > /sys/class/net/eth1/queues/rx-0/rps_cpus 2>/dev/null
-            echo f > /sys/class/net/eth0/queues/rx-0/rps_cpus 2>/dev/null
+            # GW: eth0/eth1 性能调优 + 防 link flap (禁用 EEE)
+            for iface in eth0 eth1; do
+                ethtool -G \$iface rx 1024 tx 1024 2>/dev/null
+                ethtool --set-eee \$iface eee off 2>/dev/null
+                echo f > /sys/class/net/\$iface/queues/rx-0/rps_cpus 2>/dev/null
+            done
             sysctl -w net.core.netdev_budget=600 2>/dev/null
 
             # 持久化 (重启不丢失)
@@ -558,6 +559,8 @@ start_service() {
                 cat > /etc/rc.local << RCLOCALEOF
 #!/bin/sh
 # olsrd2 GW: eth1 性能调优 + 防 link flap
+ethtool -G eth0 rx 1024 tx 1024 2>/dev/null
+ethtool --set-eee eth0 eee off 2>/dev/null
 ethtool -G eth1 rx 1024 tx 1024 2>/dev/null
 ethtool --set-eee eth1 eee off 2>/dev/null
 echo f > /sys/class/net/eth1/queues/rx-0/rps_cpus 2>/dev/null
