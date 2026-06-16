@@ -413,8 +413,10 @@ _cb_messagetlvs(struct rfc5444_reader_tlvblock_context *context) {
    */
   memset(&_current, 0, sizeof(_current));
 
-  OONF_INFO(LOG_NHDP_R, "Incoming message type %d from %s through %s (addrlen = %u), got message tlvs",
-    context->msg_type, netaddr_socket_to_string(&buf, _protocol->input.src_socket), _protocol->input.interface->name,
+  OONF_WARN(LOG_NHDP_R, "DIAG: msg_in type=%d src=%s if=%s addrlen=%u",
+    context->msg_type,
+    netaddr_socket_to_string(&buf, _protocol->input.src_socket),
+    _protocol->input.interface->name,
     context->addr_len);
 
   switch (context->addr_len) {
@@ -430,8 +432,9 @@ _cb_messagetlvs(struct rfc5444_reader_tlvblock_context *context) {
   }
 
   if (!oonf_rfc5444_is_interface_active(_protocol->input.interface, af_type)) {
-    OONF_DEBUG(LOG_NHDP_R, "We do not handle address length %u on interface %s", context->addr_len,
-      _protocol->input.interface->name);
+    OONF_WARN(LOG_NHDP_R, "DIAG: drop msg, iface %s not active for addrlen=%u src=%s",
+      _protocol->input.interface->name, context->addr_len,
+      netaddr_socket_to_string(&buf, _protocol->input.src_socket));
     return RFC5444_DROP_MESSAGE;
   }
 
@@ -439,6 +442,9 @@ _cb_messagetlvs(struct rfc5444_reader_tlvblock_context *context) {
   _current.localif = nhdp_interface_get(_protocol->input.interface->name);
   if (!_current.localif) {
     /* incoming message through an interface unspecific socket, ignore it */
+    OONF_WARN(LOG_NHDP_R, "DIAG: drop msg, no localif for iface=%s src=%s",
+      _protocol->input.interface->name,
+      netaddr_socket_to_string(&buf, _protocol->input.src_socket));
     return RFC5444_DROP_MESSAGE;
   }
 
@@ -660,7 +666,7 @@ _cb_addresstlvs_pass1_end(struct rfc5444_reader_tlvblock_context *context, bool 
       _protocol->input.src_address, own_addr, _global_node);
     if (own_addr) {
       struct netaddr_str _nbs;
-      OONF_WARN(LOG_NHDP_R, "Skip own reflected Hello src=%s on if=%s",
+      OONF_WARN(LOG_NHDP_R, "DIAG: skip own reflected Hello src=%s on if=%s",
         netaddr_to_string(&_nbs, _protocol->input.src_address),
         nhdp_interface_get_name(_current.localif));
       return RFC5444_OKAY;
@@ -686,7 +692,7 @@ _cb_addresstlvs_pass1_end(struct rfc5444_reader_tlvblock_context *context, bool 
   memcpy(&_current.link->if_addr, _protocol->input.src_address, sizeof(struct netaddr));
   {
     struct netaddr_str _nbs;
-    OONF_WARN(LOG_NHDP_R, "Link if=%s src=%s",
+    OONF_WARN(LOG_NHDP_R, "DIAG: link if=%s src=%s",
       nhdp_interface_get_name(_current.localif),
       netaddr_to_string(&_nbs, _protocol->input.src_address));
   }

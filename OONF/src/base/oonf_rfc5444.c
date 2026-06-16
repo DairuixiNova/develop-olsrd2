@@ -1130,6 +1130,10 @@ _cb_receive_data(struct oonf_packet_socket *sock, union netaddr_socket *from, vo
 
   protocol->input.is_multicast = sock == &interf->_socket.multicast_v4 || sock == &interf->_socket.multicast_v6;
 
+  OONF_WARN(LOG_RFC5444, "DIAG: recv if=%s src=%s mc=%d len=%zu",
+    interf->name, netaddr_to_string(&buf, &source_ip),
+    protocol->input.is_multicast, length);
+
   if (strcmp(interf->name, RFC5444_UNICAST_INTERFACE) == 0 &&
       (netaddr_is_in_subnet(&NETADDR_IPV4_LINKLOCAL, &source_ip) ||
         netaddr_is_in_subnet(&NETADDR_IPV6_LINKLOCAL, &source_ip))) {
