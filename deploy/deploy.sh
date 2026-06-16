@@ -476,10 +476,18 @@ deploy_files() {
     say "创建远程目录..."
     do_ssh "mkdir -p $REMOTE_TMP /tmp /etc/olsrd2 && chmod 777 $REMOTE_TMP 2>/dev/null"
 
+    # L2 节点无 eth2 CPE, 去掉 [interface=eth2] 避免 olsrd2 Bad FD
+    if [ "$MODE" = "node" ] && [ -z "$STA_ETH2" ]; then
+        grep -v '^\[interface=eth2\]' "$CONFIG_FILE" > /tmp/olsrd2.node.conf
+        local deploy_conf=/tmp/olsrd2.node.conf
+    else
+        local deploy_conf="$CONFIG_FILE"
+    fi
+
     say "上传文件 (并行)..."
     # 并行推送 3 个二进制文件
     do_scp "$BIN_PATH" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2" &
-    do_scp "$CONFIG_FILE" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2.conf" &
+    do_scp "$deploy_conf" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2.conf" &
     # gre-meshd 和 linkd 也并行推到 /tmp (后续 deploy 步骤直接 cp)
     local gre_meshd_bin="$OUTPUT_DIR/gre-meshd"
     local linkd_bin="$OUTPUT_DIR/linkd"
