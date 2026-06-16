@@ -747,8 +747,8 @@ main() {
     remove_auto_start
     deploy_files
     configure_downlink
-    start_service
-    configure_wapi_mgmt   # 路由+防火墙+dhcpcd (不等待)
+    configure_wapi_mgmt   # 路由+防火墙+dhcpcd — 必须在 olsrd2 之前, 否则接口重配置导致 Bad FD
+    start_service          # olsrd2 启动时接口已稳定
     deploy_linkd           # linkd InitialConnect 先建立 WAPI
     deploy_gre_meshd       # gre-meshd 后启动, NHDP 就绪后自动建隧道
     save_subnet
