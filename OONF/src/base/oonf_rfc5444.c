@@ -1145,6 +1145,9 @@ _cb_receive_data(struct oonf_packet_socket *sock, union netaddr_socket *from, vo
     "Error while parsing incoming RFC5444 packet from");
 
   result = rfc5444_reader_handle_packet(&protocol->reader, ptr, length);
+  OONF_WARN(LOG_RFC5444, "DIAG: parsed if=%s src=%s mc=%d result=%d len=%zu",
+    interf->name, netaddr_to_string(&buf, &source_ip),
+    protocol->input.is_multicast, result, length);
   if (result < 0) {
     OONF_WARN(LOG_RFC5444, "Error while parsing incoming packet from %s: %s (%d)", netaddr_socket_to_string(&buf, from),
       rfc5444_strerror(result), result);

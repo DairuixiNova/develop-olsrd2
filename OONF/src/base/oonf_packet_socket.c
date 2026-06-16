@@ -814,6 +814,16 @@ _apply_managed_socket(struct oonf_packet_managed *managed, struct oonf_packet_so
     }
   }
 
+  /* wildcard socket (bind INADDR_ANY): 禁止通过 SO_REUSEADDR 接收
+   * 其他 socket join 的组播, 只收自己显式 join 的组 (wildcard 未 join 任何组播) */
+  if (data == NULL && netaddr_is_unspec(bindto)) {
+    int mcast_off = 0;
+    if (netaddr_get_address_family(bindto) == AF_INET) {
+      setsockopt(packet->scheduler_entry.fd.fd, IPPROTO_IP,
+        IP_MULTICAST_ALL, &mcast_off, sizeof(mcast_off));
+    }
+  }
+
   OONF_WARN(LOG_PACKET, "Socket opened if=%s fd=%d bind=%s",
     data ? data->name : managed->_managed_config.interface,
     os_fd_get_fd(&packet->scheduler_entry.fd), netaddr_to_string(&buf, bindto));
