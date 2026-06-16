@@ -45,6 +45,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <unistd.h>
 
 #include <oonf/oonf.h>
 #include <oonf/libcommon/netaddr.h>
@@ -72,6 +73,16 @@ os_fd_generic_getsocket(struct os_fd *sock, const union netaddr_socket *bind_to,
   if (s < 0) {
     OONF_WARN(log_src, "Cannot open socket: %s (%d)", strerror(errno), errno);
     return -1;
+  }
+
+  /* fd 0-2 are stdin/stdout/stderr; if daemon closes them,
+   * socket() may return fd=0 which is dangerous (EBADF on use). */
+  if (s < 3) {
+    int newfd = fcntl(s, F_DUPFD, 3);
+    if (newfd >= 0) {
+      close(s);
+      s = newfd;
+    }
   }
 
   if (os_fd_init(sock, s)) {

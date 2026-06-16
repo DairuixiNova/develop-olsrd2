@@ -137,6 +137,10 @@ oonf_packet_add(struct oonf_packet_socket *pktsocket, union netaddr_socket *loca
     return -1;
   }
 
+  OONF_WARN(LOG_PACKET, "os_fd_getsocket OK: fd=%d if=%s",
+    pktsocket->scheduler_entry.fd.fd,
+    os_if ? os_if->name : "?");
+
   _packet_add(pktsocket, local, os_if);
   return 0;
 }
@@ -200,6 +204,9 @@ void
 oonf_packet_remove(struct oonf_packet_socket *pktsocket, bool force __attribute__((unused))) {
   // TODO: implement non-force behavior for UDP sockets
   if (list_is_node_added(&pktsocket->node)) {
+    OONF_WARN(LOG_PACKET, "Socket remove if=%s fd=%d",
+      pktsocket->os_if ? pktsocket->os_if->name : pktsocket->socket_name,
+      os_fd_get_fd(&pktsocket->scheduler_entry.fd));
     oonf_socket_remove(&pktsocket->scheduler_entry);
     os_fd_close(&pktsocket->scheduler_entry.fd);
     abuf_free(&pktsocket->out);
@@ -655,21 +662,17 @@ _apply_managed_socketpair(int af_type, struct oonf_packet_managed *managed, stru
     bind_ip = os_interface_get_bindaddress(af_type, bind_ip_acl, os_if);
   }
   if (!bind_ip) {
-    /* no bind address found (tgre tunnel in netlink race or ACL gap).
+    /* no bind address found (tgre tunnel: os_if may be NULL in netlink race).
      * fall back to INADDR_ANY — SO_BINDTODEVICE already ensures correct iface. */
     static struct netaddr any_v4, any_v6;
-    if (os_if != NULL) {
-      if (af_type == AF_INET) {
-        if (netaddr_is_unspec(&any_v4)) netaddr_from_string(&any_v4, "0.0.0.0");
-        bind_ip = &any_v4;
-      } else {
-        if (netaddr_is_unspec(&any_v6)) netaddr_from_string(&any_v6, "::");
-        bind_ip = &any_v6;
-      }
+    OONF_WARN(LOG_PACKET, "No bind address for %s af=%d, using INADDR_ANY",
+      managed->_managed_config.interface, af_type);
+    if (af_type == AF_INET) {
+      if (netaddr_is_unspec(&any_v4)) netaddr_from_string(&any_v4, "0.0.0.0");
+      bind_ip = &any_v4;
     } else {
-      oonf_packet_remove(sock, false);
-      oonf_packet_remove(mc_sock, false);
-      return 0;
+      if (netaddr_is_unspec(&any_v6)) netaddr_from_string(&any_v6, "::");
+      bind_ip = &any_v6;
     }
   }
 
@@ -810,6 +813,10 @@ _apply_managed_socket(struct oonf_packet_managed *managed, struct oonf_packet_so
         managed->_managed_config.interface, strerror(errno), errno);
     }
   }
+
+  OONF_WARN(LOG_PACKET, "Socket opened if=%s fd=%d bind=%s",
+    data ? data->name : managed->_managed_config.interface,
+    os_fd_get_fd(&packet->scheduler_entry.fd), netaddr_to_string(&buf, bindto));
 
   OONF_DEBUG(LOG_PACKET, "Opened new socket and bound it to %s (if %s)", netaddr_to_string(&buf, bindto),
     data != NULL ? data->name : "any");
