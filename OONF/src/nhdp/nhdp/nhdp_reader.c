@@ -515,7 +515,7 @@ _cb_failed_constraints(struct rfc5444_reader_tlvblock_context *context __attribu
   struct netaddr_str nbuf;
 #endif
 
-  OONF_INFO(LOG_NHDP_R, "Incoming message type %d from %s through %s (addrlen = %u) failed constraints",
+  OONF_WARN(LOG_NHDP_R, "DIAG: constraints_failed msg_type=%d src=%s if=%s addrlen=%u",
     context->msg_type, netaddr_socket_to_string(&nbuf, _protocol->input.src_socket), _protocol->input.interface->name,
     context->addr_len);
   return RFC5444_DROP_MESSAGE;

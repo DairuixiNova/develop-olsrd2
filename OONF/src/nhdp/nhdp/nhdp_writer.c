@@ -222,11 +222,22 @@ nhdp_writer_send_hello(struct nhdp_interface *ninterf) {
         nhdp_interface_get_name(ninterf), _link_count, _lost_count, _sent_count, has_any_link);
     }
 
+    /* 定期组播 HELLO: cold start 或缺邻居时每次都发, unicast_hello 模式下
+     * 每 5 秒发一次, 确保 L2 网络上其他节点能发现本节点 (避免相互发现死锁) */
+    static int mc_interval = 0;
+    bool need_mc = false;
     if (!has_any_link) {
-      /* Multicast cold start (or unicast_hello without any link) */
+      need_mc = true;
+      mc_interval = 0;
+    } else if (use_unicast && ++mc_interval >= 5) {
+      need_mc = true;
+      mc_interval = 0;
+    }
+    if (need_mc) {
       int mc4_result, mc6_result;
-      OONF_WARN(LOG_NHDP_W, "Hello multicast fallback if=%s mc4=%p",
-        nhdp_interface_get_name(ninterf), (void *)ninterf->rfc5444_if.interface->multicast4);
+      OONF_WARN(LOG_NHDP_W, "Hello multicast if=%s mc4=%p has_link=%d",
+        nhdp_interface_get_name(ninterf), (void *)ninterf->rfc5444_if.interface->multicast4,
+        has_any_link);
       mc4_result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast4, RFC6130_MSGTYPE_HELLO);
       mc6_result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast6, RFC6130_MSGTYPE_HELLO);
       OONF_WARN(LOG_NHDP_W, "Hello multicast send mc4=%d mc6=%d",
