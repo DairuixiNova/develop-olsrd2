@@ -542,6 +542,32 @@ start_service() {
             # GW: 确保 WAN 口 MASQUERADE, mesh 流量才能出外网
             iptables -t nat -C POSTROUTING -o eth1 -j MASQUERADE 2>/dev/null || \
                 iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE
+
+            # GW: eth1 性能调优 + 防 link flap (禁用 EEE)
+            ethtool -G eth1 rx 1024 tx 1024 2>/dev/null
+            ethtool --set-eee eth1 eee off 2>/dev/null
+            echo f > /sys/class/net/eth1/queues/rx-0/rps_cpus 2>/dev/null
+            echo f > /sys/class/net/eth0/queues/rx-0/rps_cpus 2>/dev/null
+            sysctl -w net.core.netdev_budget=600 2>/dev/null
+
+            # 持久化 (重启不丢失)
+            if ! grep -q 'net.core.netdev_budget' /etc/sysctl.conf 2>/dev/null; then
+                echo 'net.core.netdev_budget = 600' >> /etc/sysctl.conf
+            fi
+            if [ ! -f /etc/rc.local ] || ! grep -q 'ethtool.*eth1.*rx 1024' /etc/rc.local 2>/dev/null; then
+                cat > /etc/rc.local << RCLOCALEOF
+#!/bin/sh
+# olsrd2 GW: eth1 性能调优 + 防 link flap
+ethtool -G eth1 rx 1024 tx 1024 2>/dev/null
+ethtool --set-eee eth1 eee off 2>/dev/null
+echo f > /sys/class/net/eth1/queues/rx-0/rps_cpus 2>/dev/null
+echo f > /sys/class/net/eth0/queues/rx-0/rps_cpus 2>/dev/null
+sysctl -w net.core.netdev_budget=600 2>/dev/null
+exit 0
+RCLOCALEOF
+                chmod +x /etc/rc.local
+                echo 'rc.local 已创建 (eth1 调优持久化)'
+            fi
         else
             # Remove DHCP default routes on node, let olsrd2 handle routing
             ip route show default | grep dhcp | while read r; do
