@@ -1,40 +1,188 @@
 # 版本更新历史
 
+## v0.3.0 (2026-06-17)
+
+**架构迁移 + 冷启动稳定性 + 劣化检测增强 + 智能 AP 选择 + olsrd2 HTTP Server + 全链路可靠性**
+
+v0.2.1 以来的提交（含编译修复和迭代优化），覆盖架构、稳定性、可靠性、可观测性四大维度。
+
+### 架构迁移
+
+- **OONF 源码纳入仓库** — 移除 git submodule + patch 架构，OONF 源码直接纳入仓库 (`OONF/`)。补丁直接应用于源码，简化构建流程，消除 submodule 版本漂移风险。`git clone` 不再需要 `--recursive`
+
+### olsrd2 HTTP Server
+
+- **新增 HTTP server 替代 telnet** — olsrd2 启用内嵌 HTTP server (`127.0.0.1:1980`)，提供 `/nhdpinfo` `/routeinfo` 等 JSON API。gre-meshd 采用读写端口分离架构（HTTP:1980 查询 NHDP JSON、telnet:2009 执行 add/del_iface），linkd 从共享缓存读取，消除端口争用和接口重配期间响应损坏问题
+- **HTTP 响应头修复** — `Connection: close` 正确设置，配合客户端禁用 keep-alive，消除连接复用残留
+- **NHDP JSON 共享缓存** — HTTP handler 使用共享 JSON 缓存，彻底消除并发请求时的数据竞争
+- **HTTP 客户端可靠性** — `json.Decoder` → `json.Unmarshal` 避免 io.Reader 开销；先验证 JSON 有效性再写缓存，防止缓存损坏
+- **NHDP JSON 时间后缀兼容** — olsrd2 NHDP JSON 含 `308m` 等时间后缀，修复 gre-meshd/linkd 解析器兼容处理，消除 HTTP 查询间歇性失败和 GW-lock 失效
+
+### 冷启动稳定性
+
+- **完整冷启动流程重构** — linkd 先于 olsrd2 启动，管理 bootstrap IP 完整生命周期：
+  - 初始化阶段清空所有旧 IP + 禁用劣化检测
+  - bootstrap IP (`192.168.71.230`) 临时分配，DHCP 就绪后清除
+  - DHCP IP 验证（routable IP 检测，排除 link-local 和 bootstrap IP）
+  - DHCP IP 获取后等 90s 再启用劣化检测
+  - 冷启动后 90s 宽限期防误判
+  - InitialConnect 后锁 120s 防 NHDP 收敛期误切换
+- **WaitConnected 可靠性** — 验证 SSID 匹配防 CPE 缓存误判；切换后 Logout+Login 获取新 token 防数据损坏；relogin 重试机制；DHCP IP 验证（退避策略详见 WaitConnected & ManualSwitch）
+- **eth0 自动拉起** — 冷启动时检测并拉起 eth0 接口
+- **sta-initial-eth flags 修复** — 修复 flags 被嵌套在 debugPort if 块内导致永远不生效（`--debug-port` 默认 0，staInitialEth1/2 始终为空）
+- **网关自动推导** — GW 节点 IP 变更时自动更新网关信息
+
+### 劣化检测增强
+
+- **劣化密度检测** — 滑动窗口 15 次采样，≥8 次劣化即触发切换（密度路径），同时保留连续 15 次兜底。替代原先仅依赖连续 3~5 次计数的方案，防瞬时抖动误触发
+- **missedHelloThreshold 2→1** — 灵敏度提升，覆盖 70-90% 丢包场景
+- **按接口聚合检测** — 仅用 missed_hello 计数判断（不用 link_status，收敛期 heard 状态是正常握手过程），按接口聚合后判断（全部邻居健康才不劣化，多邻居稀释场景不误判）
+- **滑动窗口修复** — Feed 按接口聚合后再写滑动窗口，cursor 每周期只前进 1 格
+- **误触发防护**（防 WiFi 微断流→劣化误判→错误 AP 切换→WAPI IP 丢失→全网断连的级联崩溃）：
+  - GW 直连（hop=1）时锁定所有接口不切换，GW 挂了也等恢复（由最初的仅跳过 AP 切换逐步强化为全接口锁定）
+  - 邻居全部消失时同样触发切换，丢包/干扰也可能导致全消失未必是CPE断开
+- **仅监测上行口** — 劣化检测针对 eth1/eth2 STA 口，tgre 隧道不直接触发切换（其 missed_hello 通过对应 eth 口聚合判断），eth0 下行口排除
+- **切换后清理** — switch 成功后清所有旧 IP（含 DHCP），重启 DHCP 客户端获取新 IP
+
+### 智能 AP 选择
+
+- **逐个尝试 + 距离比较 + 冷却机制** — 不再选信号最强的 AP 直接连，而是按距离排序逐个尝试连接，连接失败标记冷却避免反复重试
+- **AP 白名单** — `sta_preferred_ssid` 配置项（逗号分隔），限制候选 AP 范围
+- **双 CPE 互斥** — 切换时排除另一 STA 口已连接的 BSSID，避免两个口连到同一 AP
+- **同 SSID 跳过切换** — 目标 AP 与当前已连接 SSID 相同时不执行切换，避免无效操作
+- **实际加密类型匹配** — tryConnect 使用扫描到的 AP 实际加密类型，而非默认 wapi-psk
+- **getOtherBSSID 超时恢复** — 临时超时后恢复原值，防止影响后续请求
+
+### CPE 管理与 IP 隔离
+
+- **192.168.71.x CPE 隔离** — WAPI CPE 管理网段流量防 GRE 隧道泄漏
+- **CPE 管理改用纯路由** — 修复 `192.168.71.230` 作为组播源地址导致 NHDP Hello link matching 失败（内核选该 IP 为首个接口地址做组播源地址，邻居无法匹配）
+- **cleanStaleSubnetIPs 优化** — 只删旧下行子网 IP 不阻塞等 DHCP；udhcpc 后自动重建 CPE 管理 IP + 路由
+- **deploy.sh eth1 /24→/32** — 避免 eth2 CPE 管理 IP 冲突
+- **linkd udhcpc 替代 dhcpcd** — 持续清理 169.254 地址
+- **tgre→eth 映射支持 dualstack originator** — IPv6 originator 也能正确映射到 eth 接口
+- **tgre bindto=fe80:: 修复** — IPv6 过滤不再误杀 link-local 地址的 bindto
+
+### gre-meshd 可靠性
+
+- **persistentTelnet 断连自动重试** — 空响应重试机制，解决 `/add_iface` 间歇性失败
+- **writeNhdpCache 加固** — 先验证 JSON 有效性再用 Marshal 重编码；空 links (0条) 不写缓存保留旧数据，防 linkd 误判邻居消失；嵌入 cached_at 时间戳；补回缓存 5s 过期检查
+- **blockedOriginators 定期清理** — 防止内存泄漏
+- **GRE 虚拟 MAC 去重** — filterNeighbors 按虚拟 MAC 去重，防止同一邻居重复创建隧道
+- **日志始终刷 stderr** — 即使 syslog 可用也写 stderr，确保日志不丢失
+- **syslog 容错** — syslog 不可用时回退 stderr，不崩溃退出
+- **禁止跨级 GRE 隧道** — 同子网检查替代 fallback，避免非直连邻居建立隧道
+- **/add_iface 重建 socket** — 已存在接口时 remove+add 重建而非 ++refcount
+- **启动恢复隧道后补调 /add_iface** — 确保热添加的隧道在 olsrd2 中正确注册
+- **ensureConn 每次重连** — 不再复用过期连接
+- **getDefaultRouteInfo 优先 route_gw** — 直连下一跳优先于 OLSR 终跳
+- **去除 WAPI STA 隧道跳过** — gre-meshd 不再跳过 WAPI STA 接口的隧道创建
+- **gre-meshd local IP 选择** — 修复 gre-meshd 自身 IP 选择逻辑，确保隧道源地址正确
+
+### olsrd2 稳定性修复
+
+- **SIGSEGV 修复** — reflect guard 后 pass2 `_current.link` NULL 解引用崩溃
+- **packet_socket 六个 EBADF 修复** — 含 tgre fd=0 场景，`os_fd_getsocket` socket() 返回 fd=0 被当作无效
+- **tgre Hello ptp=0 ipv4=- 修复** — 热添加 GRE 隧道 os_if 回调桥接缺失
+- **unicast_hello 组播回退** — 定期发组播 HELLO 避免邻居发现死锁
+- **wildcard IP_MULTICAST_ALL=0** — 防止非预期接口收到组播包
+- **configure_wapi_mgmt 时序** — 移到 olsrd2 启动之前消除 Bad FD
+- **eth2 智能检测** — DOWN 状态自动从 olsrd2 config 移除；L2 无 eth2 CPE 时自动去掉 eth2
+
+### deploy.sh 可靠性
+
+- **僵尸进程清理** — SIGKILL 强制杀 udhcpc/dhcpcd 僵尸进程，防旧租约残留
+- **残留 IP 清理** — 彻底清理 WAPI 接口残留静态 IP + 所有非 CPE IP；subnets.conf 删除旧 bootstrap IP 记录防子网分配冲突
+- **停止写入 /etc/network/interfaces** — 清理已损坏文件
+- **ADB 推送前创建远程目录** — 移除错误吞掉逻辑
+- **gre-meshd/linkd stdin 重定向** — `</dev/null` 防 adb shell 退出杀进程
+- **linkd trap HUP** — `trap '' HUP` 忽略 SIGHUP，与 stdin 重定向互补防 adb shell 退出杀进程
+- **CPE 路由 src 修复** — 路由加 `src` 指定源地址，防内核用主 IP 导致 CPE 不响应
+- **MASQUERADE 规则累积修复** — 防重复添加导致 NHDP Hello 被 NAT
+- **CPE 管理流量保护** — iptables MASQUERADE 排除规则，CPE API 请求不被 NAT
+- **GW MASQUERADE 缺失修复** — GW 模式原 MASQUERADE 仅在 node 的 configure_downlink 生效，GW 完全缺失，补充 GW start_service 的 eth1 MASQUERADE 规则
+- **dhcpcd 旧 lease 清理** — 删除旧 lease 防同子网重复 IP
+- **ADB IP 检测修复** — 重启后 eth1 仅剩 CPE 管理 IP 时不再误用为目标 IP，避免子网分配错误
+- **ADB base64 修复** — 二进制推送可靠性
+- **旧 linkd 进程清理** — killall -9 + sleep 确保旧进程完全退出后再 push 新二进制，防文件占用
+- **统一 L3 双 CPE 配置** — 不再区分 L2/L3 节点，统一使用双 CPE 配置，eth2 不可用时静默跳过
+- **部署速度优化** — 并行化文件传输和服务启动
+
+### 性能调优
+
+- **GW eth0/eth1 性能调优** — ring buffer 调大、EEE 关闭、RPS 启用、防 link flap
+- **Node eth STA 口性能调优** — 无线接口 ring buffer 和 offload 参数优化，集成到 node 部署流程
+
+### 监控与诊断
+
+- **monitor.sh** — 进程存活检测 + core dump 收集 + ping 快照，deploy.sh 自动集成
+- **gre-meshd/linkd 日志输出到文件** — deploy.sh `--debug` 模式日志写入 `/var/log/gre-meshd.log`，方便离线诊断
+- **NHDP/RFC5444 接收路径 DIAG 诊断日志** — 每个接收包的解析过程可追踪
+- **DIAG 日志精简** — 成功路径降 DEBUG，异常保留 WARN
+- **stderr DIAG 移除** — `rfc5444_reader.c` fprintf(stderr) 绕过日志级别的诊断代码删除
+- **gofmt 格式化** — 所有 Go 文件统一格式，添加 `.editorconfig` 缩进规则
+
+### WaitConnected & ManualSwitch
+
+- **WaitConnected 退避优化** — 初始等待 20s，5s/10s/20s 指数退避，最长 60s
+- **CPE API 过载保护** — WaitConnected 指数退避 + ManualSwitch 重试优化
+- **ManualSwitch 自动重试** — 切换失败自动重试 1 次，仍失败输出明确错误提示
+
+### 其他
+
+- **linkd syslog 容错** — syslog 不可用时回退 stderr，不崩溃
+- **linkd.conf 取消追踪** — 仅保留 `.example` 模板，本地配置不进入版本控制；.example 中密码/密钥等个性化字段清空，仅保留字段名和注释
+- **queryDistance 优化** — 先改用 telnet 2009 替代失效的 HTTP 1980 端点，后续改用 gre-meshd HTTP route 缓存 + hop=1 锁优化
+- **测试方案更新** — 补充劣化检测和 AP 切换的验证流程
+
+---
+
 ## v0.2.1 (2026-06-02)
 
-**GRE 隧道路由优先级修复**
+**ADB 直连部署 + WAPI CPE 管理网段 + 双 CPE + GRE 隧道路由优先级修复**
+
+v0.2.0 以来的提交，补齐部署能力和 CPE 管理基础设施，修复关键路由 bug。
+
+### 新增
+
+- **ADB 直连部署** — `deploy.sh` 新增 `--adb <usb>` 参数，通过 USB 直连 T153 节点部署，无需 GW 跳板。USB 路径固定不变 (`usb:2-1`=L2B, `usb:2-2`=L2A, `usb:2-3`=L3)，自动检测设备 IP，`adb push` 传文件 + `adb shell` 执行命令。SSH 跳板模式保留，两种模式并存
+- **WAPI CPE 管理网段** — `005-exclude-linklocal-acl.patch` 新增 `192.168.71.0/24` 地址过滤，WAPI CPE 管理 IP 不进入 olsrd2 地址树，管理网段与 mesh 路由域隔离
+- **WAPI CPE IP 按接口区分** — eth1=192.168.71.231, eth2=192.168.71.232, 本地=192.168.71.230
+- **deploy.sh 自动配置 WAPI CPE 管理 IP** — 启动前自动为 eth1/eth2 配置管理 IP
+- **linkd 双 CPE 支持** — eth1 + eth2 双 STA 上行，deploy.sh 自动检测 eth2 UP 配置双 CPE
+- **build.sh linkd 交叉编译** — 构建脚本支持 linkd 的 armv7l/aarch64 交叉编译
 
 ### 修复
 
-- **路由走 WAPI AP 而非 GRE 隧道导致跨子网不通** — 到同一邻居同时存在 WAPI (eth) 和 GRE 隧道 (tgre) 链路时，OLSR 选路基于 metric 不区分接口类型，metric 相近时 WAPI 路径被选中。但 WAPI AP 做 L3 过滤仅转发 192.168.10.x 段流量，非该网段的跨子网数据包被拦截。修复：`_recalculate_neighbor_metric()` 中，选出 `best_out_link` 后追加检查——如果 best 不是 `tgre` 前缀但存在 `tgre` 链路到同一邻居，优先用 GRE 隧道
-
-### 改进
-
-- **008-p2p-mpr-fallback.patch** — 新增 20 行 GRE 隧道优先逻辑，仅在同一邻居双链路场景介入，GRE down 时自动回退 WAPI
+- **路由走 WAPI AP 而非 GRE 隧道导致跨子网不通** — 到同一邻居同时存在 WAPI (eth) 和 GRE 隧道 (tgre) 链路时，OLSR 选路基于 metric 不区分接口类型，metric 相近时 WAPI 路径被选中。但 WAPI AP 做 L3 过滤仅转发 192.168.10.x 段流量，非该网段的跨子网数据包被拦截。修复：`008-p2p-mpr-fallback.patch` 新增 ~30 行 GRE 隧道优先逻辑，`_recalculate_neighbor_metric()` 中选出 `best_out_link` 后追加检查——如果 best 不是 `tgre` 前缀但存在 `tgre` 链路到同一邻居，优先用 GRE 隧道，GRE down 时自动回退 WAPI
+- **linkd scan JSON 解析** — 兼容 CPE 响应尾部追加 token 数据导致 JSON 解析失败
+- **deploy.sh ADB 模式 gre-meshd 启动** — 缺少 nohup 导致进程被杀
+- **deploy.sh WAPI 管理 IP 清理** — 配置前先清理旧 IP/路由防冲突
 
 ---
 
 ## v0.2.0 (2026-06-02)
 
-**linkd 链路监控守护进程 + ADB 直连部署 + 文档体系**
+**linkd 链路监控守护进程**
 
 ### 新增
 
-- **WAPI CPE 管理网段过滤** — `005-exclude-linklocal-acl.patch` 新增 `192.168.71.0/24` 地址过滤，WAPI CPE 管理 IP 不进入 olsrd2 地址树，管理网段与 mesh 路由域隔离
-- **ADB 直连部署** — `deploy.sh` 新增 `--adb <usb>` 参数，通过 USB 直连 T153 节点部署，无需 GW 跳板。USB 路径固定不变 (`usb:2-1`=L2B, `usb:2-2`=L2A, `usb:2-3`=L3`)，自动检测设备 IP，`adb push` 传文件 + `adb shell` 执行命令。SSH 跳板模式保留，两种模式并存
-- **`doc/DEPLOY.md`** — 部署指南：编译→拓扑确认→部署→验证的完整流程，含 ADB 设备识别和子网分配
-- **`doc/VERIFICATION.md`** — 全链路验证方案：GW/L2A/L2B/L3 逐项检查清单、通过标准表、诊断日志速查
-- **`doc/wapi-cpe-api.md`** — WAPI CPE 管理后台 API 逆向文档 (登录/扫描/连接/状态查询)
 - **`daemons/linkd/`** — 链路监控守护进程, 合并 link-monitord 和 sta-manager 为一个 Go 二进制
   - `main.go` — 主入口, 配置加载 (key=value), telnet 客户端, NHDP JSON 轮询, 信号处理
   - `monitor.go` — 劣化检测器: 滑动窗口 5 次 (10s), domain_metric_in_raw > 50M 连续 3 次触发
   - `staman.go` — StaManager 接口 + stubStaManager + wapiStaManager (扫描/切换/lock)
   - `wapi.go` — WAPI CPE HTTPS 客户端: 登录(MD5)/扫描/连接/状态轮询/登出
   - `debug.go` — TCP 调试控制台: scan/switch/lock/unlock/status/config 命令
+  - `go.mod` — Go 模块定义
   - `linkd.conf` — 配置文件模板
   - `linkd.service` — systemd 单元文件
-- **`doc/wapi-cpe-api.md`** — WAPI CPE 管理后台 API 逆向文档 (登录/扫描/连接/状态查询)
 - **调试控制台** — `nc 127.0.0.1 <port>` 手动控制 STA 连接, 支持 lock/unlock 固定 AP
+
+### 改进
+
+- **CHANGELOG.md 初始化** — 基于 git log 逐 commit 核实，新建 CHANGELOG.md 覆盖 v0.0.1~v0.1.2 共 7 个版本，README 版本历史迁移至独立文件
+- **NHDP 协议参数优化** — hello_interval 默认值 2s→1s, hello_validity 20s→3s。链路故障切换时间从 ~20s 降至 3-6s，满足 10s 以内的切换要求。同步更新 002/003 patch 中的硬编码值
+- **patch.sh 增强** — `--force` 跳过 `_check_applied_or_die` 检查，允许更新已有 patch
 
 ---
 
