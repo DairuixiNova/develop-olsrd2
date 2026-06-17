@@ -552,14 +552,15 @@ func removeLinkLocalIPs() {
 
 // queryDistance 查本节点到 GW 的路径跳数 (domain_path_hops)
 func (w *wapiStaManager) queryDistance(iface string) int {
-	resp, err := httpClient.Get("http://127.0.0.1:1980/telnet/olsrv2info%20json%20route")
+	cmd := exec.Command("sh", "-c",
+		"printf 'olsrv2info json route\\r\\n' | nc -w 2 127.0.0.1 2009")
+	out, err := cmd.Output()
 	if err != nil {
 		return -1
 	}
-	defer resp.Body.Close()
 
 	var data map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+	if err := json.Unmarshal(out, &data); err != nil {
 		return -1
 	}
 	routes, _ := data["route"].([]interface{})
