@@ -26,6 +26,7 @@ import (
 type StaManager interface {
 	ScanAndSwitch(badIface string) error
 	KeepTokenAlive() // 定期保活 WAPI token, 防止 CPE 服务端会话过期断流
+	queryDistance(iface string) int
 }
 
 // ============================================================
@@ -46,6 +47,7 @@ func (s *stubStaManager) ScanAndSwitch(badIface string) error {
 }
 
 func (s *stubStaManager) KeepTokenAlive() {}
+func (s *stubStaManager) queryDistance(iface string) int { return -1 }
 
 // ============================================================
 // WAPI 配置

@@ -159,12 +159,20 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 	}
 	d.mu.Unlock()
 
-	// 构建接口→是否有GW直连映射 (GW直连=跳数1,无更好路径,不切)
+	// L2 节点直接连 GW (跳数1): 永远不切换, GW 挂也等恢复
 	ifaceHasGW := make(map[string]bool)
 	for _, m := range metrics {
 		if m.Originator == gwOriginator {
 			ifaceHasGW[m.Iface] = true
 		}
+	}
+	// 即使 GW 暂时不可达, 检查 OLSR 路由 hop 数: 曾经 hop=1 就锁定所有接口
+	dist := d.staMgr.queryDistance("")
+	if dist == 1 {
+		for iface := range d.windows {
+			ifaceHasGW[iface] = true
+		}
+		d.log.info("hop=%d (直连GW), lock all ifaces", dist)
 	}
 
 	for _, a := range actions {
