@@ -343,55 +343,56 @@ func (c *WapiClient) GetStatus() (*StaStatus, error) {
 // timeout 为 0 时使用默认 60 秒
 func (c *WapiClient) WaitConnected(expectSSID string, timeout time.Duration) (*StaStatus, error) {
 	if timeout == 0 {
-		timeout = 90 * time.Second // CPE 切换 SSID 需要较长时间
+		timeout = 60 * time.Second
 	}
+	deadline := time.Now().Add(timeout)
 
 	origTimeout := c.client.Timeout
 	c.SetTimeout(3 * time.Second)
 	defer c.SetTimeout(origTimeout)
 
-	// CPE WiFi 重连 + HTTP 启动实测需 10-20s, 等 15s 跳过大部分 dead zone
-	time.Sleep(15 * time.Second)
+	// CPE WiFi 切换+HTTP 启动需 ~20s
+	time.Sleep(20 * time.Second)
 
-	// 切换后重新登录, 失败时轮询重试
-	deadline := time.Now().Add(timeout)
-	reLogin := true
-	retryBackoff := 5 * time.Second
-
+	// 轮询: 5s→10s→20s 退避, 最长 60s
+	backoffSec := 5
 	for {
-		if reLogin {
-			c.Logout()
-			if err := c.Login(); err != nil {
-				c.log.warn("WAPI: relogin failed (backoff=%v): %v", retryBackoff, err)
-				if time.Now().After(deadline) {
-					return nil, fmt.Errorf("等待连接超时 (%v)", timeout)
-				}
-				time.Sleep(retryBackoff)
-				retryBackoff *= 2
-				if retryBackoff > 30*time.Second {
-					retryBackoff = 30 * time.Second
-				}
-				continue
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("timeout (%v)", timeout)
+		}
+		c.Logout()
+		if err := c.Login(); err != nil {
+			c.log.warn("WAPI: retry in %ds: %v", backoffSec, err)
+			time.Sleep(time.Duration(backoffSec) * time.Second)
+			backoffSec += 5
+			if backoffSec > 20 {
+				backoffSec = 20
 			}
-			reLogin = false
+			continue
 		}
 		status, err := c.GetStatus()
 		if err != nil {
-			c.log.warn("WAPI: 查询状态失败: %v", err)
-			reLogin = true // getStatus 失败可能是 token 过期, 重登录
-		} else if status.Mode == "Client" &&
+			c.log.warn("WAPI: GetStatus failed: %v", err)
+			time.Sleep(time.Duration(backoffSec) * time.Second)
+			backoffSec += 5
+			if backoffSec > 20 {
+				backoffSec = 20
+			}
+			continue
+		}
+		if status.Mode == "Client" &&
 			status.BSSID != "" && status.BSSID != "00:00:00:00:00:00" &&
 			status.SSID != "" {
 			if expectSSID == "" || status.SSID == expectSSID {
 				return status, nil
 			}
-			c.log.info("WAPI: 当前 SSID=%s != 目标=%s, 继续等待", status.SSID, expectSSID)
+			c.log.info("WAPI: SSID=%s != expect=%s, waiting", status.SSID, expectSSID)
 		}
-
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("等待连接超时 (%v)", timeout)
+		time.Sleep(time.Duration(backoffSec) * time.Second)
+		backoffSec += 5
+		if backoffSec > 20 {
+			backoffSec = 20
 		}
-		time.Sleep(2 * time.Second)
 	}
 }
 
