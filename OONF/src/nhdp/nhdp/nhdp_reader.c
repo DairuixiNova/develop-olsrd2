@@ -413,7 +413,7 @@ _cb_messagetlvs(struct rfc5444_reader_tlvblock_context *context) {
    */
   memset(&_current, 0, sizeof(_current));
 
-  OONF_WARN(LOG_NHDP_R, "DIAG: msg_in type=%d src=%s if=%s addrlen=%u",
+  OONF_DEBUG(LOG_NHDP_R, "DIAG: msg_in type=%d src=%s if=%s addrlen=%u",
     context->msg_type,
     netaddr_socket_to_string(&buf, _protocol->input.src_socket),
     _protocol->input.interface->name,
@@ -692,7 +692,7 @@ _cb_addresstlvs_pass1_end(struct rfc5444_reader_tlvblock_context *context, bool 
   memcpy(&_current.link->if_addr, _protocol->input.src_address, sizeof(struct netaddr));
   {
     struct netaddr_str _nbs;
-    OONF_WARN(LOG_NHDP_R, "DIAG: link if=%s src=%s",
+    OONF_DEBUG(LOG_NHDP_R, "DIAG: link if=%s src=%s",
       nhdp_interface_get_name(_current.localif),
       netaddr_to_string(&_nbs, _protocol->input.src_address));
   }

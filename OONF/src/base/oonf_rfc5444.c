@@ -1130,7 +1130,7 @@ _cb_receive_data(struct oonf_packet_socket *sock, union netaddr_socket *from, vo
 
   protocol->input.is_multicast = sock == &interf->_socket.multicast_v4 || sock == &interf->_socket.multicast_v6;
 
-  OONF_WARN(LOG_RFC5444, "DIAG: recv if=%s src=%s mc=%d len=%zu",
+  OONF_DEBUG(LOG_RFC5444, "DIAG: recv if=%s src=%s mc=%d len=%zu",
     interf->name, netaddr_to_string(&buf, &source_ip),
     protocol->input.is_multicast, length);
 
@@ -1145,7 +1145,7 @@ _cb_receive_data(struct oonf_packet_socket *sock, union netaddr_socket *from, vo
     "Error while parsing incoming RFC5444 packet from");
 
   result = rfc5444_reader_handle_packet(&protocol->reader, ptr, length);
-  OONF_WARN(LOG_RFC5444, "DIAG: parsed if=%s src=%s mc=%d result=%d len=%zu",
+  OONF_DEBUG(LOG_RFC5444, "DIAG: parsed if=%s src=%s mc=%d result=%d len=%zu",
     interf->name, netaddr_to_string(&buf, &source_ip),
     protocol->input.is_multicast, result, length);
   if (result < 0) {
