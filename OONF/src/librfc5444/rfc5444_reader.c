@@ -43,7 +43,6 @@
  * @file
  */
 #include <assert.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -629,11 +628,6 @@ _schedule_tlvblock(struct rfc5444_reader_tlvblock_consumer *consumer, struct rfc
   enum rfc5444_result result = RFC5444_OKAY;
 
   constraints_failed = false;
-
-  fprintf(stderr, "DIAG: _schedule_tlvblock order=%d msg_id=%d empty=%d\n",
-    consumer->order, consumer->msg_id,
-    avl_is_empty(entries));
-
   /* initialize tlv pointers, there must be TLVs */
   if (avl_is_empty(entries)) {
     tlv = NULL;
@@ -760,24 +754,18 @@ _schedule_tlvblock(struct rfc5444_reader_tlvblock_consumer *consumer, struct rfc
 
   /* call consumer for tlvblock */
   if (consumer->block_callback != NULL && !constraints_failed) {
-    fprintf(stderr, "DIAG: block_cb order=%d msg_id=%d\n",
-      consumer->order, consumer->msg_id);
     context->consumer = consumer;
 #if DISALLOW_CONSUMER_CONTEXT_DROP == false
     result =
 #endif
       consumer->block_callback(context);
-    fprintf(stderr, "DIAG: block_cb_done result=%d\n", result);
   }
   else if (consumer->block_callback_failed_constraints != NULL && constraints_failed) {
-    fprintf(stderr, "DIAG: constraints_failed_cb order=%d msg_id=%d\n",
-      consumer->order, consumer->msg_id);
     context->consumer = consumer;
 #if DISALLOW_CONSUMER_CONTEXT_DROP == false
     result =
 #endif
       consumer->block_callback_failed_constraints(context);
-    fprintf(stderr, "DIAG: constraints_failed_cb_done result=%d\n", result);
   }
 #if DISALLOW_CONSUMER_CONTEXT_DROP == false
   if (result == RFC5444_DROP_TLV) {
@@ -1111,15 +1099,6 @@ _handle_message(struct rfc5444_reader *parser, struct rfc5444_reader_tlvblock_co
 
   tlv_context->addr_len = (flags & RFC5444_MSG_FLAG_ADDRLENMASK) + 1;
   tlv_context->msg_flags = (flags & ~RFC5444_MSG_FLAG_ADDRLENMASK);
-
-  fprintf(stderr, "DIAG: _handle_message type=%u flags=0x%02x size=%u addrlen=%u"
-    " orig=%d hop=%d hopcnt=%d seqno=%d\n",
-    tlv_context->msg_type, flags, size, tlv_context->addr_len,
-    (flags & RFC5444_MSG_FLAG_ORIGINATOR) != 0,
-    (flags & RFC5444_MSG_FLAG_HOPLIMIT) != 0,
-    (flags & RFC5444_MSG_FLAG_HOPCOUNT) != 0,
-    (flags & RFC5444_MSG_FLAG_SEQNO) != 0);
-
   /* test for originator address */
   tlv_context->has_origaddr = (flags & RFC5444_MSG_FLAG_ORIGINATOR) != 0;
   if (tlv_context->has_origaddr) {
@@ -1203,20 +1182,11 @@ _handle_message(struct rfc5444_reader *parser, struct rfc5444_reader_tlvblock_co
   tlv_context->msg_size = size;
 
   /* loop through list of message/address consumers */
-  fprintf(stderr, "DIAG: consumer_loop_start type=%u consumer_count=%d\n",
-    tlv_context->msg_type,
-    avl_is_empty(&parser->message_consumer) ? 0 : 1);
   avl_for_each_element(&parser->message_consumer, consumer, _node) {
     if (!consumer->default_msg_consumer && consumer->msg_id != tlv_context->msg_type) {
       /* wrong type of message, continue... */
-      fprintf(stderr, "DIAG: skip consumer order=%d msg_id=%d type=%d\n",
-        consumer->order, consumer->msg_id, tlv_context->msg_type);
       continue;
     }
-
-    fprintf(stderr, "DIAG: call consumer order=%d msg_id=%d addr=%d\n",
-      consumer->order, consumer->msg_id, consumer->addrblock_consumer);
-
     /* remember range of consumers with same order to call end_message() callbacks */
     if (same_order[0] != NULL && consumer->order > same_order[1]->order) {
 #if DISALLOW_CONSUMER_CONTEXT_DROP == false
@@ -1250,8 +1220,6 @@ _handle_message(struct rfc5444_reader *parser, struct rfc5444_reader_tlvblock_co
 
 #if DISALLOW_CONSUMER_CONTEXT_DROP == false
     if (result != RFC5444_OKAY) {
-      fprintf(stderr, "DIAG: consumer_loop_break order=%d result=%d\n",
-        consumer->order, result);
       break;
     }
 #endif
@@ -1300,11 +1268,9 @@ cleanup_parse_message:
 #if DISALLOW_CONSUMER_CONTEXT_DROP == false
   if (result > RFC5444_OKAY && result != RFC5444_DROP_PACKET) {
     /* do not propagate message/address/tlv drops */
-    fprintf(stderr, "DIAG: msg_done result=%d -> OK\n", result);
     return RFC5444_OKAY;
   }
 #endif
-  fprintf(stderr, "DIAG: msg_done result=%d (raw)\n", result);
   return result;
 }
 
