@@ -693,7 +693,17 @@ func (w *wapiStaManager) ManualSwitch(iface, ssid, encryption, key string) error
 	}
 	defer client.Logout()
 
-	return w.switchToSSID(client, iface, ssid, encryption, key)
+	err := w.switchToSSID(client, iface, ssid, encryption, key)
+	if err != nil {
+		w.log.warn("ManualSwitch %s: 首次切换失败 (%v), 重试...", iface, err)
+		time.Sleep(2 * time.Second)
+		if err2 := w.switchToSSID(client, iface, ssid, encryption, key); err2 != nil {
+			w.log.warn("ManualSwitch %s: 重试仍失败, 放弃切换 (原因: %v)", iface, err2)
+			return err2
+		}
+		w.log.info("ManualSwitch %s: 重试成功", iface)
+	}
+	return nil
 }
 
 // KeepTokenAlive 定期刷新 WAPI token, 防止 CPE 服务端会话过期导致 STA 数据面微复位
