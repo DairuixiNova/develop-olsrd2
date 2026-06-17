@@ -695,13 +695,18 @@ func (w *wapiStaManager) ManualSwitch(iface, ssid, encryption, key string) error
 
 	err := w.switchToSSID(client, iface, ssid, encryption, key)
 	if err != nil {
-		w.log.warn("ManualSwitch %s: 首次切换失败 (%v), 重试...", iface, err)
-		time.Sleep(2 * time.Second)
+		w.log.warn("ManualSwitch %s: first attempt failed (%v), retry after 15s...", iface, err)
+		time.Sleep(15 * time.Second)
+		// CPE may be overloaded from first attempt, re-login before retry
+		client.Logout()
+		if err2 := client.Login(); err2 != nil {
+			w.log.warn("ManualSwitch %s: re-login failed (%v)", iface, err2)
+		}
 		if err2 := w.switchToSSID(client, iface, ssid, encryption, key); err2 != nil {
-			w.log.warn("ManualSwitch %s: 重试仍失败, 放弃切换 (原因: %v)", iface, err2)
+			w.log.warn("ManualSwitch %s: retry still failed: %v", iface, err2)
 			return err2
 		}
-		w.log.info("ManualSwitch %s: 重试成功", iface)
+		w.log.info("ManualSwitch %s: retry succeeded", iface)
 	}
 	return nil
 }

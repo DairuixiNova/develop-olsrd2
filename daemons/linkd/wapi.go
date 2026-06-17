@@ -356,16 +356,21 @@ func (c *WapiClient) WaitConnected(expectSSID string, timeout time.Duration) (*S
 	// 切换后重新登录, 失败时轮询重试
 	deadline := time.Now().Add(timeout)
 	reLogin := true
+	retryBackoff := 5 * time.Second
 
 	for {
 		if reLogin {
 			c.Logout()
 			if err := c.Login(); err != nil {
-				c.log.warn("WAPI: relogin failed: %v", err)
+				c.log.warn("WAPI: relogin failed (backoff=%v): %v", retryBackoff, err)
 				if time.Now().After(deadline) {
 					return nil, fmt.Errorf("等待连接超时 (%v)", timeout)
 				}
-				time.Sleep(5 * time.Second)
+				time.Sleep(retryBackoff)
+				retryBackoff *= 2
+				if retryBackoff > 30*time.Second {
+					retryBackoff = 30 * time.Second
+				}
 				continue
 			}
 			reLogin = false
