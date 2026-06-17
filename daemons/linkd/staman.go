@@ -9,6 +9,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -550,11 +551,9 @@ func removeLinkLocalIPs() {
 	}
 }
 
-// queryDistance 查本节点到 GW 的路径跳数 (domain_path_hops)
+// queryDistance 查本节点到 GW 的路径跳数, 从 gre-meshd 的 route 缓存读取
 func (w *wapiStaManager) queryDistance(iface string) int {
-	cmd := exec.Command("sh", "-c",
-		"printf 'olsrv2info json route\\r\\n' | nc -w 2 127.0.0.1 2009")
-	out, err := cmd.Output()
+	out, err := os.ReadFile("/tmp/nhdp_route.json")
 	if err != nil {
 		return -1
 	}

@@ -471,6 +471,24 @@ func writeNhdpCache(raw string) int {
 	return len(links)
 }
 
+// writeRouteCache 原子写入 OLSR route JSON 缓存, 供 linkd queryDistance 读取
+func writeRouteCache() {
+	out, err := httpCommand("olsrv2info json route")
+	if err != nil {
+		return
+	}
+	// fixTimestamps: olsrd2 JSON 含 "308m" 时间后缀, 非合法 JSON
+	out = fixTimestamps(out)
+	var v map[string]interface{}
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		return
+	}
+	v["cached_at"] = time.Now().Unix()
+	clean, _ := json.Marshal(v)
+	os.WriteFile("/tmp/nhdp_route.json.tmp", clean, 0644)
+	os.Rename("/tmp/nhdp_route.json.tmp", "/tmp/nhdp_route.json")
+}
+
 // queryAndCacheNhdpJSON 查询 NHDP JSON 并缓存 (gre-meshd 主循环使用)
 // fixTimestamps 修复 olsrd2 NHDP JSON 中的时间后缀
 // "308m" 等非合法 JSON number, Go json.Decoder 报 invalid character 'm'
@@ -1249,6 +1267,7 @@ func mainLoop(log *logger) {
 		if err != nil || nhdpData == nil {
 			goto sleep
 		}
+			writeRouteCache()
 
 		{
 			active := filterNeighbors(nhdpData)
