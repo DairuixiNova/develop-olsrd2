@@ -10,10 +10,144 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 TOOLCHAIN_DIR="$PROJECT_DIR/toolchain"
 
+# ---- 编译依赖（系统包） ----
+# 除交叉编译工具链外，编译还需要这些系统工具。脚本会自动检测并按需安装。
+# Go 单独处理：apt/dnf 自带的版本太旧（1.18），项目需要 Go 1.21+
+
+install_go() {
+    local go_min="1.21"
+    local go_version go_major go_minor
+
+    # 检查已有 Go 版本
+    if command -v go &>/dev/null; then
+        go_version=$(go version 2>/dev/null | grep -oP 'go\K[0-9]+\.[0-9]+' | head -1)
+        if [ -n "$go_version" ]; then
+            go_major=${go_version%%.*}
+            go_minor=${go_version##*.}
+            if [ "$go_major" -gt 1 ] || { [ "$go_major" -eq 1 ] && [ "$go_minor" -ge 21 ]; }; then
+                log_info "Go ${go_version} (>=1.21), OK"
+                return 0
+            fi
+            log_warn "Go ${go_version} is too old, need >=1.21. Installing new version..."
+        fi
+    fi
+
+    # 从官方下载最新 Go
+    local go_tgz="go1.23.4.linux-amd64.tar.gz"
+    # 多镜像回退（国内优先）
+    local go_urls=(
+        "https://mirrors.aliyun.com/golang/${go_tgz}"     # 阿里云
+        "https://go.dev/dl/${go_tgz}"                     # 官方 (备用)
+    )
+
+    local downloaded=0
+    for go_url in "${go_urls[@]}"; do
+        log_info "Trying ${go_url} ..."
+        if command -v wget &>/dev/null; then
+            if wget -q --show-progress -O "/tmp/${go_tgz}" "${go_url}" 2>/dev/null; then
+                downloaded=1; break
+            fi
+        elif command -v curl &>/dev/null; then
+            if curl -L -f --progress-bar -o "/tmp/${go_tgz}" "${go_url}" 2>/dev/null; then
+                downloaded=1; break
+            fi
+        fi
+        log_warn "Failed, trying next mirror..."
+    done
+
+    if [ "$downloaded" -eq 0 ]; then
+        log_error "Go download failed from all mirrors."
+        if [ -n "${TOOLCHAIN_LOCAL_GO:-}" ] && [ -f "$TOOLCHAIN_LOCAL_GO" ]; then
+            log_info "Using local Go tarball: ${TOOLCHAIN_LOCAL_GO}"
+            cp "$TOOLCHAIN_LOCAL_GO" "/tmp/${go_tgz}"
+        else
+            log_error "Set TOOLCHAIN_LOCAL_GO=/path/to/${go_tgz} to use local file."
+            return 1
+        fi
+    fi
+
+    # 卸载系统包管理器安装的旧版 Go（会和 /usr/local/go 冲突）
+    if command -v apt-get &>/dev/null && dpkg -l golang-go 2>/dev/null | grep -q '^ii'; then
+        log_info "Removing old golang-go package..."
+        sudo apt-get remove -y -qq golang-go
+    fi
+
+    sudo rm -rf /usr/local/go
+    sudo tar xf "/tmp/${go_tgz}" -C /usr/local
+    rm -f "/tmp/${go_tgz}"
+
+    # 确保 /usr/local/go/bin 优先于系统默认 Go
+    local go_bin='/usr/local/go/bin'
+    if ! grep -q "$go_bin" ~/.profile 2>/dev/null; then
+        echo "export PATH=$go_bin:\$PATH" >> ~/.profile
+    fi
+    export PATH="$go_bin:$PATH"
+
+    log_info "Go $(go version) installed."
+}
+
+check_system_deps() {
+    local missing=()
+
+    # ---- 编译依赖 ----
+    for cmd in cmake make git gcc g++ tar gzip; do
+        if ! command -v "$cmd" &>/dev/null; then
+            missing+=("$cmd")
+        fi
+    done
+    if ! command -v wget &>/dev/null && ! command -v curl &>/dev/null; then
+        missing+=("wget/curl")
+    fi
+
+    # ---- 部署依赖 ----
+    for cmd in sshpass; do
+        if ! command -v "$cmd" &>/dev/null; then
+            missing+=("$cmd")
+        fi
+    done
+    # adb 是可选的（仅 ADB 直连部署需要）
+    local adb_missing=false
+    if ! command -v adb &>/dev/null; then
+        adb_missing=true
+    fi
+
+    if [ ${#missing[@]} -gt 0 ] || $adb_missing; then
+        if [ ${#missing[@]} -gt 0 ]; then
+            log_warn "Missing dependencies: ${missing[*]}"
+        fi
+        if $adb_missing; then
+            log_warn "Optional: adb (ADB 直连部署需要)"
+        fi
+
+        if [ "${AUTO_INSTALL_DEPS:-1}" != "1" ]; then
+            log_error "Set AUTO_INSTALL_DEPS=1 or install manually."
+            return 1
+        fi
+
+        if command -v apt-get &>/dev/null; then
+            log_info "Installing missing packages via apt..."
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq cmake make git build-essential wget sshpass
+            $adb_missing && sudo apt-get install -y -qq adb 2>/dev/null || true
+            log_info "System dependencies installed."
+        elif command -v dnf &>/dev/null; then
+            log_info "Installing missing packages via dnf..."
+            sudo dnf install -y cmake make git gcc gcc-c++ wget gzip tar sshpass
+            $adb_missing && sudo dnf install -y android-tools 2>/dev/null || true
+            log_info "System dependencies installed."
+        else
+            log_error "Cannot auto-install. Please install: ${missing[*]}"
+            return 1
+        fi
+    fi
+
+    # Go 单独安装（版本要求 >=1.21）
+    install_go || return 1
+}
+
 # ---- 可配置 ----
 BASE_URL="${MUSL_CC_MIRROR:-https://musl.cc}"
-# 国内用户可设置环境变量:  export MUSL_CC_MIRROR=https://mirrors.edge.kernel.org/pub/linux/misc/musl-cross
-# 或手动下载 tgz 放到 /tmp 后设置:  export TOOLCHAIN_LOCAL_DIR=/path/to/tarballs
+# 若 musl.cc 不可达，可手动下载 tgz 后设置:  export TOOLCHAIN_LOCAL_DIR=/path/to/tarballs
 
 TOOLCHAINS=(
     "aarch64-linux-musl-cross"
@@ -135,6 +269,9 @@ main() {
     log_info "=== Installing cross-compilation toolchains ==="
     log_info "Target: ${TOOLCHAIN_DIR}/"
     log_info "Source: ${BASE_URL}"
+    echo ""
+
+    check_system_deps || exit 1
     echo ""
 
     local failed=0
