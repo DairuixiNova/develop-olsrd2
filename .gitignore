@@ -10,5 +10,3 @@
 __pycache__/daemons/linkd/linkd.conf
 daemons/linkd/linkd.conf
 /doc/
-/scripts/lubancat-update-firmware.sh
-/CLAUDE.md
