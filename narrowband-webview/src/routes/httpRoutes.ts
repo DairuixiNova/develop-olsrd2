@@ -462,6 +462,16 @@ export async function registerHttpRoutes(app: FastifyInstance, deps: HttpDeps): 
     };
   });
 
+  //20260618新增：拓扑快照REST端点，供前端刷新后恢复网络拓扑图
+  app.get("/topology", async () => {
+    const snapshot = deps.cacheStore.getLatestTopologySnapshot();
+    const version = deps.cacheStore.getTopologyVersion();
+    if (!snapshot || !snapshot.nodes || snapshot.nodes.length === 0) {
+      return { type: "snapshot", ts: Date.now(), version, nodes: [], links: [] };
+    }
+    return { ...snapshot, version };
+  });
+
   app.get("/snapshot", async () => {
     const liveEvents = deps.store.snapshot(100).filter((event) => isSensorTelemetryEvent(event));
     const cachedEvents = deps.cacheStore.getNodeSnapshot(100).filter((event) => isSensorTelemetryEvent(event));

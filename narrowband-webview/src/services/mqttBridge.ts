@@ -10,7 +10,9 @@ import type {
   MqttBridgeStatus,
   MetricMap,
   NormalizedEvent,
-  TopologyMessage
+  TopologyDelta,
+  TopologyMessage,
+  TopologySnapshot
 } from "../types.js";
 import type { WsHub } from "./wsHub.js";
 import type { NarrowbandCacheStore } from "./cacheStore.js";
@@ -850,6 +852,13 @@ export class MqttBridge {
 
     const msg = parsed as unknown as TopologyMessage;
     this.hub.broadcast(msg);
+
+    //20260618新增：拓扑消息同步落盘，解决页面刷新后拓扑图清空问题
+    if (msg.type === "snapshot") {
+      this.cache.saveTopologySnapshot(msg as TopologySnapshot);
+    } else if (msg.type === "delta") {
+      this.cache.saveTopologyDelta(msg as TopologyDelta);
+    }
   }
 
   private mapAckStatus(statusText: string): CommandStatus {

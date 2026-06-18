@@ -2966,6 +2966,23 @@ async function loadSnapshot() {
   }
 }
 
+//20260618新增：页面初始化时从后端REST API恢复拓扑图，解决刷新后清空问题
+async function loadTopology() {
+  try {
+    const res = await fetch('/api/narrowband/topology');
+    const data = await res.json();
+    if (data && data.nodes && data.nodes.length > 0) {
+      handleTopologySnapshot(data);
+      //20260618新增：使用后端持久化的版本号，解决刷新后版本计数器回退问题
+      if (typeof data.version === 'number' && data.version > topologyState.value.version) {
+        topologyState.value.version = data.version;
+      }
+    }
+  } catch {
+    // ignore init errors; topology will be restored via WS or next MQTT snapshot
+  }
+}
+
 function connectWs() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
@@ -3004,6 +3021,10 @@ function connectWs() {
         upsertCameraStatus(data.data);
       } else if (data.type === 'snapshot' && data.nodes && data.links) {
         handleTopologySnapshot(data);
+        //20260618新增：WS握手快照携带后端版本号时，使用其覆盖前端计数器
+        if (typeof data.version === 'number' && data.version > topologyState.value.version) {
+          topologyState.value.version = data.version;
+        }
       } else if (data.type === 'delta') {
         handleTopologyDelta(data);
       }
@@ -3552,6 +3573,7 @@ onMounted(async () => {
 
   await refreshMqttRegion();
   await loadSnapshot();
+  await loadTopology();
   await refreshMetrics();
   await refreshHealthDetail();
   await fetchCommandHistory();
