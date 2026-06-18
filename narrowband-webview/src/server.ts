@@ -181,6 +181,15 @@ app.get(config.wsPath, { websocket: true }, (socket: WsSocket) => {
       data: snapshotEvents.length > 0 ? snapshotEvents : cacheSnapshotEvents
     })
   );
+
+  //20260618新增：WS握手时发送缓存拓扑快照，解决页面刷新后拓扑图清空问题
+  const topologySnapshot = cacheStore.getLatestTopologySnapshot();
+  if (topologySnapshot && topologySnapshot.nodes && topologySnapshot.nodes.length > 0) {
+    socket.send(JSON.stringify({
+      ...topologySnapshot,
+      version: cacheStore.getTopologyVersion()
+    }));
+  }
 });
 
 async function handleAcceptedEvent(event: ReturnType<typeof normalizeUnknown>): Promise<void> {

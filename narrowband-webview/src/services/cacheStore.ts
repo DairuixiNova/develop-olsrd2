@@ -1,16 +1,17 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { config } from "../config.js";
-import type { CameraStatusEntry, CommandRecord, NormalizedEvent } from "../types.js";
+import type { CameraStatusEntry, CommandRecord, NormalizedEvent, TopologyDelta, TopologySnapshot } from "../types.js";
 
 const TELEMETRY_FILE = "telemetry_nb.json";
 const COMMAND_LOG_FILE = "cmd_log_nb.json";
 const COMMAND_PENDING_FILE = "cmd_pending_nb.json";
 const NODE_SNAPSHOT_FILE = "node_snapshot_nb.json";
 const CAMERA_STATUS_FILE = "camera_status_nb.json";
+const TOPOLOGY_FILE = "topology_nb.json";
 const CAMERA_ID_PATTERN = /^\d{5}$/;
 
-type DirtyFlag = "telemetry" | "commandLogs" | "commandPending" | "nodeSnapshot" | "cameraStatus";
+type DirtyFlag = "telemetry" | "commandLogs" | "commandPending" | "nodeSnapshot" | "cameraStatus" | "topology";
 
 interface NodeSnapshotEntry {
   node: string;
@@ -88,6 +89,8 @@ export class NarrowbandCacheStore {
   private commandPending: CommandRecord[] = [];
   private nodeSnapshot = new Map<string, NodeSnapshotEntry>();
   private cameraStatus = new Map<string, CameraStatusEntry>();
+  private topologySnapshot: TopologySnapshot | null = null;
+  private topologyVersion = 0;
   private flushTimer: NodeJS.Timeout | null = null;
   private cleanerTimer: NodeJS.Timeout | null = null;
   private readonly dirty: Record<DirtyFlag, boolean> = {
@@ -95,7 +98,8 @@ export class NarrowbandCacheStore {
     commandLogs: false,
     commandPending: false,
     nodeSnapshot: false,
-    cameraStatus: false
+    cameraStatus: false,
+    topology: false
   };
 
   constructor() {
@@ -138,14 +142,16 @@ export class NarrowbandCacheStore {
     this.markDirty("telemetry", "nodeSnapshot");
   }
 
-  //20260409新增：清空全部缓存（遥测+命令），供前端“清空缓存”按钮一键重置
+  //20260409新增：清空全部缓存（遥测+命令），供前端”清空缓存”按钮一键重置
   clearAll(): void {
     this.telemetry = [];
     this.nodeSnapshot.clear();
     this.commandLogs = [];
     this.commandPending = [];
     this.cameraStatus.clear();
-    this.markDirty("telemetry", "nodeSnapshot", "commandLogs", "commandPending", "cameraStatus");
+    this.topologySnapshot = null;
+    this.topologyVersion = 0;
+    this.markDirty("telemetry", "nodeSnapshot", "commandLogs", "commandPending", "cameraStatus", "topology");
   }
 
   recordTelemetry(event: NormalizedEvent): void {
@@ -277,6 +283,52 @@ export class NarrowbandCacheStore {
       .map((entry) => entry.event);
   }
 
+  //20260618新增：拓扑快照持久化，解决页面刷新后拓扑图清空问题
+  saveTopologySnapshot(snapshot: TopologySnapshot): void {
+    this.topologyVersion++;
+    this.topologySnapshot = snapshot;
+    this.markDirty("topology");
+  }
+
+  //20260618新增：在缓存快照上应用delta增量，保持磁盘快照与最新状态一致
+  saveTopologyDelta(delta: TopologyDelta): void {
+    if (!this.topologySnapshot || this.topologySnapshot.type !== "snapshot") {
+      return;
+    }
+
+    this.topologyVersion++;
+    const snap = this.topologySnapshot;
+    if (delta.op === "add" || delta.op === "update") {
+      const linkIdx = snap.links.findIndex((l) => l.target === delta.dest);
+      const linkEntry = { source: delta.nexthop, target: delta.dest, cost: delta.cost, valid: delta.valid };
+      if (linkIdx >= 0) {
+        snap.links[linkIdx] = linkEntry;
+      } else {
+        snap.links.push(linkEntry);
+      }
+      if (!snap.nodes.find((n) => n.id === delta.nexthop)) {
+        snap.nodes.push({ id: delta.nexthop, valid: delta.valid });
+      }
+      if (!snap.nodes.find((n) => n.id === delta.dest)) {
+        snap.nodes.push({ id: delta.dest, valid: delta.valid });
+      }
+    } else if (delta.op === "remove") {
+      snap.links = snap.links.filter((l) => l.target !== delta.dest);
+      snap.nodes = snap.nodes.filter((n) => n.id !== delta.dest);
+    }
+    this.markDirty("topology");
+  }
+
+  //20260618新增：获取最新拓扑快照，供WebSocket握手和REST API恢复
+  getLatestTopologySnapshot(): TopologySnapshot | null {
+    return this.topologySnapshot;
+  }
+
+  //20260618新增：获取拓扑版本号，解决页面刷新后版本计数器回退问题
+  getTopologyVersion(): number {
+    return this.topologyVersion;
+  }
+
   private ensureDir(): void {
     if (!existsSync(this.dataDir)) {
       mkdirSync(this.dataDir, { recursive: true });
@@ -328,6 +380,18 @@ export class NarrowbandCacheStore {
         .map((entry) => [entry.node, entry])
     );
 
+    const topologyRaw = this.safeLoad(TOPOLOGY_FILE);
+    if (topologyRaw && typeof topologyRaw === "object" && (topologyRaw as Record<string, unknown>).type === "snapshot") {
+      const raw = topologyRaw as Record<string, unknown>;
+      //20260618新增：从磁盘恢复拓扑版本号，兼容无version字段的旧缓存
+      if (typeof raw.version === "number" && Number.isFinite(raw.version)) {
+        this.topologyVersion = Math.max(1, Math.floor(raw.version));
+      } else {
+        this.topologyVersion = 1;
+      }
+      this.topologySnapshot = topologyRaw as TopologySnapshot;
+    }
+
     if (telemetryRaw.length !== this.telemetry.length || snapshotEntries.length !== this.nodeSnapshot.size || cameraStatusEntries.length !== this.cameraStatus.size) {
       //20260409新增：启动时自动清理历史中的根节点自环脏数据并回写缓存
       this.dirty.telemetry = true;
@@ -376,6 +440,15 @@ export class NarrowbandCacheStore {
     if (this.dirty.cameraStatus) {
       this.safeSave(CAMERA_STATUS_FILE, Array.from(this.cameraStatus.values()));
       this.dirty.cameraStatus = false;
+    }
+
+    if (this.dirty.topology) {
+      if (this.topologySnapshot) {
+        this.safeSave(TOPOLOGY_FILE, { ...this.topologySnapshot, version: this.topologyVersion });
+      } else {
+        this.safeSave(TOPOLOGY_FILE, null);
+      }
+      this.dirty.topology = false;
     }
   }
 
