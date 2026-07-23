@@ -163,3 +163,29 @@ export interface TopologyDelta {
 }
 
 export type TopologyMessage = TopologySnapshot | TopologyDelta;
+
+/* ── Narrowband Chat types (handheld ↔ frontend via MQTT bridge) ── */
+
+export interface ChatMessage {
+  /** Message type for WebSocket routing */
+  type: "chat";
+  /** Unix timestamp (seconds) from the sending device */
+  ts: number;
+  /** Sender address in "u8[1].u8[0]" format (e.g. "60.01") */
+  from: string;
+  /** Recipient address — typically "0.01" (root node) */
+  to: string;
+  /** Chat text content */
+  text: string;
+  /** MQTT topic this message was received on */
+  topic?: string;
+  /** Client receive timestamp (milliseconds) */
+  recvAt: number;
+}
+
+export interface ChatSendRequest {
+  /** Target handheld address hex string (2-char hex, e.g. "60") */
+  targetAddr: string;
+  /** Message text */
+  text: string;
+}

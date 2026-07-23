@@ -12,7 +12,8 @@ import type {
   NormalizedEvent,
   TopologyDelta,
   TopologyMessage,
-  TopologySnapshot
+  TopologySnapshot,
+  ChatMessage
 } from "../types.js";
 import type { WsHub } from "./wsHub.js";
 import type { NarrowbandCacheStore } from "./cacheStore.js";
@@ -229,6 +230,8 @@ export class MqttBridge {
   private autoReqIdCursor = (Date.now() % REQ_ID_MAX) + 1;
   private readonly cameraAutoQueryAttempted = new Set<string>();
   private readonly onTelemetry?: (event: NormalizedEvent) => void;
+  private lastChatSendMs = new Map<string, number>();
+  private readonly CHAT_SEND_INTERVAL_MS = 3500;
 
   constructor(logger: BridgeLogger, hub: WsHub, cache: NarrowbandCacheStore, onTelemetry?: (event: NormalizedEvent) => void) {
     this.logger = logger;
@@ -273,7 +276,8 @@ export class MqttBridge {
         config.cameraCollectTopic,
         config.cameraStatusTopic,
         "sensor/topology/delta",
-        "sensor/topology/snapshot"
+        "sensor/topology/snapshot",
+        "sensor/chat/from/+"              // narrowband chat: handheld → frontend
       ];
       for (const topic of topics) {
         this.client?.subscribe(topic, { qos: config.mqttSubscribeQos }, (error) => {
@@ -475,9 +479,69 @@ export class MqttBridge {
       return;
     }
 
+    if (topic.startsWith("sensor/chat/from/")) {
+      this.handleChatTopicMessage(topic, payload);
+      return;
+    }
+
     if (topic === config.cameraStatusTopic) {
       this.handleCameraStatusTopicMessage(topic, payload);
     }
+  }
+
+  private handleChatTopicMessage(topic: string, payload: Buffer): void {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
+    } catch {
+      this.logger.warn({ topic }, "ignore invalid chat payload json");
+      return;
+    }
+
+    const text = String(parsed.text ?? "").trim();
+    if (!text) {
+      return;
+    }
+
+    // STM32 sends clock_seconds() (uptime, not epoch). Replace with
+    // server's real Unix timestamp for accurate frontend display.
+    const chatMsg: ChatMessage = {
+      type: "chat",
+      ts: Math.floor(Date.now() / 1000),
+      from: String(parsed.from ?? "?").trim(),
+      // Root node address = ((region << 3) << 8) | 0x01
+      to: `${((Number(config.mqttRegion) << 3) & 0xFF).toString(16).padStart(2, '0')}.01`,
+      text,
+      topic,
+      recvAt: Date.now()
+    };
+
+    this.hub.broadcast(chatMsg);
+    this.logger.info({ topic, from: chatMsg.from, text: text.slice(0, 40) }, "chat message relayed to frontend");
+  }
+
+  /** Publish a chat reply from frontend to handheld via MQTT.
+   *  Rate-limited per destination to prevent RF collision on mesh. */
+  async publishChatReply(targetAddr: string, text: string): Promise<void> {
+    if (!this.connected || !this.client) {
+      throw new Error("mqtt bridge offline");
+    }
+
+    // Per-destination rate limiting: ensure >= 3.5s between sends
+    const lastMs = this.lastChatSendMs.get(targetAddr) ?? 0;
+    const elapsed = Date.now() - lastMs;
+    if (elapsed < this.CHAT_SEND_INTERVAL_MS) {
+      const waitMs = this.CHAT_SEND_INTERVAL_MS - elapsed;
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+    }
+
+    const topic = `sensor/chat/to/${targetAddr}`;
+    await this.publish(topic, { text }, {
+      qos: config.mqttPublishQos,
+      retain: false
+    });
+    this.lastChatSendMs.set(targetAddr, Date.now());
+    this.logger.info({ topic, targetAddr, text: text.slice(0, 40) }, "chat reply published");
   }
 
   private async handleControlTopicMessage(topic: string, payload: Buffer): Promise<void> {

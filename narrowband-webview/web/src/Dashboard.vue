@@ -338,6 +338,79 @@
       </div>
     </div>
 
+    <!-- 窄带消息面板（20260706：手持终端 ↔ 前端交互） -->
+    <div class="panel panel-span-2" style="margin-top: 20px;">
+      <div class="panel-head">
+        <h2 class="card-title">📨 窄带消息</h2>
+        <span class="muted" v-if="chatPeerOptions.length === 0">等待终端消息...</span>
+        <span class="muted" v-else>{{ chatPeerOptions.length }} 个对端</span>
+        <button class="btn btn-sm" v-if="chatSelectedPeer && filteredChatMessages.length > 0"
+                @click="clearCurrentChat" title="清空当前会话">🗑 清空</button>
+      </div>
+      <div class="chat-layout" v-if="chatPeerOptions.length > 0">
+        <!-- Peer list -->
+        <div class="chat-peer-list">
+          <div
+            v-for="peer in chatPeerOptions"
+            :key="peer.addr"
+            class="chat-peer-item"
+            :class="{ 'chat-peer-active': chatSelectedPeer === peer.addr }"
+            @click="selectChatPeer(peer.addr)"
+          >
+            <span class="chat-peer-addr">{{ peer.label }}</span>
+            <span class="chat-peer-preview">{{ peer.lastText }}</span>
+          </div>
+        </div>
+        <!-- Message area -->
+        <div class="chat-message-area">
+          <div class="chat-messages" ref="chatMessagesRef">
+            <div v-if="filteredChatMessages.length === 0" class="chat-empty">
+              选择左侧手持终端查看消息
+            </div>
+            <div
+              v-for="(msg, idx) in filteredChatMessages"
+              :key="`${msg.from}-${msg.ts}-${idx}`"
+              class="chat-bubble"
+              :class="msg.isReply ? 'chat-bubble-sent' : 'chat-bubble-recv'"
+            >
+              <div class="chat-bubble-meta">
+                <span v-if="msg.isReply">后端 → 手持终端 {{ msg.to }}</span>
+                <span v-else>{{ msg.from.endsWith('.01') ? '根节点' : '手持终端' }} {{ msg.from }}</span>
+                <span class="chat-bubble-time">{{ formatChatTime(msg.ts) }}</span>
+                <button class="chat-delete-btn" @click="deleteChatMessage(idx)"
+                        title="删除此消息">×</button>
+              </div>
+              <div class="chat-bubble-text">{{ msg.text }}</div>
+            </div>
+          </div>
+          <!-- Compose bar -->
+          <div class="chat-compose" v-if="chatSelectedPeer">
+            <input
+              v-model="chatInputText"
+              class="chat-input"
+              type="text"
+              placeholder="输入回复消息..."
+              @keyup.enter="sendChatReply"
+              :disabled="chatSending"
+              maxlength="500"
+            />
+            <button
+              class="btn"
+              @click="sendChatReply"
+              :disabled="chatSending || !chatInputText.trim()"
+            >
+              {{ chatSending ? '发送中...' : '发送' }}
+            </button>
+          </div>
+          <div class="chat-error" v-if="chatReplyError">{{ chatReplyError }}</div>
+        </div>
+      </div>
+      <div class="chat-empty-hint" v-else>
+        <p>暂无窄带消息。当手持终端通过 Mesh 网络向根节点发送消息后，消息将在此处显示。</p>
+        <p class="muted">消息路由：手持终端 → Mesh → 根节点 → MQTT → 前端</p>
+      </div>
+    </div>
+
     <!-- 网络拓扑面板（在content-grid外部，紧跟在快捷指令下方） -->
     <div class="panel panel-span-2" style="margin-top: 20px;">
       <div class="panel-head">
@@ -626,6 +699,13 @@ const cameraStates = ref(new Map());
 const cameraStatusMap = ref(new Map());
 const sensorRateProfiles = ref(new Map());
 const nodeRateProfiles = ref(new Map());
+//20260706: narrowband chat state
+const chatMessages = ref([]);
+const chatHandheldMap = ref(new Map());
+const chatSelectedPeer = ref('');
+const chatInputText = ref('');
+const chatSending = ref(false);
+const chatReplyError = ref('');
 const trendTypeFilter = ref('');
 const trendRegionFilter = ref('');
 const sensorRegionFilter = ref('all');
@@ -2941,6 +3021,12 @@ async function clearHistory() {
     topologyState.value.nodes = [];
     topologyState.value.links = [];
     topologyState.value.version = 0;
+    // Clear narrowband chat messages
+    chatMessages.value = [];
+    chatHandheldMap.value = new Map();
+    chatSelectedPeer.value = '';
+    chatInputText.value = '';
+    chatReplyError.value = '';
     closeNodeDetailModal();
     closeCameraDetailModal();
 
@@ -3027,6 +3113,8 @@ function connectWs() {
         }
       } else if (data.type === 'delta') {
         handleTopologyDelta(data);
+      } else if (data.type === 'chat') {
+        handleChatMessage(data);
       }
       updateCharts();
     } catch {
@@ -3607,6 +3695,166 @@ onUnmounted(() => {
   if (chartTopology) chartTopology.dispose();
   window.removeEventListener('resize', resizeHandler);
 });
+
+// ===== Narrowband Chat (20260706) =====
+
+function handleChatMessage(msg) {
+  if (!msg || typeof msg.from !== 'string' || !msg.text) return;
+  const peer = msg.from;
+  const entry = {
+    ts: msg.ts || Math.floor(Date.now() / 1000),
+    from: peer,
+    to: msg.to || '',
+    text: msg.text,
+    isReply: false,
+    recvAt: msg.recvAt || Date.now()
+  };
+  chatMessages.value = [...chatMessages.value.slice(-199), entry];
+  // Update handheld map
+  const map = new Map(chatHandheldMap.value);
+  const existing = map.get(peer);
+  // Determine peer type from address: "xx.01" = root, otherwise handheld
+  const isRoot = peer.endsWith('.01') || peer.endsWith('.1');
+  map.set(peer, {
+    addr: peer,
+    label: isRoot ? `根节点 ${peer}` : `手持终端 ${peer}`,
+    lastText: msg.text.slice(0, 48),
+    lastTs: entry.ts,
+    count: (existing?.count || 0) + 1,
+    isRoot
+  });
+  chatHandheldMap.value = map;
+  // Auto-select if none selected
+  if (!chatSelectedPeer.value) {
+    chatSelectedPeer.value = peer;
+  }
+}
+
+/** Extract the MQTT target ID from dotted address "a0.37" → "A0" (low byte) */
+function addrToTargetId(addr) {
+  if (!addr || typeof addr !== 'string') return '';
+  const dotIdx = addr.indexOf('.');
+  return dotIdx > 0 ? addr.substring(0, dotIdx).toUpperCase() : addr.toUpperCase();
+}
+
+async function sendChatReply() {
+  const text = chatInputText.value.trim();
+  const peer = chatSelectedPeer.value;
+  if (!text || !peer || chatSending.value) return;
+
+  chatSending.value = true;
+  chatReplyError.value = '';
+  // Extract low byte as target ID (matches STM32 convention)
+  const targetId = addrToTargetId(peer);
+  try {
+    const res = await fetch('/api/narrowband/chat/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetAddr: targetId, text })
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      chatReplyError.value = data.error || '发送失败';
+      return;
+    }
+    // Add sent message locally (show as "后端 → 手持终端")
+    const entry = {
+      ts: Math.floor(Date.now() / 1000),
+      from: '后端',
+      to: peer,
+      text,
+      isReply: true,
+      recvAt: Date.now()
+    };
+    chatMessages.value = [...chatMessages.value.slice(-199), entry];
+    chatInputText.value = '';
+  } catch (e) {
+    chatReplyError.value = e.message || '网络错误';
+  } finally {
+    chatSending.value = false;
+  }
+}
+
+const chatPeerOptions = computed(() => {
+  const list = [];
+  for (const [addr, info] of chatHandheldMap.value) {
+    const icon = info.isRoot ? '🖥' : '📱';
+    list.push({ addr, label: `${icon} ${info.label}`, lastText: info.lastText });
+  }
+  list.sort((a, b) => chatHandheldMap.value.get(b.addr)?.lastTs - chatHandheldMap.value.get(a.addr)?.lastTs);
+  return list;
+});
+
+const filteredChatMessages = computed(() => {
+  const peer = chatSelectedPeer.value;
+  if (!peer) return [];
+  return chatMessages.value.filter(m => m.from === peer || m.to === peer || (m.isReply && m.to === peer));
+});
+
+function selectChatPeer(addr) {
+  chatSelectedPeer.value = addr;
+  chatReplyError.value = '';
+}
+
+/** Delete a single chat message by index (in filtered view) */
+function deleteChatMessage(filteredIdx) {
+  // Map filtered index back to global chatMessages index
+  const peer = chatSelectedPeer.value;
+  if (!peer) return;
+  let globalIdx = -1;
+  let matchCount = 0;
+  for (let i = 0; i < chatMessages.value.length; i++) {
+    const m = chatMessages.value[i];
+    if (m.from === peer || m.to === peer || (m.isReply && m.to === peer)) {
+      if (matchCount === filteredIdx) { globalIdx = i; break; }
+      matchCount++;
+    }
+  }
+  if (globalIdx >= 0) {
+    const removed = chatMessages.value[globalIdx];
+    chatMessages.value = chatMessages.value.filter((_, i) => i !== globalIdx);
+    // Update handheld map count
+    const addr = removed.isReply ? removed.to : removed.from;
+    const map = new Map(chatHandheldMap.value);
+    const existing = map.get(addr);
+    if (existing && existing.count > 0) {
+      map.set(addr, { ...existing, count: existing.count - 1 });
+      if (existing.count <= 1) {
+        map.delete(addr);
+        if (chatSelectedPeer.value === addr) chatSelectedPeer.value = '';
+      }
+    }
+    chatHandheldMap.value = map;
+  }
+}
+
+/** Clear all messages for the currently selected peer */
+function clearCurrentChat() {
+  const peer = chatSelectedPeer.value;
+  if (!peer) return;
+  chatMessages.value = chatMessages.value.filter(m => {
+    if (m.isReply) return m.to !== peer;
+    return m.from !== peer;
+  });
+  chatHandheldMap.value.delete(peer);
+  chatHandheldMap.value = new Map(chatHandheldMap.value);
+  chatSelectedPeer.value = '';
+  chatInputText.value = '';
+  chatReplyError.value = '';
+}
+
+function formatChatTime(epochSec) {
+  if (!epochSec || epochSec <= 0) return '--:--';
+  const d = new Date(epochSec * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatChatDate(epochSec) {
+  if (!epochSec || epochSec <= 0) return '';
+  const d = new Date(epochSec * 1000);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
 </script>
 
 <style scoped lang="scss">
@@ -3638,5 +3886,155 @@ onUnmounted(() => {
 .ws-disconnected {
   background: rgba(255, 82, 82, 0.2) !important;
   color: #ff5252 !important;
+}
+
+/* ---- Narrowband Chat Panel (20260706) ---- */
+.chat-layout {
+  display: flex;
+  gap: 0;
+  height: 360px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.chat-peer-list {
+  width: 200px;
+  min-width: 160px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  overflow-y: auto;
+  background: rgba(0, 0, 0, 0.15);
+}
+.chat-peer-item {
+  padding: 10px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  transition: background 0.15s;
+}
+.chat-peer-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+.chat-peer-active {
+  background: rgba(0, 180, 255, 0.15) !important;
+  border-left: 3px solid #00b4d8;
+}
+.chat-peer-addr {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e0e0e0;
+  margin-bottom: 2px;
+}
+.chat-peer-preview {
+  display: block;
+  font-size: 11px;
+  color: #8b8fa3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-message-area {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-empty {
+  text-align: center;
+  color: #8b8fa3;
+  padding: 40px 0;
+  font-size: 13px;
+}
+.chat-bubble {
+  max-width: 80%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.chat-bubble-recv {
+  align-self: flex-start;
+  background: rgba(255, 255, 255, 0.1);
+  border-bottom-left-radius: 2px;
+}
+.chat-bubble-sent {
+  align-self: flex-end;
+  background: rgba(0, 180, 255, 0.2);
+  border-bottom-right-radius: 2px;
+}
+.chat-bubble-meta {
+  font-size: 10px;
+  color: #8b8fa3;
+  margin-bottom: 4px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chat-bubble-time {
+  flex-shrink: 0;
+}
+.chat-bubble-text {
+  color: #e8e8e8;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.chat-compose {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.1);
+}
+.chat-input {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.3);
+  color: #e0e0e0;
+  font-size: 13px;
+  outline: none;
+}
+.chat-input:focus {
+  border-color: #00b4d8;
+}
+.chat-input:disabled {
+  opacity: 0.5;
+}
+.chat-error {
+  padding: 4px 12px;
+  font-size: 11px;
+  color: #ff5252;
+}
+.chat-empty-hint {
+  padding: 24px;
+  text-align: center;
+  color: #8b8fa3;
+  font-size: 13px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.chat-empty-hint p {
+  margin: 4px 0;
+}
+.chat-delete-btn {
+  background: none;
+  border: none;
+  color: #8b8fa3;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.chat-bubble:hover .chat-delete-btn {
+  opacity: 1;
+}
+.chat-delete-btn:hover {
+  color: #ff5252;
 }
 </style>

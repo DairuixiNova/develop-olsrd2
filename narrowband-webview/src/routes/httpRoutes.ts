@@ -540,4 +540,41 @@ export async function registerHttpRoutes(app: FastifyInstance, deps: HttpDeps): 
     reply.header("Content-Disposition", `attachment; filename=${filenameParts.join("-")}.csv`);
     return reply.send(csv);
   });
+
+  // 20260706: narrowband chat reply — frontend → MQTT → root → mesh → handheld
+  app.post<{ Body: { targetAddr?: string; text?: string } }>("/chat/send", {
+    schema: {
+      body: {
+        type: "object",
+        required: ["targetAddr", "text"],
+        properties: {
+          targetAddr: { type: "string", minLength: 1, maxLength: 4 },
+          text: { type: "string", minLength: 1, maxLength: 500 }
+        }
+      }
+    }
+  }, async (request, reply) => {
+    const body = request.body as { targetAddr?: string; text?: string } | undefined;
+    if (!body || !body.targetAddr || !body.text) {
+      return reply.code(400).send({ ok: false, error: "targetAddr and text are required" });
+    }
+
+    const addr = body.targetAddr.trim();
+    if (!/^[0-9a-fA-F]{1,4}$/.test(addr)) {
+      return reply.code(400).send({ ok: false, error: "targetAddr must be 1-4 hex chars (e.g. '60')" });
+    }
+
+    const text = body.text.trim();
+    if (text.length === 0 || text.length > 500) {
+      return reply.code(400).send({ ok: false, error: "text must be 1-500 chars" });
+    }
+
+    try {
+      await deps.mqttBridge.publishChatReply(addr.toUpperCase(), text);
+      return { ok: true, targetAddr: addr.toUpperCase() };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "mqtt publish failed";
+      return reply.code(502).send({ ok: false, error: reason });
+    }
+  });
 }
