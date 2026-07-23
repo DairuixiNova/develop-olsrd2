@@ -9,7 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "echarts": "^5.4.3",
+    "echarts": "^6.1.0",
     "element-plus": "^2.4.0",
     "vue": "^3.3.0",
     "vue-router": "^4.2.0"
