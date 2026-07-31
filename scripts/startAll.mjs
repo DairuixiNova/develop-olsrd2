@@ -1,5 +1,5 @@
 import { spawn, execSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { X509Certificate } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -93,6 +93,66 @@ function getNanoMQPath() {
 }
 
 const isWin = process.platform === "win32";
+
+// ====== 启动前残留进程清理 ======
+function cleanupStaleProcesses() {
+  if (!isWin) return;
+
+  // 检查关键端口上是否有残留的 LISTENING 进程
+  const portsToCheck = [
+    { port: 5174, label: 'vite (unified-web)' },
+    { port: 5175, label: 'vite (fallback)' },
+    { port: 5176, label: 'vite (fallback 2)' },
+  ];
+
+  let cleaned = false;
+  for (const { port, label } of portsToCheck) {
+    try {
+      const output = execSync(
+        `netstat -ano | findstr ":${port} " | findstr "LISTENING"`,
+        { encoding: 'utf8', stdio: 'pipe', windowsHide: true }
+      );
+      const lines = output.trim().split(/\r?\n/).filter(Boolean);
+      for (const line of lines) {
+        const parts = line.trim().split(/\s+/);
+        const pid = parts[parts.length - 1];
+        if (pid && pid !== '0' && pid !== String(process.pid)) {
+          console.log(`[unified] cleaning up stale ${label} (PID ${pid}) on port ${port}...`);
+          try {
+            execSync(`taskkill /F /PID ${pid}`, { stdio: 'ignore', windowsHide: true });
+            cleaned = true;
+          } catch { /* 进程可能已退出 */ }
+        }
+      }
+    } catch { /* 该端口无残留进程 */ }
+  }
+
+  if (cleaned) {
+    console.log('[unified] waiting for ports to release...');
+    try {
+      execSync('timeout /t 2 /nobreak', { stdio: 'ignore', windowsHide: true });
+    } catch { /* ignore */ }
+  }
+}
+
+function cleanViteCache(webviewDir) {
+  const cacheDirs = [
+    path.join(webviewDir, 'node_modules', '.vite'),
+    path.join(webviewDir, 'node_modules', '.vite-temp'),
+  ];
+  for (const dir of cacheDirs) {
+    if (existsSync(dir)) {
+      try {
+        if (isWin) {
+          execSync(`cmd.exe /c rmdir /s /q "${dir}"`, { stdio: 'ignore', windowsHide: true });
+        } else {
+          rmSync(dir, { recursive: true, force: true });
+        }
+        console.log(`[unified] cleaned Vite cache: ${path.relative(workspaceRoot, dir)}`);
+      } catch { /* ignore */ }
+    }
+  }
+}
 
 const services = [
   {
@@ -429,6 +489,9 @@ process.on("SIGTERM", () => shutdown(0));
 ensureSslCert();
 printBanner();
 
+// 清理上次异常退出残留的进程和端口占用
+cleanupStaleProcesses();
+
 // Start ZLMediaKit first
 const zlmChild = startZLMediaKit();
 if (zlmChild) children.push(zlmChild);
@@ -445,6 +508,11 @@ for (const service of services) {
     console.error(formatLine(service.key, `service directory not found: ${service.cwd}`));
     shutdown(1);
     break;
+  }
+
+  // unified-web 启动前清理 Vite 缓存，避免上次崩溃残留的缓存导致原生模块异常
+  if (service.key === 'unified-web') {
+    cleanViteCache(service.cwd);
   }
 
   console.log(formatLine(service.key, `starting npm run ${service.script} in ${service.cwd}`));

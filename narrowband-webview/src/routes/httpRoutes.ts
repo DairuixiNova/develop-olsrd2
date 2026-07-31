@@ -577,4 +577,10 @@ export async function registerHttpRoutes(app: FastifyInstance, deps: HttpDeps): 
       return reply.code(502).send({ ok: false, error: reason });
     }
   });
+
+  // Handheld terminal list for page-restore (reads from persistent cache)
+  app.get("/api/handhelds", async (_request, reply) => {
+    const handhelds = deps.cacheStore.listHandhelds();
+    return { ok: true, handhelds };
+  });
 }

@@ -134,6 +134,7 @@ export interface TopologyNode {
   id: string;          // e.g. "200.48"
   valid: number;       // 1 = active, 0 = inactive
   lastSeen?: number;   // unix seconds
+  node_type?: number;  // 3 = LORA_HANDHELD
 }
 
 export interface TopologyLink {
@@ -160,6 +161,8 @@ export interface TopologyDelta {
   valid: number;
   reason?: string;
   suppress_count?: number;
+  /** Node type from neighbor table (3 = LORA_HANDHELD, 0 = unknown) */
+  node_type?: number;
 }
 
 export type TopologyMessage = TopologySnapshot | TopologyDelta;
@@ -188,4 +191,31 @@ export interface ChatSendRequest {
   targetAddr: string;
   /** Message text */
   text: string;
+}
+
+/* ── Chat delivery confirmation (root → frontend via MQTT) ── */
+
+export interface ChatDeliveredMessage {
+  type: "chat_delivered";
+  /** Unix timestamp (seconds) from root node */
+  ts: number;
+  /** Target handheld address hex string (e.g. "80") */
+  to: string;
+  /** Delivered message seq number */
+  seq: number;
+}
+
+/* ── Handheld terminal online status (root → frontend via topology delta/snapshot) ── */
+
+export interface HandheldTerminal {
+  /** Rime address in "u8[1].u8[0]" format (e.g. "128.48" → "48.80") */
+  addr: string;
+  /** NSM-U1 module address hex (e.g. "C080") */
+  mod?: string;
+  /** Node type (3 = LORA_HANDHELD) */
+  nodeType: number;
+  /** Online status */
+  online: boolean;
+  /** Last seen timestamp (milliseconds) */
+  lastSeen: number;
 }
