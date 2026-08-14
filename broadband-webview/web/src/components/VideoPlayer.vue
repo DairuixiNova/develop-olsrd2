@@ -4,6 +4,7 @@
       ref="videoRef"
       muted
       playsinline
+      :style="{ objectFit: fit }"
       @error="onVideoError"
       @playing="onPlaying"
       @waiting="onWaiting"
@@ -31,7 +32,9 @@ const props = defineProps({
   flvUrl: { type: String, default: '' },
   webrtcUrl: { type: String, default: '' },
   name: { type: String, default: '' },
-  autoplay: { type: Boolean, default: false }
+  autoplay: { type: Boolean, default: false },
+  // 画面填充方式：cover 铺满裁切（宽带大屏默认）/ contain 完整显示（竖屏直播等）
+  fit: { type: String, default: 'cover' }
 });
 
 const emit = defineEmits(['status-change']);
@@ -765,7 +768,7 @@ onActivated(() => {
   initPlayer();
 });
 
-defineExpose({ play, pause, retry, status, isConnecting, reconnecting });
+defineExpose({ play, pause, retry, status, isConnecting, reconnecting, videoEl: videoRef });
 </script>
 
 <style scoped lang="scss">

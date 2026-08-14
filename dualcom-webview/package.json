@@ -8,6 +8,7 @@
     "start": "node server/src/index.js"
   },
   "dependencies": {
+    "archiver": "^7.0.1",
     "better-sqlite3": "^13.0.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",

@@ -133,6 +133,118 @@ class ZLMediaKitService {
     });
   }
 
+  /**
+   * 原始响应请求（不解析 JSON）：用于 getSnap 等二进制接口
+   * 返回 Node IncomingMessage；调用方负责消费/销毁
+   */
+  requestRaw(method, apiPath, data = null, timeoutMs = 20000) {
+    return new Promise((resolve, reject) => {
+      const params = { ...data, secret: this.secret };
+      const urlObj = new URL(apiPath, this.baseUrl);
+
+      if (method === 'get') {
+        for (const [key, value] of Object.entries(params)) {
+          urlObj.searchParams.append(key, String(value));
+        }
+      }
+
+      const options = {
+        hostname: urlObj.hostname,
+        port: urlObj.port || 80,
+        path: urlObj.pathname + urlObj.search,
+        method: method.toUpperCase(),
+        timeout: timeoutMs
+      };
+
+      let postData = undefined;
+      if (method !== 'get') {
+        postData = Object.entries(params)
+          .map(([k, v]) => `${k}=${String(v)}`)
+          .join('&');
+        options.headers = {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Content-Length': Buffer.byteLength(postData)
+        };
+      }
+
+      const req = http.request(options, (res) => resolve(res));
+      req.on('error', (e) => reject(e));
+      req.on('timeout', () => {
+        req.destroy();
+        reject(new Error('API request timeout'));
+      });
+      if (postData) req.write(postData);
+      req.end();
+    });
+  }
+
+  /**
+   * 原始 JSON 请求：不因 code!==0 抛错（幂等/状态接口需自行判断）
+   */
+  async requestRawJson(method, apiPath, data = null, timeoutMs = 10000) {
+    const res = await this.requestRaw(method, apiPath, data, timeoutMs);
+    return new Promise((resolve, reject) => {
+      let body = '';
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(body));
+        } catch (e) {
+          reject(new Error(`API response parse error: ${body.slice(0, 200)}`));
+        }
+      });
+      res.on('error', reject);
+    });
+  }
+
+  /** 直播流实时截图（JPEG 二进制，返回原始响应流） */
+  getSnap(streamId, { timeoutSec = 8, expireSec = 10 } = {}) {
+    return this.requestRaw('get', '/index/api/getSnap', {
+      url: `rtmp://127.0.0.1/live/${streamId}`,
+      timeout_sec: timeoutSec,
+      expire_sec: expireSec
+    }, 20000);
+  }
+
+  /** 开始 MP4 录制（type=1），返回 ZLM 原始 JSON */
+  startRecordStream(streamId) {
+    return this.requestRawJson('get', '/index/api/startRecord', {
+      type: 1,
+      vhost: '__defaultVhost__',
+      app: 'live',
+      stream: streamId
+    });
+  }
+
+  /** 停止录制，返回 ZLM 原始 JSON */
+  stopRecordStream(streamId) {
+    return this.requestRawJson('get', '/index/api/stopRecord', {
+      type: 1,
+      vhost: '__defaultVhost__',
+      app: 'live',
+      stream: streamId
+    });
+  }
+
+  /** 查询录制状态，返回 ZLM 原始 JSON（{code, status}） */
+  isRecordStream(streamId) {
+    return this.requestRawJson('get', '/index/api/isRecording', {
+      type: 1,
+      vhost: '__defaultVhost__',
+      app: 'live',
+      stream: streamId
+    });
+  }
+
+  /** 获取流的历史录制文件列表（getMp4RecordFile），返回 ZLM 原始 JSON */
+  getMp4RecordFiles(streamId) {
+    return this.requestRawJson('get', '/index/api/getMp4RecordFile', {
+      vhost: '__defaultVhost__',
+      app: 'live',
+      stream: streamId
+    });
+  }
+
   async getMediaList() {
     return this.request('get', '/index/api/getMediaList');
   }

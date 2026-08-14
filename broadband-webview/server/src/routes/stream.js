@@ -163,8 +163,8 @@ router.get('/', async (req, res) => {
       return {
         ...stream,
         online: mediaListForStream.length > 0,
-        hasVideo: media?.hasVideo || false,
-        hasAudio: media?.hasAudio || false,
+        hasVideo: hasVideoTrack(media),
+        hasAudio: hasAudioTrack(media),
         readerCount: totalReaderCount,
         bandwidth: media?.bytesSpeed || 0,
         hlsUrl: zlmediaKit.getHlsUrl(stream.id),
@@ -180,6 +180,26 @@ router.get('/', async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 });
+
+/**
+ * 新版 ZLM getMediaList 已移除 hasVideo/hasAudio 字段，
+ * 从 tracks[].codec_type 推断（ZLM TrackType: 0=视频, 1=音频）
+ */
+function hasVideoTrack(media) {
+  return Array.isArray(media?.tracks) && media.tracks.some((t) => t.codec_type === 0);
+}
+
+function hasAudioTrack(media) {
+  return Array.isArray(media?.tracks) && media.tracks.some((t) => t.codec_type === 1);
+}
+
+/** 从 tracks 提取视频轨宽高（缺失返回 null，供前端按真实方向自适应展示） */
+function videoTrackDims(media) {
+  const t = Array.isArray(media?.tracks) ? media.tracks.find((x) => x.codec_type === 0) : null;
+  const w = t?.width || media?.videoWidth || null;
+  const h = t?.height || media?.videoHeight || null;
+  return w && h ? { width: w, height: h } : { width: null, height: null };
+}
 
 /**
  * GET /api/stream/live - 列出设备主动推上来的现场直播流（dualcom 等）
@@ -207,18 +227,24 @@ router.get('/live', async (req, res) => {
         if (!cur.originUrl && media.originUrl) cur.originUrl = media.originUrl;
         if (cur.bandwidth === 0 && media.bytesSpeed) {
           cur.bandwidth = media.bytesSpeed;
-          cur.hasVideo = !!media.hasVideo;
-          cur.hasAudio = !!media.hasAudio;
+          cur.hasVideo = hasVideoTrack(media);
+          cur.hasAudio = hasAudioTrack(media);
+          const dims = videoTrackDims(media);
+          cur.width = dims.width;
+          cur.height = dims.height;
         }
       } else {
+        const dims = videoTrackDims(media);
         pushed.set(id, {
           streamId: id,
           name: id,
           online: true,
           readerCount: media.readerCount || 0,
           bandwidth: media.bytesSpeed || 0,
-          hasVideo: !!media.hasVideo,
-          hasAudio: !!media.hasAudio,
+          hasVideo: hasVideoTrack(media),
+          hasAudio: hasAudioTrack(media),
+          width: dims.width,
+          height: dims.height,
           originUrl: media.originUrl || null,
           originTypeStr: media.originTypeStr,
           webrtcUrl: zlmediaKit.getWebrtcUrl(id),

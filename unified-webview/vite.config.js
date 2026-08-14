@@ -42,6 +42,13 @@ export default defineConfig({
           res.setHeader("Content-Type", "application/javascript");
           res.end(fs.readFileSync(zlmjs));
         });
+        // /index/api 仅放行 webrtc 播放端点；ZLM 管理端点（getSnap/startRecord/...）
+        // 一律经 broadband 后端中转（secret 不进入浏览器、不经过本代理）
+        server.middlewares.use("/index/api", (req, res, next) => {
+          if (req.url.startsWith("/webrtc")) return next();
+          res.statusCode = 403;
+          res.end("forbidden");
+        });
         await waitForBackends();
       }
     }
@@ -109,6 +116,15 @@ export default defineConfig({
         changeOrigin: true
       },
       "/api/v1/stats": {
+        target: "http://127.0.0.1:8091",
+        changeOrigin: true
+      },
+      // 现场采集元数据：标签/设备列表（8091/8092 同一 app 实例，统一走 8091）
+      "/api/v1/tags": {
+        target: "http://127.0.0.1:8091",
+        changeOrigin: true
+      },
+      "/api/v1/devices": {
         target: "http://127.0.0.1:8091",
         changeOrigin: true
       }

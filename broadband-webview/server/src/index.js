@@ -4,6 +4,7 @@ const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 const streamRoutes = require('./routes/stream');
+const liveStreamRoutes = require('./routes/liveStreams');
 const serverRoutes = require('./routes/server');
 const recordingRoutes = require('./routes/recording');
 const recordingCleanup = require('./services/recordingCleanup');
@@ -74,6 +75,7 @@ app.use((err, req, res, next) => {
 
 // Routes
 app.use('/api/stream', streamRoutes);
+app.use('/api/stream/live', liveStreamRoutes); // 直播流截图/录制/录制文件（挂载在 /live 列表路由之后）
 app.use('/api/server', serverRoutes);
 app.use('/api/recordings', recordingRoutes);
 app.use('/api/camera-sensor', cameraSensorRoutes);

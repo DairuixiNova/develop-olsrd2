@@ -97,3 +97,9 @@ mqtt-webview/nanomq/linux/
 # SSL certificates (sensitive data, not tracked)
 # ===========================================
 ssl/
+
+# ===========================================
+# ZLMediaKit 运行时产物与本地配置备份（Windows 开发机）
+# ===========================================
+broadband-webview/zlmediakit/**/ffmpeg/
+broadband-webview/zlmediakit/config/config.ini.bak-*

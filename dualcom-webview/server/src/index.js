@@ -16,6 +16,7 @@ const config = require('./config');
 const db = require('./db');
 const imagesRoutes = require('./routes/images');
 const videosRoutes = require('./routes/videos');
+const metaRoutes = require('./routes/meta');
 
 const LOG_DIR = path.join(__dirname, '../../log');
 
@@ -58,6 +59,7 @@ app.use((req, res, next) => {
 // 路由
 app.use('/api/v1/images', imagesRoutes);
 app.use('/api/v1/videos', videosRoutes);
+app.use('/api/v1', metaRoutes); // /api/v1/devices、/api/v1/tags、/api/v1/stats/daily
 
 // 统计接口（SQL 聚合，数据持久于 media.db，刷新/重启不丢失）
 app.get('/api/v1/stats', (req, res) => {
