@@ -87,6 +87,7 @@
         v-for="s in live.filteredStreams.value"
         :key="s.streamId"
         :stream="s"
+        :device-names="live.deviceNames.value"
         :playing="live.isPlaying(s.streamId)"
         :snap="live.snapshotMap.value[s.streamId]"
         :recording="!!live.recordingMap.value[s.streamId]"
@@ -123,7 +124,9 @@
           </div>
         </template>
       </el-table-column>
-      <el-table-column prop="name" label="流名称" min-width="180" show-overflow-tooltip />
+      <el-table-column label="设备" min-width="180" show-overflow-tooltip>
+        <template #default="{ row }">{{ fmtDevice(row) }}</template>
+      </el-table-column>
       <el-table-column label="观看数" width="90">
         <template #default="{ row }">👁 {{ row.readerCount || 0 }}</template>
       </el-table-column>
@@ -182,6 +185,7 @@
     <LiveFullscreenDialog
       v-model="fsVisible"
       :stream="fsStream"
+      :device-names="live.deviceNames.value"
       :recording="fsStream ? !!live.recordingMap.value[fsStream.streamId] : false"
       :rotation="fsStream ? (live.rotations.value[fsStream.streamId] || 0) : 0"
       @toggle-record="fsStream && onToggleRecord(fsStream)"
@@ -209,7 +213,7 @@ import LiveCard from './LiveCard.vue';
 import LiveFullscreenDialog from './LiveFullscreenDialog.vue';
 import LiveRecordFilesDialog from './LiveRecordFilesDialog.vue';
 import EmptyState from './EmptyState.vue';
-import { formatBandwidth } from './format';
+import { formatBandwidth, formatDevice } from './format';
 
 const props = defineProps({
   active: { type: Boolean, default: false },
@@ -217,6 +221,8 @@ const props = defineProps({
 const emit = defineEmits(['count', 'error']);
 
 const live = useLiveStreams();
+
+const fmtDevice = (s) => formatDevice(live.deviceNames.value?.[s.name], s.name);
 
 const viewOptions = [
   { label: '网格', value: 'grid' },

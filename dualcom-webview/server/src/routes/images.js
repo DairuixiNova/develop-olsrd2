@@ -42,6 +42,7 @@ function toImageDto(row, tags = []) {
     height: row.height,
     remark: row.remark,
     deviceId: row.device_id,
+    deviceName: row.device_name,
     uploadedAt: row.uploaded_at,
     tags,
   };
@@ -108,7 +109,9 @@ router.post('/', requireAuth, (req, res) => {
 
       const remark = String(req.body.remark || '').slice(0, 200) || null;
       const deviceId = String(req.body.deviceId || '').slice(0, 64) || null;
+      const deviceName = String(req.body.deviceName || '').slice(0, 64) || null;
       const uploadedAt = Date.now();
+      if (deviceId) db.upsertDevice(deviceId, deviceName, uploadedAt);
 
       // 入库前先落盘（相对路径由 db 记录），失败时回滚
       savedRel = await storage.saveBuffer(req.file.buffer, 'images', 'jpg');

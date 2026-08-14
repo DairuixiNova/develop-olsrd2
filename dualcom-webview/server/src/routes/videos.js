@@ -57,6 +57,7 @@ function toVideoDto(row, tags = []) {
     height: row.height,
     remark: row.remark,
     deviceId: row.device_id,
+    deviceName: row.device_name,
     uploadedAt: row.uploaded_at,
     tags,
   };
@@ -120,10 +121,12 @@ router.post('/', requireAuth, (req, res) => {
 
       const remark = String(req.body.remark || '').slice(0, 200) || null;
       const deviceId = String(req.body.deviceId || '').slice(0, 64) || null;
+      const deviceName = String(req.body.deviceName || '').slice(0, 64) || null;
       const durationMs = parseIntOrNull(req.body.durationMs);
       const width = parseIntOrNull(req.body.width);
       const height = parseIntOrNull(req.body.height);
       const uploadedAt = Date.now();
+      if (deviceId) db.upsertDevice(deviceId, deviceName, uploadedAt);
 
       const storedRel = await storage.moveFileFrom(tmpPath, 'videos', 'mp4');
       const row = db.insertVideo({

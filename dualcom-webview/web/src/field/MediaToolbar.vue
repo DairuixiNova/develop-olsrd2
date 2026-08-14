@@ -119,7 +119,7 @@
 import { computed, ref } from 'vue';
 import { Search, Refresh, Top, Bottom, Setting } from '@element-plus/icons-vue';
 import TagManagerDialog from './TagManagerDialog.vue';
-import { todayRange, yesterdayRange, thisWeekRange, thisMonthRange, formatTime } from './format';
+import { todayRange, yesterdayRange, thisWeekRange, thisMonthRange, formatTime, formatDevice } from './format';
 
 const props = defineProps({
   store: { type: Object, required: true },   // useMediaList 返回值
@@ -133,7 +133,7 @@ const props = defineProps({
       { value: 'name', label: '文件名' },
     ],
   },
-  keywordPlaceholder: { type: String, default: '搜索文件名/备注' },
+  keywordPlaceholder: { type: String, default: '搜索文件名/备注/设备' },
 });
 defineEmits(['tags-changed']);
 
@@ -160,7 +160,8 @@ const dateChipLabel = computed(() => {
 });
 
 function deviceLabel(d) {
-  return `${d.deviceId}（照片${d.photoCount}/录像${d.videoCount}）`;
+  const name = formatDevice(d.deviceName, d.deviceId);
+  return `${name}（照片${d.photoCount}/录像${d.videoCount}）`;
 }
 
 function removeTag(id) {

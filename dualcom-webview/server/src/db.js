@@ -81,7 +81,22 @@ function getDb() {
       PRIMARY KEY (video_id, tag_id)
     );
     CREATE INDEX IF NOT EXISTS idx_video_tags_tag ON video_tags(tag_id);
+
+    CREATE TABLE IF NOT EXISTS devices (
+      device_id    TEXT PRIMARY KEY,
+      device_name  TEXT,
+      last_seen_at INTEGER
+    );
   `);
+
+  // 设备注册表 backfill：从历史上传提取 device_id（name 为 null，前端回退显示 deviceId）
+  db.prepare(`
+    INSERT OR IGNORE INTO devices (device_id)
+    SELECT device_id FROM images WHERE device_id IS NOT NULL AND device_id != ''
+    UNION
+    SELECT device_id FROM videos WHERE device_id IS NOT NULL AND device_id != ''
+  `).run();
+
   return db;
 }
 
@@ -119,8 +134,8 @@ function buildWhere({ kind, keyword, deviceId, tagIds, dateFrom, dateTo }) {
   const alias = kind === 'images' ? 'images' : 'videos';
 
   if (keyword) {
-    where.push(`(${alias}.original_filename LIKE ? OR ${alias}.remark LIKE ?)`);
-    params.push(`%${keyword}%`, `%${keyword}%`);
+    where.push(`(${alias}.original_filename LIKE ? OR ${alias}.remark LIKE ? OR ${alias}.device_id LIKE ? OR d.device_name LIKE ?)`);
+    params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
   }
   if (deviceId) {
     where.push(`${alias}.device_id = ?`);
@@ -166,7 +181,11 @@ function insertImage({ originalFilename, storedFilename, mimeType, size, width, 
 }
 
 function getImageById(id) {
-  return getDb().prepare('SELECT * FROM images WHERE id = ?').get(id) || null;
+  return getDb().prepare(`
+    SELECT images.*, d.device_name AS device_name
+    FROM images LEFT JOIN devices d ON d.device_id = images.device_id
+    WHERE images.id = ?
+  `).get(id) || null;
 }
 
 /** 按 ids 批量取行（保持传入顺序无关，导出/批量操作用） */
@@ -182,10 +201,11 @@ function listImages({ page, pageSize, sort, order, keyword, deviceId, tagIds, da
   });
   const { col, dir } = resolveOrder(sort, order);
 
-  const total = getDb().prepare(`SELECT COUNT(*) AS c FROM images ${whereSql}`)
+  const total = getDb().prepare(`SELECT COUNT(*) AS c FROM images LEFT JOIN devices d ON d.device_id = images.device_id ${whereSql}`)
     .get(...params).c;
   const rows = getDb().prepare(`
-    SELECT * FROM images ${whereSql}
+    SELECT images.*, d.device_name AS device_name
+    FROM images LEFT JOIN devices d ON d.device_id = images.device_id ${whereSql}
     ORDER BY ${col} ${dir}, id ${dir}
     LIMIT ? OFFSET ?
   `).all(...params, pageSize, (page - 1) * pageSize);
@@ -281,7 +301,11 @@ function insertVideo({ originalFilename, storedFilename, mimeType, size, duratio
 }
 
 function getVideoById(id) {
-  return getDb().prepare('SELECT * FROM videos WHERE id = ?').get(id) || null;
+  return getDb().prepare(`
+    SELECT videos.*, d.device_name AS device_name
+    FROM videos LEFT JOIN devices d ON d.device_id = videos.device_id
+    WHERE videos.id = ?
+  `).get(id) || null;
 }
 
 function getVideosByIds(ids) {
@@ -296,10 +320,11 @@ function listVideos({ page, pageSize, sort, order, keyword, deviceId, tagIds, da
   });
   const { col, dir } = resolveOrder(sort, order);
 
-  const total = getDb().prepare(`SELECT COUNT(*) AS c FROM videos ${whereSql}`)
+  const total = getDb().prepare(`SELECT COUNT(*) AS c FROM videos LEFT JOIN devices d ON d.device_id = videos.device_id ${whereSql}`)
     .get(...params).c;
   const rows = getDb().prepare(`
-    SELECT * FROM videos ${whereSql}
+    SELECT videos.*, d.device_name AS device_name
+    FROM videos LEFT JOIN devices d ON d.device_id = videos.device_id ${whereSql}
     ORDER BY ${col} ${dir}, id ${dir}
     LIMIT ? OFFSET ?
   `).all(...params, pageSize, (page - 1) * pageSize);
@@ -430,28 +455,59 @@ function sanitizeIdList(raw) {
 
 // ==================== devices / 统计 ====================
 
-/** 上传设备列表（两表合并去重 + 各自计数 + 最近上传时间） */
+/** 登记/更新设备名（注册表）。deviceName 传 null 时不清空已有名（COALESCE 保留旧值） */
+function upsertDevice(deviceId, deviceName, lastSeenAt) {
+  if (!deviceId) return;
+  getDb().prepare(`
+    INSERT INTO devices (device_id, device_name, last_seen_at) VALUES (?, ?, ?)
+    ON CONFLICT(device_id) DO UPDATE SET
+      device_name = COALESCE(excluded.device_name, devices.device_name),
+      last_seen_at = excluded.last_seen_at
+  `).run(deviceId, deviceName ?? null, lastSeenAt ?? Date.now());
+}
+
+/** 显式设置设备名（登记/改名/恢复默认）：deviceName 为 null/空 = 清除（回退显示 deviceId） */
+function setDeviceName(deviceId, deviceName, lastSeenAt) {
+  if (!deviceId) return;
+  getDb().prepare(`
+    INSERT INTO devices (device_id, device_name, last_seen_at) VALUES (?, ?, ?)
+    ON CONFLICT(device_id) DO UPDATE SET
+      device_name = excluded.device_name,
+      last_seen_at = excluded.last_seen_at
+  `).run(deviceId, deviceName ?? null, lastSeenAt ?? Date.now());
+}
+
+/** 设备列表：注册表 ∪ 上传文件出现的 device_id，带名字与计数 */
 function listDevices() {
   const rows = getDb().prepare(`
-    SELECT device_id AS deviceId,
-           SUM(is_image) AS photoCount,
-           SUM(is_video) AS videoCount,
-           MAX(uploaded_at) AS lastUploadAt
-    FROM (
-      SELECT device_id, 1 AS is_image, 0 AS is_video, uploaded_at
-        FROM images WHERE device_id IS NOT NULL AND device_id != ''
-      UNION ALL
-      SELECT device_id, 0 AS is_image, 1 AS is_video, uploaded_at
-        FROM videos WHERE device_id IS NOT NULL AND device_id != ''
-    )
-    GROUP BY device_id
-    ORDER BY lastUploadAt DESC
+    SELECT d.device_id AS deviceId,
+           d.device_name AS deviceName,
+           COALESCE(f.photoCount, 0) AS photoCount,
+           COALESCE(f.videoCount, 0) AS videoCount,
+           f.lastUploadAt
+    FROM devices d
+    LEFT JOIN (
+      SELECT device_id,
+             SUM(is_image) AS photoCount,
+             SUM(is_video) AS videoCount,
+             MAX(uploaded_at) AS lastUploadAt
+      FROM (
+        SELECT device_id, 1 AS is_image, 0 AS is_video, uploaded_at
+          FROM images WHERE device_id IS NOT NULL AND device_id != ''
+        UNION ALL
+        SELECT device_id, 0 AS is_image, 1 AS is_video, uploaded_at
+          FROM videos WHERE device_id IS NOT NULL AND device_id != ''
+      )
+      GROUP BY device_id
+    ) f ON f.device_id = d.device_id
+    ORDER BY COALESCE(f.lastUploadAt, d.last_seen_at) DESC
   `).all();
   return rows.map((r) => ({
     deviceId: r.deviceId,
+    deviceName: r.deviceName || null,
     photoCount: r.photoCount || 0,
     videoCount: r.videoCount || 0,
-    lastUploadAt: r.lastUploadAt,
+    lastUploadAt: r.lastUploadAt || null,
   }));
 }
 
@@ -532,6 +588,8 @@ module.exports = {
   listTags,
   deleteTag,
   // devices / stats
+  upsertDevice,
+  setDeviceName,
   listDevices,
   getStats,
   getDailyStats,

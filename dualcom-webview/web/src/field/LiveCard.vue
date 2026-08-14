@@ -55,8 +55,8 @@
     </div>
 
     <div class="lc-footer">
-      <span class="lc-name" :title="stream.streamId" @click="$emit('fullscreen')">
-        {{ stream.name }}
+      <span class="lc-name" :title="displayName" @click="$emit('fullscreen')">
+        {{ displayName }}
       </span>
       <span class="lc-stats">
         <span>👁 {{ stream.readerCount || 0 }}</span>
@@ -103,22 +103,25 @@
 </template>
 
 <script setup>
+import { computed } from 'vue';
 import { Camera, Download, FullScreen, VideoCamera, FolderOpened, RefreshRight } from '@element-plus/icons-vue';
 import VideoPlayer from '../../../../broadband-webview/web/src/components/VideoPlayer.vue';
 import RotatableMedia from './RotatableMedia.vue';
-import { formatBandwidth } from './format';
+import { formatBandwidth, formatDevice } from './format';
 
-defineProps({
+const props = defineProps({
   stream: { type: Object, required: true },
   playing: { type: Boolean, default: false },
   snap: { type: Object, default: null },      // { dataUrl, loading, failed }
   recording: { type: Boolean, default: false },
   rotation: { type: Number, default: 0 },     // 0|90|180|270
   autoPlay: { type: Boolean, default: false }, // 自动播放开启时禁用单卡播放按钮
+  deviceNames: { type: Object, default: () => ({}) },
 });
 defineEmits(['toggle-play', 'fullscreen', 'toggle-record', 'snap', 'download-snap', 'record-files', 'rotate']);
 
 const fmtBandwidth = (bps) => formatBandwidth(bps);
+const displayName = computed(() => formatDevice(props.deviceNames?.[props.stream.name], props.stream.name));
 </script>
 
 <style scoped lang="scss">

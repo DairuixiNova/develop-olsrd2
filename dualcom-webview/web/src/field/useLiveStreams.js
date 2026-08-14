@@ -17,6 +17,7 @@ const REC_POLL_MS = 5000;     // 录制状态轮询（R6）
 
 export function useLiveStreams() {
   const streams = ref([]);
+  const deviceNames = ref({});   // deviceId -> deviceName（来自 /devices 注册表）
   const error = ref('');
   const loading = ref(false);
   const playingId = ref(null);
@@ -113,10 +114,24 @@ export function useLiveStreams() {
     }
   }
 
+  async function loadDevices() {
+    try {
+      const list = await api.devices();
+      const m = {};
+      for (const d of (list || [])) {
+        if (d.deviceId) m[d.deviceId] = d.deviceName || null;
+      }
+      deviceNames.value = m;
+    } catch (_) {
+      // 设备名映射失败则回退显示流名
+    }
+  }
+
   function startPoll() {
     if (pollTimer) return;
     fetchLive();
-    pollTimer = setInterval(fetchLive, POLL_MS);
+    loadDevices();
+    pollTimer = setInterval(() => { fetchLive(); loadDevices(); }, POLL_MS);
   }
 
   function stopPoll() {
@@ -422,7 +437,7 @@ export function useLiveStreams() {
   });
 
   return {
-    streams, filteredStreams, error, loading, playingId, stale,
+    streams, deviceNames, filteredStreams, error, loading, playingId, stale,
     search, sortBy, viewMode, autoPreview, autoPlay,
     snapshotMap, recordingMap, liveCount, rotations, recordingCount,
     recordFilesStreamId, recordFilesVisible,

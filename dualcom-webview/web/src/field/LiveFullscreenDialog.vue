@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     :model-value="modelValue"
-    :title="stream ? (stream.name || stream.streamId) : '现场直播'"
+    :title="displayName"
     width="86%"
     destroy-on-close
     append-to-body
@@ -27,7 +27,7 @@
 
       <div class="lf-topbar">
         <span class="lf-title">
-          <i class="lf-dot"></i>{{ stream.name || stream.streamId }}
+          <i class="lf-dot"></i>{{ displayName }}
         </span>
         <span class="lf-stats">👁 {{ stream.readerCount || 0 }} · {{ fmtBandwidth(stream.bandwidth) }} Mbps</span>
         <el-button
@@ -73,17 +73,18 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted, onUnmounted } from 'vue';
+import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
 import { FullScreen, Camera, Download, VideoCamera, FolderOpened, RefreshRight } from '@element-plus/icons-vue';
 import VideoPlayer from '../../../../broadband-webview/web/src/components/VideoPlayer.vue';
 import RotatableMedia from './RotatableMedia.vue';
-import { formatBandwidth } from './format';
+import { formatBandwidth, formatDevice } from './format';
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   stream: { type: Object, default: null },
   recording: { type: Boolean, default: false },
   rotation: { type: Number, default: 0 },
+  deviceNames: { type: Object, default: () => ({}) },
 });
 defineEmits(['update:modelValue', 'toggle-record', 'snap', 'download-snap', 'record-files', 'rotate']);
 
@@ -91,6 +92,9 @@ const stageRef = ref(null);
 const isFs = ref(false);
 
 const fmtBandwidth = (bps) => formatBandwidth(bps);
+const displayName = computed(() => props.stream
+  ? formatDevice(props.deviceNames?.[props.stream.name], props.stream.name)
+  : '现场直播');
 
 function onFsChange() {
   isFs.value = !!document.fullscreenElement;

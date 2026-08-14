@@ -13,6 +13,20 @@ const { requireAuth } = require('../auth');
 
 const router = express.Router();
 
+/** POST /devices/register - 登记/更新设备名（直播推流前、改名时调用） */
+router.post('/devices/register', requireAuth, (req, res) => {
+  const deviceId = String(req.body?.deviceId || '').trim().slice(0, 64);
+  const deviceName = String(req.body?.deviceName || '').trim().slice(0, 64) || null;
+  if (!deviceId) return res.status(400).json({ success: false, error: 'deviceId 不能为空' });
+  try {
+    db.setDeviceName(deviceId, deviceName, Date.now());
+    res.json({ success: true, data: { deviceId, deviceName } });
+  } catch (e) {
+    console.error('[meta] 设备登记失败:', e.message);
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
 /** GET /devices */
 router.get('/devices', (req, res) => {
   try {

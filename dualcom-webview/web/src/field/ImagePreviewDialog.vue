@@ -9,15 +9,22 @@
     @closed="onClosed"
   >
     <div v-if="item" class="img-preview" tabindex="0" @keydown="onKey">
-      <div class="ip-stage">
+      <div
+        ref="stageEl"
+        class="ip-stage"
+        :style="{ cursor: scale > 1 ? (dragging ? 'grabbing' : 'grab') : 'default' }"
+        @wheel.prevent="onWheel"
+        @mousedown="onMouseDown"
+      >
         <img
+          ref="imgEl"
           :src="item.url"
           :alt="item.originalFilename"
           class="ip-img"
-          :class="{ zoomed }"
-          @click="zoomed = !zoomed"
+          :style="imgStyle"
+          @dragstart.prevent
         />
-        <div class="ip-hint">点击图片切换 适应 / 原始大小，← → 切换上/下一张</div>
+        <div class="ip-hint">滚轮缩放，放大后拖动查看，← → 切换上/下一张</div>
         <button v-if="hasPrev" class="ip-nav prev" title="上一张" @click="$emit('step', -1)">‹</button>
         <button v-if="hasNext" class="ip-nav next" title="下一张" @click="$emit('step', 1)">›</button>
       </div>
@@ -57,7 +64,7 @@
         </div>
 
         <div class="ip-meta">
-          <p><b>设备号：</b>{{ item.deviceId || '（无）' }}</p>
+          <p><b>设备号：</b>{{ formatDevice(item.deviceName, item.deviceId) }}</p>
           <p><b>尺寸：</b>{{ item.width || '?' }} × {{ item.height || '?' }}</p>
           <p><b>大小：</b>{{ fmtSize(item.size) }}</p>
           <p><b>上传时间：</b>{{ fmtTime(item.uploadedAt) }}</p>
@@ -92,7 +99,7 @@ import { Download } from '@element-plus/icons-vue';
 import TagEditor from './TagEditor.vue';
 import TagManagerDialog from './TagManagerDialog.vue';
 import { useTags } from './useTags';
-import { formatTime, formatSize } from './format';
+import { formatTime, formatSize, formatDevice } from './format';
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -109,23 +116,94 @@ const idx = computed(() => props.store.items.value.findIndex((i) => i.id === pro
 const hasPrev = computed(() => idx.value > 0);
 const hasNext = computed(() => idx.value >= 0 && idx.value < props.store.items.value.length - 1);
 
-const zoomed = ref(false);
+const stageEl = ref(null);
+const imgEl = ref(null);
+const scale = ref(1);
+const tx = ref(0);
+const ty = ref(0);
+const dragging = ref(false);
+let dragStart = { x: 0, y: 0, tx: 0, ty: 0 };
 const remarkText = ref('');
 const savingRemark = ref(false);
 const deleting = ref(false);
 const tagBusy = ref(false);
 
 watch(item, (v) => {
-  if (v) remarkText.value = v.remark || '';
+  if (v) {
+    remarkText.value = v.remark || '';
+    resetZoom();
+  }
 });
 
+function resetZoom() {
+  scale.value = 1;
+  tx.value = 0;
+  ty.value = 0;
+}
+
 function onClosed() {
-  zoomed.value = false;
+  resetZoom();
 }
 
 function onKey(e) {
   if (e.key === 'ArrowLeft' && hasPrev.value) emit('step', -1);
   if (e.key === 'ArrowRight' && hasNext.value) emit('step', 1);
+}
+
+const imgStyle = computed(() => ({
+  transform: `translate(${tx.value}px, ${ty.value}px) scale(${scale.value})`,
+  transition: dragging.value ? 'none' : 'transform 0.08s ease-out',
+}));
+
+function onWheel(e) {
+  const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+  const next = Math.min(Math.max(scale.value * factor, 1), 8);
+  if (next === scale.value) return;
+  // 沿图片中心缩放：只改 scale，不改 translate（transform-origin 默认居中）
+  scale.value = next;
+  if (next === 1) {
+    tx.value = 0;
+    ty.value = 0;
+  } else {
+    clampTranslate();
+  }
+}
+
+function clampTranslate() {
+  const stage = stageEl.value;
+  const img = imgEl.value;
+  if (!stage || !img) return;
+  const sw = stage.clientWidth;
+  const sh = stage.clientHeight;
+  const iw = img.offsetWidth * scale.value;
+  const ih = img.offsetHeight * scale.value;
+  const maxTx = Math.max(0, (iw - sw) / 2);
+  const maxTy = Math.max(0, (ih - sh) / 2);
+  tx.value = Math.min(Math.max(tx.value, -maxTx), maxTx);
+  ty.value = Math.min(Math.max(ty.value, -maxTy), maxTy);
+}
+
+function onMouseDown(e) {
+  if (scale.value <= 1) return;
+  if (e.target.closest?.('button')) return;  // 不拦截上一张/下一张按钮
+  e.preventDefault();
+  dragging.value = true;
+  dragStart = { x: e.clientX, y: e.clientY, tx: tx.value, ty: ty.value };
+  window.addEventListener('mousemove', onDragMove);
+  window.addEventListener('mouseup', onDragEnd);
+}
+
+function onDragMove(e) {
+  if (!dragging.value) return;
+  tx.value = dragStart.tx + (e.clientX - dragStart.x);
+  ty.value = dragStart.ty + (e.clientY - dragStart.y);
+  clampTranslate();
+}
+
+function onDragEnd() {
+  dragging.value = false;
+  window.removeEventListener('mousemove', onDragMove);
+  window.removeEventListener('mouseup', onDragEnd);
 }
 
 async function saveRemark() {
@@ -210,16 +288,8 @@ const fmtSize = (b) => formatSize(b);
     max-width: 100%;
     max-height: 62vh;
     display: block;
-    cursor: zoom-in;
-    transition: max-width 0.2s ease, max-height 0.2s ease;
-
-    &.zoomed {
-      max-width: none;
-      max-height: none;
-      width: auto;
-      height: auto;
-      cursor: zoom-out;
-    }
+    user-select: none;
+    will-change: transform;
   }
 
   .ip-hint {

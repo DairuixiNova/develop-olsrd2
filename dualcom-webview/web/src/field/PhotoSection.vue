@@ -86,7 +86,7 @@
           <template #default="{ row }">{{ row.remark || '—' }}</template>
         </el-table-column>
         <el-table-column label="设备" width="150" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.deviceId || '—' }}</template>
+          <template #default="{ row }">{{ formatDevice(row.deviceName, row.deviceId) }}</template>
         </el-table-column>
         <el-table-column label="标签" min-width="130">
           <template #default="{ row }">
@@ -215,7 +215,7 @@ import BatchActionBar from './BatchActionBar.vue';
 import EmptyState from './EmptyState.vue';
 import SkeletonCard from './SkeletonCard.vue';
 import ExportProgressDialog from './ExportProgressDialog.vue';
-import { groupItemsByDay, formatTime, formatSize } from './format';
+import { groupItemsByDay, formatTime, formatSize, formatDevice } from './format';
 
 const props = defineProps({
   preset: { type: Object, default: () => ({ nonce: 0, patch: null }) },

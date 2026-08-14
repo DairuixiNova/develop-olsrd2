@@ -41,6 +41,12 @@ export function formatBandwidth(bytesPerSec) {
   return ((bytesPerSec / 1024 / 1024) * 8).toFixed(1);
 }
 
+/** 设备显示：有名字 → `名字（ID）`；无名字 → 仅 ID */
+export function formatDevice(name, id) {
+  if (!name) return id || '（无）';
+  return `${name}（${id || '—'}）`;
+}
+
 /** 网格分组头标签：今天 / 昨天 / YYYY-MM-DD */
 export function dateGroupLabel(ms) {
   if (!ms) return '时间未知';

@@ -51,7 +51,7 @@
         </div>
 
         <div class="vp-meta">
-          <p><b>设备号：</b>{{ item.deviceId || '（无）' }}</p>
+          <p><b>设备号：</b>{{ formatDevice(item.deviceName, item.deviceId) }}</p>
           <p><b>时长：</b>{{ fmtDuration(item.durationMs) }}</p>
           <p><b>大小：</b>{{ fmtSize(item.size) }}</p>
           <p><b>上传时间：</b>{{ fmtTime(item.uploadedAt) }}</p>
@@ -86,7 +86,7 @@ import { Download } from '@element-plus/icons-vue';
 import TagEditor from './TagEditor.vue';
 import TagManagerDialog from './TagManagerDialog.vue';
 import { useTags } from './useTags';
-import { formatTime, formatSize, formatDuration } from './format';
+import { formatTime, formatSize, formatDuration, formatDevice } from './format';
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },

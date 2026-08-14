@@ -43,7 +43,7 @@
     <div class="vc-meta">
       <span class="vc-name" :title="item.originalFilename">{{ item.originalFilename }}</span>
       <span class="vc-sub">
-        <i v-if="item.deviceId" class="vc-device" :title="`设备：${item.deviceId}`">{{ item.deviceId }}</i>
+        <i v-if="item.deviceId" class="vc-device" :title="`设备：${formatDevice(item.deviceName, item.deviceId)}`">{{ formatDevice(item.deviceName, item.deviceId) }}</i>
         <span>{{ fmtTime(item.uploadedAt) }} · {{ fmtSize(item.size) }}</span>
       </span>
       <div v-if="item.tags?.length" class="vc-tags">
@@ -63,7 +63,7 @@
 <script setup>
 import { computed } from 'vue';
 import { VideoPlay, Download, Delete, VideoCamera } from '@element-plus/icons-vue';
-import { formatTime, formatSize, formatDuration } from './format';
+import { formatTime, formatSize, formatDuration, formatDevice } from './format';
 
 const props = defineProps({
   item: { type: Object, required: true },
