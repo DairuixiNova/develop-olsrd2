@@ -80,6 +80,7 @@ npm start
 npm start bb      # 宽带 + 统一前端
 npm start nb      # 窄带 + 统一前端
 npm start mqtt   # NanoMQ + 统一前端
+npm start dc     # dualcom 现场采集 + 统一前端
 ```
 
 启动后访问：**`https://127.0.0.1:5174`**（本机）或 **`https://<局域网IP>:5174`**（局域网设备）
@@ -101,7 +102,7 @@ npm start mqtt   # NanoMQ + 统一前端
 
 | 端口 | 协议 | 服务 | 说明 |
 |------|------|------|------|
-| **5174** | HTTPS | 统一前端 | **唯一对外的前端入口**，集成宽带/窄带/MQTT 三个页面 |
+| **5174** | HTTPS | 统一前端 | **唯一对外的前端入口**，集成宽带/窄带/MQTT/现场采集 四个页面 |
 | **5199** | HTTP | CA 证书分发 | 供局域网设备下载安装 CA 证书（纯 HTTP，无需证书即可访问） |
 
 ### 不对外暴露的前端端口
@@ -123,6 +124,9 @@ npm start mqtt   # NanoMQ + 统一前端
 | 8083 | WS | NanoMQ WebSocket | 0.0.0.0 | MQTT over WebSocket |
 | 8085 | HTTP | NanoMQ HTTP API | 0.0.0.0 | NanoMQ 管理 API |
 | 8090 | HTTP | MQTT 收集器 (Express) | 0.0.0.0 | MQTT 统计与客户端列表 |
+| 8091 | HTTP | dualcom 图片服务 (Express) | 0.0.0.0 | dualcom 拍照上传 /api/v1/images（单进程双端口，与 8092 同应用） |
+| 8092 | HTTP | dualcom 视频服务 (Express) | 0.0.0.0 | dualcom 录像上传 /api/v1/videos（支持 Range 播放） |
+| 1935 | RTMP | ZLMediaKit | :: | dualcom 现场直播推流入口（rtmp://<IP>:1935/live/<streamKey>） |
 | 1883 | TCP | NanoMQ MQTT | 0.0.0.0 | 原生 MQTT 协议 |
 | 5000 | UDP | 窄带数据采集 | 0.0.0.0 | 传感器遥测数据接收 |
 
@@ -147,6 +151,12 @@ npm start mqtt   # NanoMQ + 统一前端
 - **`mqtt-collector/`**：Express 服务，定期采集 NanoMQ 统计数据
 - **`frontend/`**：Vue 3 前端，MQTT 客户端列表和代理状态展示
 - **`nanomq/`**：NanoMQ MQTT 代理二进制文件及配置
+
+### dualcom-webview（现场采集——dualcom 设备对接）
+
+- **`server/`**：单个 Express 应用同时监听 **8091（图片）+ 8092（视频）** 双端口；multer 接收 multipart 上传、sharp 生成缩略图、better-sqlite3 持久化（`data/media.db`）、文件落盘 `storage/`；视频播放接口支持 HTTP Range（206）
+- **`web/`**：Vue 3 单页三段式组件 `FieldCollect.vue`（照片区 / 录像区 / 现场直播区，上下滚动），由 unified-webview 的 `/dualcom` 路由挂载
+- **对接的 dualcom 安卓端无需改动**：现场设备在 app"上传进度"页的齿轮里把服务器 IP 填为平台 IP 即可（图片 8091、视频 8092、直播 RTMP 1935 由 app 内部固定）
 
 ### unified-webview（统一前端壳）
 

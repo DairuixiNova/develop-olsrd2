@@ -15,7 +15,8 @@ const logFilter = {
   'bb': ['broadband-server', 'unified-web'],
   'nb': ['narrowband-server', 'unified-web'],
   'mqtt': ['nanomq', 'unified-web'],
-  undefined: ['broadband-server', 'narrowband-server', 'nanomq', 'unified-web']
+  'dc': ['dualcom-server', 'unified-web'],
+  undefined: ['broadband-server', 'narrowband-server', 'nanomq', 'dualcom-server', 'unified-web']
 };
 const allowedLogKeys = logFilter[mode] ?? logFilter[undefined];
 
@@ -40,6 +41,10 @@ const narrowbandServerCwd = resolveExistingPath([
 
 const mqttCollectorCwd = resolveExistingPath([
   path.join(workspaceRoot, "mqtt-webview", "mqtt-collector")
+]);
+
+const dualcomWebCwd = resolveExistingPath([
+  path.join(workspaceRoot, "dualcom-webview")
 ]);
 
 const unifiedWebCwd = resolveExistingPath([
@@ -109,6 +114,11 @@ const services = [
     key: "nanomq",
     cwd: mqttCollectorCwd,
     script: "start"
+  },
+  {
+    key: "dualcom-server",
+    cwd: dualcomWebCwd,
+    script: "dev"
   },
   {
     key: "unified-web",
@@ -273,8 +283,11 @@ function printBanner() {
   console.log("[unified] nanomq http api   : http://127.0.0.1:8085/api/v4");
   console.log("[unified] nanomq mqtt/ws   : ws://127.0.0.1:8083/mqtt");
   console.log("[unified] mqtt-collector  : http://127.0.0.1:8090");
+  console.log("[unified] dualcom images  : http://127.0.0.1:8091/api/v1/images");
+  console.log("[unified] dualcom videos  : http://127.0.0.1:8092/api/v1/videos");
   console.log("[unified] unified frontend : https://127.0.0.1:5174/");
   console.log("[unified]   └── mqtt      : https://127.0.0.1:5174/mqtt");
+  console.log("[unified]   └── dualcom   : https://127.0.0.1:5174/dualcom");
   console.log("[unified] CA setup page   : http://127.0.0.1:5199/ (for HTTPS cert install)");
   if (lanIps.length > 0) {
     for (const ip of lanIps) {

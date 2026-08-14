@@ -6,7 +6,7 @@ import path from "path";
 const sslCert = path.resolve(__dirname, "../ssl/cert.pem");
 const sslKey = path.resolve(__dirname, "../ssl/key.pem");
 
-const BACKEND_PORTS = [8080, 8081, 8082];
+const BACKEND_PORTS = [8080, 8081, 8082, 8091, 8092];
 
 async function waitForBackends(maxWaitMs = 30000) {
   const start = Date.now();
@@ -97,6 +97,19 @@ export default defineConfig({
       },
       "/api/clients": {
         target: "http://127.0.0.1:8090",
+        changeOrigin: true
+      },
+      // dualcom 现场采集：图片/视频服务分端口，必须按子路径分别代理
+      "/api/v1/images": {
+        target: "http://127.0.0.1:8091",
+        changeOrigin: true
+      },
+      "/api/v1/videos": {
+        target: "http://127.0.0.1:8092",
+        changeOrigin: true
+      },
+      "/api/v1/stats": {
+        target: "http://127.0.0.1:8091",
         changeOrigin: true
       }
     }

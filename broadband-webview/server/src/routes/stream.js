@@ -182,6 +182,60 @@ router.get('/', async (req, res) => {
 });
 
 /**
+ * GET /api/stream/live - 列出设备主动推上来的现场直播流（dualcom 等）
+ *
+ * ZLMediaKit 中 originTypeStr === "rtmp_push" 的流即设备推流，
+ * 与 streams.json 里服务器主动拉的 RTSP 代理流天然区分。
+ * 同一推流在 getMediaList 里有多个 schema 条目（hls/rtmp/ts/rtsp/fmp4），
+ * 按 stream 去重；readerCount 跨协议求和，带宽/音视频标志取代表条目。
+ * 返回的播放 URL 均为相对路径（经统一前端代理访问）。
+ */
+router.get('/live', async (req, res) => {
+  try {
+    const result = await zlmediaKit.getMediaList();
+    const mediaList = result.data || [];
+
+    const pushed = new Map();
+    for (const media of mediaList) {
+      if (media.originTypeStr !== 'rtmp_push') continue;
+      const id = media.stream;
+      if (!id) continue;
+
+      const cur = pushed.get(id);
+      if (cur) {
+        cur.readerCount += media.readerCount || 0;
+        if (!cur.originUrl && media.originUrl) cur.originUrl = media.originUrl;
+        if (cur.bandwidth === 0 && media.bytesSpeed) {
+          cur.bandwidth = media.bytesSpeed;
+          cur.hasVideo = !!media.hasVideo;
+          cur.hasAudio = !!media.hasAudio;
+        }
+      } else {
+        pushed.set(id, {
+          streamId: id,
+          name: id,
+          online: true,
+          readerCount: media.readerCount || 0,
+          bandwidth: media.bytesSpeed || 0,
+          hasVideo: !!media.hasVideo,
+          hasAudio: !!media.hasAudio,
+          originUrl: media.originUrl || null,
+          originTypeStr: media.originTypeStr,
+          webrtcUrl: zlmediaKit.getWebrtcUrl(id),
+          flvUrl: zlmediaKit.getFlvUrl(id),
+          hlsUrl: zlmediaKit.getHlsUrl(id)
+        });
+      }
+    }
+
+    res.json({ success: true, data: [...pushed.values()] });
+  } catch (error) {
+    console.error('Error getting live streams:', error);
+    res.status(502).json({ success: false, error: error.message });
+  }
+});
+
+/**
  * POST /api/stream - 添加摄像头
  */
 router.post('/', async (req, res) => {

@@ -177,7 +177,9 @@ class ZLMediaKitService {
   }
 
   getHlsUrl(streamId) {
-    return `${this.baseUrl}/live/${streamId}/hls.m3u8`;
+    // 相对路径：经前端 Vite 代理（/live → 8082）访问，
+    // 避免返回 http://127.0.0.1:8082 导致局域网客户端不可达
+    return `/live/${streamId}/hls.m3u8`;
   }
 
   getRtspUrl(streamId) {

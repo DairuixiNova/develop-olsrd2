@@ -24,12 +24,19 @@
         >
           MQTT监控
         </RouterLink>
+        <RouterLink
+          to="/dualcom"
+          class="mode-switch-item"
+          :class="{ active: isDualcom }"
+        >
+          现场采集
+        </RouterLink>
       </nav>
     </header>
 
     <RouterView v-slot="{ Component }">
       <Transition name="mode-fade">
-        <KeepAlive :include="['BroadbandDashboard', 'NarrowbandDashboard', 'MqttDashboard']">
+        <KeepAlive :include="['BroadbandDashboard', 'NarrowbandDashboard', 'MqttDashboard', 'FieldCollect']">
           <component :is="Component" />
         </KeepAlive>
       </Transition>
@@ -50,6 +57,7 @@ const route = useRoute();
 const isBroadband = computed(() => route.path.startsWith("/broadband") || route.path === "/");
 const isNarrowband = computed(() => route.path.startsWith("/narrowband"));
 const isMqtt = computed(() => route.path.startsWith("/mqtt"));
+const isDualcom = computed(() => route.path.startsWith("/dualcom"));
 
 //20260402新增：统一壳提供宽带页面所需的全局错误注入，避免迁移后 inject 失效
 function setError(error) {
