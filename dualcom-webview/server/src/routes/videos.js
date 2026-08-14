@@ -2,21 +2,23 @@
  * 视频接口：POST /api/v1/videos（multipart）+ 列表/详情/删除/流式播放（Range）
  *
  * 契约与 dualcom 安卓端 VideoRepository/VideoDto 逐字段一致：
- * 请求 form-data：file（video/mp4）、remark?、deviceId、durationMs?
+ * 请求 form-data：file（MP4/MOV/3GP）、remark?、deviceId、durationMs?
  * 响应：{ success:true, data: VideoData } / { success:false, error }
  * VideoData: id,url,originalFilename,mimeType,size,durationMs,width,height,remark,uploadedAt
+ * 注意：容器按 ftyp major brand 精确识别，按真实格式落盘/记 mime；originalFilename 的
+ * 扩展名按真实格式修正（安卓端固定生成 .mp4 名）；文件字节本身不做任何转码。
  */
 
 const express = require('express');
 const multer = require('multer');
 const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
 const config = require('../config');
 const db = require('../db');
 const storage = require('../storage');
 const { requireAuth } = require('../auth');
 const { streamExport } = require('../services/export');
+const { decodeUploadName, normalizeOriginalName } = require('../filename');
 
 const router = express.Router();
 
@@ -25,21 +27,41 @@ const tempDir = storage.ensureTempDir('videos');
 const upload = multer({
   storage: multer.diskStorage({
     destination: (req, file, cb) => cb(null, tempDir),
-    filename: (req, file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.mp4`),
+    filename: (req, file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.tmp`),
   }),
   limits: { fileSize: config.videoMaxBytes, files: 1 },
 });
 
-/** MP4 magic bytes：offset 4 起为 'ftyp' */
-function isMp4(filePath) {
+const MP4 = { ext: 'mp4', mime: 'video/mp4' };
+const THREE_GP = { ext: '3gp', mime: 'video/3gpp' };
+
+/** ISO BMFF major brand → { ext, mime }（视频容器白名单；avif/heic 等图片品牌刻意不在内） */
+const VIDEO_BRANDS = {
+  // MP4 家族
+  isom: MP4, iso2: MP4, iso3: MP4, iso4: MP4, iso5: MP4, iso6: MP4,
+  mp41: MP4, mp42: MP4, avc1: MP4, dash: MP4, mmp4: MP4, msdh: MP4, msix: MP4,
+  'M4V ': MP4, 'F4V ': MP4,
+  // MOV（QuickTime）
+  'qt  ': { ext: 'mov', mime: 'video/quicktime' },
+  // 3GP 家族
+  '3gp1': THREE_GP, '3gp2': THREE_GP, '3gp3': THREE_GP, '3gp4': THREE_GP, '3gp5': THREE_GP,
+  '3g2a': THREE_GP, '3g2b': THREE_GP, '3g2c': THREE_GP,
+};
+
+/**
+ * 读取文件头识别视频容器（仅读 12 字节，与现 ftyp 校验同成本）。
+ * 返回 { ext, mime }；非 ftyp 文件、未知品牌（含图片容器）返回 null → 400。
+ */
+function inspectVideo(filePath) {
   try {
     const fd = fs.openSync(filePath, 'r');
     const buf = Buffer.alloc(12);
-    fs.readSync(fd, buf, 0, 12, 0);
+    const n = fs.readSync(fd, buf, 0, 12, 0);
     fs.closeSync(fd);
-    return buf.length >= 12 && buf.toString('ascii', 4, 8) === 'ftyp';
+    if (n < 12 || buf.toString('ascii', 4, 8) !== 'ftyp') return null;
+    return VIDEO_BRANDS[buf.toString('ascii', 8, 12)] || null;
   } catch (_) {
-    return false;
+    return null;
   }
 }
 
@@ -114,9 +136,10 @@ router.post('/', requireAuth, (req, res) => {
       if (!req.file) {
         return res.status(400).json({ success: false, error: '缺少文件字段 file' });
       }
-      if (!isMp4(tmpPath)) {
+      const info = inspectVideo(tmpPath);
+      if (!info) {
         await fs.promises.unlink(tmpPath).catch(() => {});
-        return res.status(400).json({ success: false, error: '仅支持 MP4 格式' });
+        return res.status(400).json({ success: false, error: '仅支持 MP4/MOV/3GP 格式的视频' });
       }
 
       const remark = String(req.body.remark || '').slice(0, 200) || null;
@@ -128,11 +151,11 @@ router.post('/', requireAuth, (req, res) => {
       const uploadedAt = Date.now();
       if (deviceId) db.upsertDevice(deviceId, deviceName, uploadedAt);
 
-      const storedRel = await storage.moveFileFrom(tmpPath, 'videos', 'mp4');
+      const storedRel = await storage.moveFileFrom(tmpPath, 'videos', info.ext);
       const row = db.insertVideo({
-        originalFilename: req.file.originalname || 'video.mp4',
+        originalFilename: normalizeOriginalName(decodeUploadName(req.file.originalname), info.ext),
         storedFilename: storedRel,
-        mimeType: 'video/mp4',
+        mimeType: info.mime,
         size: req.file.size,
         durationMs,
         width,
@@ -202,8 +225,9 @@ router.get('/:id/download', (req, res) => {
   if (!row || !abs || !fs.existsSync(abs)) {
     return res.status(404).json({ success: false, error: '视频不存在' });
   }
+  const fallbackExt = String(row.stored_filename || '').split('.').pop() || 'mp4';
   res.setHeader('Content-Disposition',
-    `attachment; filename*=UTF-8''${encodeURIComponent(row.original_filename || `video-${id}.mp4`)}`);
+    `attachment; filename*=UTF-8''${encodeURIComponent(row.original_filename || `video-${id}.${fallbackExt}`)}`);
   const total = fs.statSync(abs).size;
   res.writeHead(200, {
     'Content-Length': total,

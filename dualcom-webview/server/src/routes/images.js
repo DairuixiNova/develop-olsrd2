@@ -2,9 +2,10 @@
  * 图片接口：POST /api/v1/images（multipart）+ 列表/详情/删除/文件访问
  *
  * 契约与 dualcom 安卓端 ImageRepository/ImageDto 逐字段一致：
- * 请求 form-data：file（image/jpeg）、remark?、deviceId
+ * 请求 form-data：file（JPG/PNG/GIF/WebP/BMP/TIFF/AVIF/HEIF）、remark?、deviceId
  * 响应：{ success:true, data: ImageData } / { success:false, error }
  * ImageData: id,url,thumbnailUrl,originalFilename,mimeType,size,width,height,remark,uploadedAt
+ * 注意：originalFilename 的扩展名按真实内容格式修正（dualcom 安卓端固定生成 .jpg 名，即使内容是 PNG）；文件字节本身不做任何转码。
  */
 
 const express = require('express');
@@ -15,6 +16,7 @@ const db = require('../db');
 const storage = require('../storage');
 const { requireAuth } = require('../auth');
 const { streamExport } = require('../services/export');
+const { decodeUploadName, normalizeOriginalName } = require('../filename');
 
 const router = express.Router();
 
@@ -23,9 +25,57 @@ const upload = multer({
   limits: { fileSize: config.imageMaxBytes, files: 1 },
 });
 
-/** JPEG magic bytes：FF D8 FF */
-function isJpeg(buf) {
-  return buf && buf.length >= 3 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;
+/**
+ * 支持的照片格式 → { 落盘扩展名, MIME 类型 }。
+ * 探测以 sharp（libvips）实际解码结果为准，不信任客户端声明的 Content-Type 或文件名；
+ * SVG 刻意排除：内联下发 image/svg+xml 可携带脚本，存在 XSS 风险。
+ */
+const FORMATS = {
+  jpeg: { ext: 'jpg', mime: 'image/jpeg' },
+  png: { ext: 'png', mime: 'image/png' },
+  gif: { ext: 'gif', mime: 'image/gif' },
+  webp: { ext: 'webp', mime: 'image/webp' },
+  bmp: { ext: 'bmp', mime: 'image/bmp' },
+  tiff: { ext: 'tiff', mime: 'image/tiff' },
+  avif: { ext: 'avif', mime: 'image/avif' },
+  heif: { ext: 'heif', mime: 'image/heif' },
+};
+
+const SUPPORTED_LABEL = 'JPG/PNG/GIF/WebP/BMP/TIFF/AVIF/HEIF';
+
+/**
+ * libvips 把 AVIF 与 HEIF 统一上报为 'heif'，这里按 ISO BMFF 'ftyp' major brand 细分，
+ * 保证 AVIF 落盘扩展名与 MIME（image/avif）正确；识别不出时按 HEIF 兜底。
+ */
+function heifSubtype(buf) {
+  if (buf && buf.length >= 12 && buf.toString('ascii', 4, 8) === 'ftyp') {
+    const brand = buf.toString('ascii', 8, 12);
+    if (brand === 'avif' || brand === 'avis') return { ext: 'avif', mime: 'image/avif' };
+    if (/^(heic|heix|hevc|hevx|mif1|msf1|hevm|heim|heis|hevs)$/.test(brand)) {
+      return { ext: 'heif', mime: 'image/heif' };
+    }
+  }
+  return null;
+}
+
+/**
+ * 解析图片 Buffer → { ext, mime, width, height }。
+ * 只读文件头（metadata 不整帧解码），未知格式/损坏文件/空文件抛错，由调用方转 400。
+ */
+async function inspectImage(buf) {
+  const meta = await sharp(buf).metadata();
+  const fmt = (meta.format === 'heif' ? heifSubtype(buf) : null) || FORMATS[meta.format];
+  if (!fmt) {
+    const e = new Error(`仅支持 ${SUPPORTED_LABEL} 格式的图片`);
+    e.status = 400;
+    throw e;
+  }
+  return {
+    ext: fmt.ext,
+    mime: fmt.mime,
+    width: meta.width || null,
+    height: meta.height || null,
+  };
 }
 
 /** 数据库行 → dualcom ImageData（相对路径 URL，经统一前端代理可达） */
@@ -95,15 +145,21 @@ router.post('/', requireAuth, (req, res) => {
       if (!req.file) {
         return res.status(400).json({ success: false, error: '缺少文件字段 file' });
       }
-      if (!isJpeg(req.file.buffer)) {
-        return res.status(400).json({ success: false, error: '仅支持 JPG/JPEG 格式' });
+
+      // 按真实解码结果确定格式与宽高（不信任客户端 mimetype/文件名）；未知格式/损坏文件 → 400
+      let info;
+      try {
+        info = await inspectImage(req.file.buffer);
+      } catch (e) {
+        const msg = e.status === 400 ? e.message : '图片文件无法解析或已损坏';
+        return res.status(e.status || 400).json({ success: false, error: msg });
       }
 
-      // 原图元数据 + 缩略图（校 EXIF 方向、剥离 EXIF、宽 400px）
-      const metadata = await sharp(req.file.buffer).metadata();
+      // 缩略图统一 JPEG：校 EXIF 方向、透明底铺白（PNG/GIF/WebP 透明区域不黑化）、宽 400px
       const thumbnailBuffer = await sharp(req.file.buffer)
         .rotate()
         .resize({ width: config.thumbnailWidth, withoutEnlargement: true })
+        .flatten({ background: '#ffffff' })
         .jpeg({ quality: config.thumbnailQuality })
         .toBuffer();
 
@@ -113,17 +169,17 @@ router.post('/', requireAuth, (req, res) => {
       const uploadedAt = Date.now();
       if (deviceId) db.upsertDevice(deviceId, deviceName, uploadedAt);
 
-      // 入库前先落盘（相对路径由 db 记录），失败时回滚
-      savedRel = await storage.saveBuffer(req.file.buffer, 'images', 'jpg');
+      // 入库前先落盘（相对路径由 db 记录），原图按真实格式原样保存，失败时回滚
+      savedRel = await storage.saveBuffer(req.file.buffer, 'images', info.ext);
       thumbRel = await storage.saveBuffer(thumbnailBuffer, 'images', 'jpg');
 
       const row = db.insertImage({
-        originalFilename: req.file.originalname || 'photo.jpg',
+        originalFilename: normalizeOriginalName(decodeUploadName(req.file.originalname), info.ext),
         storedFilename: savedRel,
-        mimeType: 'image/jpeg',
+        mimeType: info.mime,
         size: req.file.size,
-        width: metadata.width || null,
-        height: metadata.height || null,
+        width: info.width,
+        height: info.height,
         thumbnailFilename: thumbRel,
         thumbnailSize: thumbnailBuffer.length,
         remark,
@@ -192,8 +248,9 @@ router.get('/:id/download', (req, res) => {
   if (!row || !abs) {
     return res.status(404).json({ success: false, error: '图片不存在' });
   }
+  const fallbackExt = String(row.stored_filename || '').split('.').pop() || 'jpg';
   res.setHeader('Content-Disposition',
-    `attachment; filename*=UTF-8''${encodeURIComponent(row.original_filename || `photo-${id}.jpg`)}`);
+    `attachment; filename*=UTF-8''${encodeURIComponent(row.original_filename || `photo-${id}.${fallbackExt}`)}`);
   res.sendFile(abs);
 });
 
@@ -307,8 +364,13 @@ function serveImageFile(field) {
     if (!row || !abs) {
       return res.status(404).json({ success: false, error: '图片不存在' });
     }
-    // 按 id 寻址、内容不可变 → 长缓存
+    // 按 id 寻址、内容不可变 → 长缓存；缩略图恒为 JPEG，原图以入库 mime_type 为准
+    const mime = field === 'thumbnail_filename'
+      ? 'image/jpeg'
+      : (row.mime_type || 'application/octet-stream');
     res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.sendFile(abs, (err) => {
       if (err && !res.headersSent) {
         res.status(404).json({ success: false, error: '图片不存在' });

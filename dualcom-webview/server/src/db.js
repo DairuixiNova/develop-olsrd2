@@ -103,6 +103,39 @@ function getDb() {
     CREATE INDEX IF NOT EXISTS idx_live_snapshots_captured ON live_snapshots(captured_at DESC);
   `);
 
+  // 文件名回填：修正 original_filename 扩展名与真实格式不一致的历史记录（幂等）。
+  // 背景：dualcom 安卓端对所有上传固定生成 .jpg 文件名，即使内容是 PNG；服务端按 mime_type
+  // 的真实格式替换/补齐扩展名，保留基础名。扩展名已一致则跳过。
+  const MIME_EXT = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/gif': 'gif',
+    'image/webp': 'webp',
+    'image/tiff': 'tiff',
+    'image/avif': 'avif',
+    'image/heif': 'heif',
+  };
+  try {
+    db.transaction(() => {
+      const updateName = db.prepare('UPDATE images SET original_filename = ? WHERE id = ?');
+      // 先整表取出（不能边 iterate 边在同一连接上执行 UPDATE）
+      const rows = db.prepare('SELECT id, original_filename, mime_type FROM images').all();
+      for (const row of rows) {
+        const ext = MIME_EXT[row.mime_type];
+        if (!ext) continue;
+        const name = String(row.original_filename || '');
+        const dot = name.lastIndexOf('.');
+        const current = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+        if (current === ext) continue;
+        const base = (dot > 0 ? name.slice(0, dot) : name) || 'photo';
+        updateName.run(`${base}.${ext}`, row.id);
+      }
+    })();
+  } catch (e) {
+    // 回填失败不应阻断服务启动
+    console.error('[db] 图片文件名回填失败:', e.message);
+  }
+
   // 设备注册表 backfill：从历史上传提取 device_id（name 为 null，前端回退显示 deviceId）
   db.prepare(`
     INSERT OR IGNORE INTO devices (device_id)
