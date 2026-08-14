@@ -68,6 +68,13 @@
         @row-click="onRowClick"
       >
         <el-table-column width="46">
+          <template #header>
+            <el-checkbox
+              :model-value="allPageSelected"
+              :indeterminate="someSelected"
+              @change="onToggleAll"
+            />
+          </template>
           <template #default="{ row }">
             <el-checkbox
               :model-value="store.selected.value.has(row.id)"
@@ -78,7 +85,12 @@
         </el-table-column>
         <el-table-column label="预览" width="86">
           <template #default="{ row }">
-            <img :src="row.thumbnailUrl" class="tb-thumb" loading="lazy" decoding="async" alt="" />
+            <el-tooltip placement="right" :hide-after="0">
+              <template #content>
+                <img :src="row.thumbnailUrl" class="tb-tooltip-img" alt="" />
+              </template>
+              <img :src="row.thumbnailUrl" class="tb-thumb" loading="lazy" decoding="async" alt="" />
+            </el-tooltip>
           </template>
         </el-table-column>
         <el-table-column prop="originalFilename" label="文件名" min-width="180" show-overflow-tooltip />
@@ -142,15 +154,15 @@
       />
     </div>
 
-    <!-- 批量操作条 -->
+    <!-- 批量操作条（列表模式有勾选即显示；网格模式需进入选择态，参考 现场直播-录制文件） -->
     <BatchActionBar
-      v-if="store.selectMode.value"
+      v-if="batchBarVisible"
       :count="store.selectedCount.value"
       :all-page-selected="allPageSelected"
       @tag="batchTagVisible = true"
       @export="store.exportSelected()"
       @delete="store.removeItems(store.selectedIds.value)"
-      @cancel="store.toggleSelectMode(false)"
+      @cancel="onCancelSelection"
       @toggle-all="onToggleAll"
     />
 
@@ -264,6 +276,9 @@ const batchTagging = ref(false);
 
 const allPageSelected = computed(() =>
   store.items.value.length > 0 && store.items.value.every((i) => store.selected.value.has(i.id)));
+const someSelected = computed(() => store.selected.value.size > 0 && !allPageSelected.value);
+const batchBarVisible = computed(() =>
+  store.viewMode.value === 'grid' ? store.selectMode.value : store.selectedCount.value > 0);
 
 function onToggleAll(v) {
   if (v) store.selectAllPage();
@@ -273,6 +288,12 @@ function onToggleAll(v) {
     store.items.value.forEach((i) => s.delete(i.id));
     store.selected.value = s;
   }
+}
+
+// 取消选择：网格模式退出选择态，列表模式直接清空勾选（参考 现场直播-录制文件）
+function onCancelSelection() {
+  if (store.viewMode.value === 'grid') store.toggleSelectMode(false);
+  else store.clearSelection();
 }
 
 async function doBatchTag() {
@@ -393,12 +414,21 @@ const fmtSize = (b) => formatSize(b);
 }
 
 .tb-thumb {
-  width: 64px;
+  width: 74px; // 与「现场直播-录制文件」列表缩略图一致
   height: 44px;
   object-fit: contain; // 竖屏素材完整显示，不裁剪
   border-radius: 4px;
   background: #000;
   display: block;
+}
+
+// 缩略图 tooltip 大图（尺寸与「现场直播-录制文件」保持一致）
+.tb-tooltip-img {
+  display: block;
+  max-width: min(320px, 62vw);
+  max-height: min(320px, 55vh);
+  border-radius: 4px;
+  background: #000;
 }
 
 .tb-tags {

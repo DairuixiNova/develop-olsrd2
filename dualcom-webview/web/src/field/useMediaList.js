@@ -26,7 +26,7 @@ export function useMediaList(kind, { onPageLoaded } = {}) {
   const items = ref([]);
   const total = ref(0);
   const page = ref(1);
-  const pageSize = ref(24);
+  const pageSize = ref(12); // 默认每页 12 条（与「现场直播-录制文件」一致）
   const loading = ref(false);
   const error = ref('');
 

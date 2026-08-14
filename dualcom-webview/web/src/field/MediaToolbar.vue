@@ -73,20 +73,36 @@
       <el-segmented
         :model-value="store.viewMode.value"
         :options="viewOptions"
-        @update:model-value="store.viewMode.value = $event"
         class="tb-view"
+        @update:model-value="onViewModeChange"
       />
 
       <el-button :loading="store.loading.value" @click="store.reload()">
         <el-icon><Refresh /></el-icon>
       </el-button>
 
+      <!-- 网格模式才需要「选择」开关；列表模式复选框常显（参考 现场直播-录制文件） -->
       <el-button
+        v-if="store.viewMode.value === 'grid'"
         :type="store.selectMode.value ? 'warning' : 'default'"
         plain
         @click="store.toggleSelectMode()"
       >
         {{ store.selectMode.value ? '退出选择' : '选择' }}
+      </el-button>
+      <el-button
+        v-if="store.viewMode.value === 'list' || store.selectMode.value"
+        size="small"
+        @click="store.selectAllPage()"
+      >
+        选择全部
+      </el-button>
+      <el-button
+        v-if="store.viewMode.value === 'list' || store.selectMode.value"
+        size="small"
+        @click="store.clearSelection()"
+      >
+        全部取消选择
       </el-button>
     </div>
 
@@ -167,6 +183,12 @@ function deviceLabel(d) {
 function removeTag(id) {
   props.store.tagIds.value = props.store.tagIds.value.filter((t) => t !== id);
 }
+
+// 切换视图时退出选择态并清空（参考 现场直播-录制文件）
+function onViewModeChange(v) {
+  props.store.viewMode.value = v;
+  props.store.toggleSelectMode(false);
+}
 </script>
 
 <style scoped lang="scss">
@@ -179,15 +201,26 @@ function removeTag(id) {
 .tb-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  // 与「现场直播」工具栏一致：所有控件保持在同一行（宽度已压缩，正常窗口无需滚动）
+  flex-wrap: nowrap;
+
+  > * {
+    flex-shrink: 0;
+  }
 }
 
-.tb-search { width: 200px; }
-.tb-device { width: 220px; }
-.tb-tags { width: 160px; }
-.tb-date { width: 340px; }
-.tb-sort { width: 110px; }
+.tb-search { width: 150px; }
+.tb-device { width: 160px; }
+.tb-tags { width: 130px; }
+// EP 的日期编辑器默认 flex:1 0 auto 会吸收整行剩余宽度，且 scoped 属性落不到组件根节点，
+// 必须用 :deep 同时固定 flex 与宽度（与「录制文件」的 210px 观感一致）
+.tb-date,
+:deep(.tb-date) {
+  width: 220px;
+  flex: 0 0 220px;
+}
+.tb-sort { width: 90px; }
 
 .tb-tag-manage {
   margin-left: -12px;

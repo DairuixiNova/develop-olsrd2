@@ -16,14 +16,18 @@
       class="vc-thumb-wrap"
       :style="{ aspectRatio: item.width && item.height ? `${item.width} / ${item.height}` : '4 / 3' }"
     >
-      <img
-        v-if="thumb"
-        :src="thumb"
-        alt="视频预览"
-        :style="{ objectFit: item.width && item.height ? 'cover' : 'contain' }"
-        loading="lazy"
-        decoding="async"
-      />
+      <el-tooltip v-if="thumb" placement="right" :hide-after="0">
+        <template #content>
+          <img :src="thumb" class="vc-tooltip-img" alt="" />
+        </template>
+        <img
+          :src="thumb"
+          alt="视频预览"
+          :style="{ objectFit: item.width && item.height ? 'cover' : 'contain' }"
+          loading="lazy"
+          decoding="async"
+        />
+      </el-tooltip>
       <div v-else class="vc-thumb-fallback">
         <el-icon><VideoCamera /></el-icon>
       </div>
@@ -160,6 +164,8 @@ function onClick() {
     background: rgba(6, 9, 24, 0.55);
     opacity: 0;
     transition: opacity 0.15s ease;
+    // 不拦截指针事件，否则透明遮罩会挡住缩略图 tooltip 的触发
+    pointer-events: none;
   }
 
   &:hover .vc-hover { opacity: 1; }
@@ -177,6 +183,7 @@ function onClick() {
     justify-content: center;
     font-size: 15px;
     transition: background 0.12s ease, transform 0.12s ease;
+    pointer-events: auto;
 
     &:hover {
       background: #7b61ff;
@@ -186,7 +193,18 @@ function onClick() {
     &.danger { background: rgba(255, 82, 82, 0.85); }
     &.danger:hover { background: #ff5252; }
   }
+}
 
+// 网格大图 tooltip（tooltip 内容传送到 body，必须用顶层 scoped 类；尺寸与「录制文件/快照」一致）
+.vc-tooltip-img {
+  display: block;
+  max-width: min(320px, 62vw);
+  max-height: min(320px, 55vh);
+  border-radius: 4px;
+  background: #000;
+}
+
+.video-card {
   .vc-meta {
     padding: 8px 10px 10px;
     display: flex;

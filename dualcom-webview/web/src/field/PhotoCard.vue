@@ -16,13 +16,18 @@
       class="pc-img-wrap"
       :style="{ aspectRatio: item.width && item.height ? `${item.width} / ${item.height}` : '4 / 3' }"
     >
-      <img
-        :src="item.thumbnailUrl"
-        :alt="item.originalFilename"
-        :style="{ objectFit: item.width && item.height ? 'cover' : 'contain' }"
-        loading="lazy"
-        decoding="async"
-      />
+      <el-tooltip placement="right" :hide-after="0">
+        <template #content>
+          <img :src="item.thumbnailUrl" class="pc-tooltip-img" alt="" />
+        </template>
+        <img
+          :src="item.thumbnailUrl"
+          :alt="item.originalFilename"
+          :style="{ objectFit: item.width && item.height ? 'cover' : 'contain' }"
+          loading="lazy"
+          decoding="async"
+        />
+      </el-tooltip>
       <div class="pc-hover">
         <button class="pc-hover-btn" title="预览" @click.stop="$emit('preview', item)">
           <el-icon><View /></el-icon>
@@ -131,6 +136,8 @@ function onClick() {
     background: rgba(6, 9, 24, 0.55);
     opacity: 0;
     transition: opacity 0.15s ease;
+    // 不拦截指针事件，否则透明遮罩会挡住缩略图 tooltip 的触发
+    pointer-events: none;
   }
 
   &:hover .pc-hover { opacity: 1; }
@@ -148,6 +155,7 @@ function onClick() {
     justify-content: center;
     font-size: 15px;
     transition: background 0.12s ease, transform 0.12s ease;
+    pointer-events: auto;
 
     &:hover {
       background: #00d4ff;
@@ -157,7 +165,18 @@ function onClick() {
     &.danger { background: rgba(255, 82, 82, 0.85); }
     &.danger:hover { background: #ff5252; }
   }
+}
 
+// 网格大图 tooltip（tooltip 内容传送到 body，必须用顶层 scoped 类；尺寸与「录制文件/快照」一致）
+.pc-tooltip-img {
+  display: block;
+  max-width: min(320px, 62vw);
+  max-height: min(320px, 55vh);
+  border-radius: 4px;
+  background: #000;
+}
+
+.photo-card {
   .pc-meta {
     padding: 8px 10px 10px;
     display: flex;

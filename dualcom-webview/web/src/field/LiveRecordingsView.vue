@@ -276,7 +276,9 @@ const fmtSize = (b) => formatSize(b);
   display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; overflow-x: auto;
   .lr-stream { width: 130px; flex-shrink: 0; }
   .lr-search { width: 140px; flex-shrink: 0; }
-  .lr-date { width: 210px; flex-shrink: 0; }
+  // EP 日期编辑器默认 flex:1 0 auto 会吸收整行剩余宽度，且 scoped 属性落不到组件根节点，
+  // 用 :deep 固定 flex 与宽度（否则实际渲染远宽于声明的 210px）
+  :deep(.lr-date) { width: 210px; flex: 0 0 210px; }
   .lr-sort { width: 90px; flex-shrink: 0; }
 }
 

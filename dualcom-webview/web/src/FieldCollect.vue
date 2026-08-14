@@ -15,6 +15,13 @@
       </div>
     </header>
 
+    <!-- 顶部连接异常横幅（服务器断开时提醒用户，恢复后自动消失） -->
+    <div v-if="topError" class="fc-top-error">
+      <span class="fce-icon">⚠️</span>
+      <span class="fce-msg">连接异常：{{ topError }}（数据可能已过期）</span>
+      <el-button size="small" type="danger" plain :loading="refreshing" @click="refreshAll">重试</el-button>
+    </div>
+
     <!-- 统计条（点击卡片跳转对应标签页并套用快捷筛选） -->
     <StatsRow :stats="displayStats" :live-count="liveCount" :live-error="liveError" @jump="handleStatJump" />
 
@@ -50,7 +57,7 @@
 <script setup>
 defineOptions({ name: 'FieldCollect' });
 
-import { ref, reactive, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue';
 import axios from 'axios';
 import { ElMessage } from 'element-plus';
 import StatsRow from './field/StatsRow.vue';
@@ -70,6 +77,15 @@ const videoRef = ref(null);
 const liveRef = ref(null);
 const liveCount = ref(0);
 const liveError = ref(''); // 直播服务异常提示（空串为正常）
+const statsError = ref(''); // 现场采集后端（照片/录像统计）异常提示（空串为正常）
+
+// 顶部横幅：合并直播服务与采集后端两类断连提示
+const topError = computed(() => {
+  const parts = [];
+  if (liveError.value) parts.push(liveError.value);
+  if (statsError.value) parts.push(statsError.value);
+  return parts.join('；');
+});
 
 // ---------- 统计卡跳转预设（nonce 递增触发子区应用） ----------
 const photoPreset = ref({ nonce: 0, patch: null });
@@ -131,6 +147,7 @@ async function fetchStats() {
   try {
     const res = await axios.get('/api/v1/stats', { timeout: 5000 });
     if (res.data && res.data.success) {
+      statsError.value = ''; // 后端恢复
       const d = res.data.data;
       stats.value = { ...stats.value, ...d };
 
@@ -146,6 +163,7 @@ async function fetchStats() {
     }
   } catch (e) {
     console.warn('[FieldCollect] 获取统计失败:', e.message);
+    statsError.value = '无法连接现场采集服务（照片/录像），请检查后端服务状态';
   }
 }
 
@@ -281,6 +299,29 @@ onUnmounted(() => {
         color: var(--fc-muted);
       }
     }
+  }
+}
+
+// 顶部连接异常横幅
+.fc-top-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(255, 82, 82, 0.12);
+  border: 1px solid rgba(255, 82, 82, 0.55);
+  color: #ff8a8a;
+  font-size: 13px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+
+  .fce-icon {
+    flex-shrink: 0;
+  }
+
+  .fce-msg {
+    flex: 1;
+    line-height: 1.6;
   }
 }
 
