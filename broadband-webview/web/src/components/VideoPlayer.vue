@@ -494,9 +494,8 @@ function initWebrtcPlayer(myAttempt) {
           reconnecting.value = false;
           emit('status-change', 'online');
           log(`FIRST FRAME RENDERED at ${dt}ms`);
-          videoRef.value.removeEventListener('timeupdate', onFirstFrame);
-          // 首帧后开始定期统计
-          startStatsLogging();
+          // 组件可能已卸载（videoRef 为 null），判空避免回调竞态抛错
+          videoRef.value?.removeEventListener('timeupdate', onFirstFrame);
         };
         videoRef.value.addEventListener('timeupdate', onFirstFrame, { once: false });
         // 兜底：3s 后还没首帧也报 online，并输出详细诊断

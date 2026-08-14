@@ -37,6 +37,7 @@ export function useLiveStreams() {
   let snapChain = Promise.resolve();
   const visibleIds = new Set();
   const recordingTimers = new Map();
+  const statusCheckedIds = new Set(); // 已完成初始录制状态同步的流（避免每轮重复查）
   let tabActive = false; // 直播页签可见（仅门控快照自动预览）
 
   const filteredStreams = computed(() => {
@@ -96,6 +97,12 @@ export function useLiveStreams() {
         }
       }
       if (changed) snapshotMap.value = snap;
+      // 清理已下线流的初始状态同步标记
+      for (const id of [...statusCheckedIds]) {
+        if (!online.has(id)) statusCheckedIds.delete(id);
+      }
+      // 页面打开 / 流上线时，对未同步过的在线流查一次真实录制状态（外部起的录制也能显示 REC）
+      syncRecordingStatuses(list);
     } catch (e) {
       console.error('[useLiveStreams] 获取直播流失败:', e);
       error.value = friendlyLiveError(e);
@@ -227,6 +234,26 @@ export function useLiveStreams() {
   function stopAllRecPolls() {
     for (const t of recordingTimers.values()) clearInterval(t);
     recordingTimers.clear();
+    statusCheckedIds.clear(); // 重新激活时重新同步真实录制状态
+  }
+
+  /** 页面打开/流上线时，对尚未同步过的在线流查一次真实录制状态；录制中的流保持 5s 轮询 */
+  function syncRecordingStatuses(list) {
+    const toSync = (list || []).filter((s) => !statusCheckedIds.has(s.streamId));
+    for (const s of toSync) {
+      const id = s.streamId;
+      api.liveRecordStatus(id)
+        .then((r) => {
+          const rec = !!r.recording;
+          recordingMap.value = { ...recordingMap.value, [id]: rec };
+          statusCheckedIds.add(id);
+          if (rec) startRecPoll(id);
+        })
+        .catch((e) => {
+          // 查询失败不标记已查，下一轮 fetchLive 重试
+          console.warn('[useLiveStreams] 初始同步录制状态失败:', id, e.message);
+        });
+    }
   }
 
   async function toggleRecord(stream) {

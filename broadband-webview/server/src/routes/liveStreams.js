@@ -35,16 +35,39 @@ function resolveRecordRoot(rootPath) {
   return path.normalize(path.join(ZLM_ROOT, rel));
 }
 
-/** 归一化 getMp4RecordFile 的 paths 条目（字符串或 {path,size,time} 对象均兼容） */
-function normalizeRecordPaths(raw) {
-  const arr = Array.isArray(raw) ? raw : [];
-  return arr
-    .map((p) => {
-      if (typeof p === 'string') return { rel: p.replace(/\\/g, '/') };
-      const rel = String(p?.path || p?.name || '').replace(/\\/g, '/');
-      return { rel, size: p?.size || 0, time: p?.time || null };
-    })
-    .filter((p) => p.rel);
+/** 从 getMp4RecordFile 的 paths 提取条目名（字符串或 {file_path,...} 对象条目均兼容） */
+function pathEntries(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((p) => (typeof p === 'string' ? p : String(p?.file_path || p?.path || p?.file_name || p?.name || '')))
+    .map((s) => s.replace(/\\/g, '/'))
+    .filter(Boolean);
+}
+
+/** 汇总某流全部日期的 mp4 文件（先列日期目录，再逐日取实际文件） */
+async function collectMp4RecordFiles(id) {
+  const dirResp = await zlmediakit.getMp4RecordFiles(id);
+  if (!dirResp || dirResp.code !== 0) {
+    throw new Error(dirResp?.msg || '获取录制文件失败');
+  }
+  const d0 = dirResp.data || {};
+  const rootPath = d0.rootPath || d0.root_path || null;
+  const dirs = pathEntries(d0.paths).filter((s) => parseId(s)); // 日期目录须通过白名单
+  const files = [];
+  for (const dir of dirs) {
+    try {
+      const fResp = await zlmediakit.getMp4RecordFiles(id, dir);
+      if (!fResp || fResp.code !== 0) {
+        console.warn(`[liveStreams] 获取 ${id} 在 ${dir} 的录制文件失败:`, fResp?.msg);
+        continue;
+      }
+      const names = pathEntries(fResp?.data?.paths).filter((s) => parseId(s));
+      for (const name of names) files.push({ rel: `${dir}/${name}`, name });
+    } catch (e) {
+      console.warn(`[liveStreams] 获取 ${id} 在 ${dir} 的录制文件失败:`, e.message);
+    }
+  }
+  return { rootPath, files };
 }
 
 /** 流式返回文件（支持单段 Range / 206，模式同 dualcom videos 路由） */
@@ -142,9 +165,9 @@ router.post('/:id/record/start', async (req, res) => {
 
   try {
     const r = await zlmediakit.startRecordStream(id);
-    if (r && r.code === 0) return res.json({ success: true, recording: true });
+    if (r && r.code === 0) return res.json({ success: true, data: { recording: true } });
     if (r && /已经|正在|already|exist/i.test(String(r.msg || ''))) {
-      return res.json({ success: true, recording: true, already: true });
+      return res.json({ success: true, data: { recording: true, already: true } });
     }
     return res.status(400).json({ success: false, error: r?.msg || '开始录制失败' });
   } catch (e) {
@@ -159,9 +182,9 @@ router.post('/:id/record/stop', async (req, res) => {
 
   try {
     const r = await zlmediakit.stopRecordStream(id);
-    if (r && r.code === 0) return res.json({ success: true, recording: false });
+    if (r && r.code === 0) return res.json({ success: true, data: { recording: false } });
     if (r && /尚未|未开启|没有录制|not recording|not start|不存在/i.test(String(r.msg || ''))) {
-      return res.json({ success: true, recording: false, already: true });
+      return res.json({ success: true, data: { recording: false, already: true } });
     }
     return res.status(400).json({ success: false, error: r?.msg || '停止录制失败' });
   } catch (e) {
@@ -176,7 +199,7 @@ router.get('/:id/record/status', async (req, res) => {
 
   try {
     const r = await zlmediakit.isRecordStream(id);
-    if (r && r.code === 0) return res.json({ success: true, recording: !!r.status });
+    if (r && r.code === 0) return res.json({ success: true, data: { recording: !!r.status } });
     return res.status(502).json({ success: false, error: r?.msg || '查询录制状态失败' });
   } catch (e) {
     console.error('[liveStreams] 查询录制状态失败:', e.message);
@@ -190,20 +213,22 @@ router.get('/:id/record-files', async (req, res) => {
   if (!id) return res.status(400).json({ success: false, error: '无效的 streamId' });
 
   try {
-    const r = await zlmediakit.getMp4RecordFiles(id);
-    if (!r || r.code !== 0) {
-      return res.status(502).json({ success: false, error: r?.msg || '获取录制文件失败' });
-    }
-    const files = normalizeRecordPaths(r.paths || r.files)
-      .map((p) => ({
-        name: path.posix.basename(p.rel),
-        path: p.rel,
-        size: p.size,
-        modifiedAt: p.time,
-      }))
+    const { rootPath, files } = await collectMp4RecordFiles(id);
+    const root = resolveRecordRoot(rootPath);
+    const list = files
+      .map((f) => {
+        let size = null;
+        let modifiedAt = null;
+        try {
+          const st = fs.statSync(path.resolve(root, f.rel));
+          size = st.size;
+          modifiedAt = st.mtimeMs;
+        } catch (_) { /* 文件可能已被清理，保留 null */ }
+        return { name: f.name, path: f.rel, size, modifiedAt };
+      })
       .sort((a, b) => (b.modifiedAt || 0) - (a.modifiedAt || 0));
 
-    res.json({ success: true, data: { rootPath: r.rootPath || r.root_path || null, files } });
+    res.json({ success: true, data: { rootPath, files: list } });
   } catch (e) {
     console.error('[liveStreams] 获取录制文件失败:', e.message);
     return res.status(502).json({ success: false, error: e.message });
@@ -215,19 +240,30 @@ router.get('/:id/record-files/download', async (req, res) => {
   const file = String(req.query.file || '');
   if (!id || !file) return res.status(400).json({ success: false, error: '缺少 file 参数' });
 
+  // file 形如 "<日期目录>/<文件名>"（由 record-files 返回的 path 构造）
+  const seg = file.split('/');
+  if (seg.length !== 2) return res.status(400).json({ success: false, error: '非法文件路径' });
+  const [dir, name] = seg;
+  if (!parseId(dir) || !parseId(name)) {
+    return res.status(400).json({ success: false, error: '非法文件路径' });
+  }
+
   try {
-    // 安全：文件必须出现在 ZLM 当次返回的列表中，且解析后不越界
-    const r = await zlmediakit.getMp4RecordFiles(id);
+    // 安全：文件名必须出现在 ZLM 对应日期目录的列表中，且解析后不越界
+    const r = await zlmediakit.getMp4RecordFiles(id, dir);
     if (!r || r.code !== 0) {
       return res.status(502).json({ success: false, error: r?.msg || '获取录制文件失败' });
     }
-    const all = normalizeRecordPaths(r.paths || r.files);
-    const matched = all.find((p) => p.rel === file || p.rel.endsWith(`/${file}`));
-    if (!matched) return res.status(404).json({ success: false, error: '录制文件不存在' });
+    const d = r.data || {};
+    if (!pathEntries(d.paths).includes(name)) {
+      return res.status(404).json({ success: false, error: '录制文件不存在' });
+    }
 
-    const root = resolveRecordRoot(r.rootPath || r.root_path || null);
-    const abs = path.resolve(root, matched.rel);
-    if (!abs.startsWith(root + path.sep)) {
+    const root = resolveRecordRoot(d.rootPath || d.root_path || null);
+    const abs = path.resolve(root, name);
+    // root 可能带尾部分隔符（ZLM rootPath 以 / 结尾），先剥离再拼 path.sep，避免双分隔符导致误判越界
+    const base = root.replace(/[\\/]+$/, '');
+    if (!abs.startsWith(base + path.sep)) {
       return res.status(400).json({ success: false, error: '非法文件路径' });
     }
     return serveFile(req, res, abs);

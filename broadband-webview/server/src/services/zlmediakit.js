@@ -236,13 +236,18 @@ class ZLMediaKitService {
     });
   }
 
-  /** 获取流的历史录制文件列表（getMp4RecordFile），返回 ZLM 原始 JSON */
-  getMp4RecordFiles(streamId) {
-    return this.requestRawJson('get', '/index/api/getMp4RecordFile', {
+  /** 获取流的历史录制文件列表（getMp4RecordFile），返回 ZLM 原始 JSON
+   *  @param {string} streamId
+   *  @param {string|null} [period] - 录像日期（如 "2026-08-14"）；不传时 ZLM 仅返回日期目录列表
+   */
+  getMp4RecordFiles(streamId, period = null) {
+    const params = {
       vhost: '__defaultVhost__',
       app: 'live',
       stream: streamId
-    });
+    };
+    if (period) params.period = period;
+    return this.requestRawJson('get', '/index/api/getMp4RecordFile', params);
   }
 
   async getMediaList() {
