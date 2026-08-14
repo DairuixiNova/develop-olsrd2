@@ -16,6 +16,7 @@ const config = require('./config');
 const db = require('./db');
 const imagesRoutes = require('./routes/images');
 const videosRoutes = require('./routes/videos');
+const liveSnapshotsRoutes = require('./routes/liveSnapshots');
 const metaRoutes = require('./routes/meta');
 
 const LOG_DIR = path.join(__dirname, '../../log');
@@ -42,7 +43,7 @@ const app = express();
 
 // 中间件
 app.use(cors());
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '3mb' })); // 3mb：容纳 base64 快照（2MB JPEG 约 2.7MB）
 
 // 请求日志
 app.use((req, res, next) => {
@@ -59,6 +60,7 @@ app.use((req, res, next) => {
 // 路由
 app.use('/api/v1/images', imagesRoutes);
 app.use('/api/v1/videos', videosRoutes);
+app.use('/api/v1/live-snapshots', liveSnapshotsRoutes); // 现场直播快照（持久化 JPEG）
 app.use('/api/v1', metaRoutes); // /api/v1/devices、/api/v1/tags、/api/v1/stats/daily
 
 // 统计接口（SQL 聚合，数据持久于 media.db，刷新/重启不丢失）
@@ -80,10 +82,14 @@ const health = (req, res) => res.json({
 app.get('/health', health);
 app.get('/api/v1/health', health);
 
-// 全局错误处理
+// 全局错误处理（保留 body-parser 的 413 等真实状态码）
 app.use((err, req, res, next) => {
+  if (err.type === 'entity.too.large' || err.status === 413 || err.statusCode === 413) {
+    return res.status(413).json({ success: false, error: '请求体过大' });
+  }
+  const status = err.status || err.statusCode || 500;
   log(`服务器错误: ${err.message}\n${err.stack}`, 'ERROR');
-  res.status(500).json({ success: false, error: err.message });
+  res.status(status).json({ success: false, error: err.message });
 });
 
 // 双端口监听（同一 app 实例）

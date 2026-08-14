@@ -76,6 +76,29 @@ export const api = {
   liveRecordFileUrl(streamId, filePath) {
     return `/api/broadband/stream/live/${encodeURIComponent(streamId)}/record-files/download?file=${encodeURIComponent(filePath)}`;
   },
+
+  // ---------- 直播录制文件聚合（跨流，经 broadband 后端） ----------
+  liveRecordingsList(params) {
+    return http.get('/api/broadband/stream/live-recordings/files', { params, timeout: 15000 }).then(unwrap);
+  },
+  liveRecordingsDelete(files) {
+    return http.post('/api/broadband/stream/live-recordings/files/delete', { files }, { timeout: 20000 }).then(unwrap);
+  },
+  /** payload: { ids:[{streamId,path}] } 或 { filters }；返回 blob 响应 */
+  liveRecordingsExport(payload, opts = {}) {
+    return http.post('/api/broadband/stream/live-recordings/files/export', payload, { responseType: 'blob', timeout: 0, ...opts });
+  },
+
+  // ---------- 直播快照（持久化，经 dualcom 后端） ----------
+  liveSnapshotsList(params) { return http.get('/api/v1/live-snapshots', { params }).then(unwrap); },
+  liveSnapshotUpload(streamId, dataUrl) {
+    return http.post('/api/v1/live-snapshots', { streamId, dataUrl }, { timeout: 15000 }).then(unwrap);
+  },
+  liveSnapshotFileUrl(id) { return `/api/v1/live-snapshots/${id}/file`; },
+  liveSnapshotsDelete(ids) { return http.post('/api/v1/live-snapshots/batch-delete', { ids }).then(unwrap); },
+  liveSnapshotsExport(payload, opts = {}) {
+    return http.post('/api/v1/live-snapshots/export', payload, { responseType: 'blob', timeout: 0, ...opts });
+  },
 };
 
 /** 从 Content-Disposition 解析 filename（支持 filename*=UTF-8''） */

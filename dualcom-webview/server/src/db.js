@@ -87,6 +87,20 @@ function getDb() {
       device_name  TEXT,
       last_seen_at INTEGER
     );
+
+    CREATE TABLE IF NOT EXISTS live_snapshots (
+      id               INTEGER PRIMARY KEY AUTOINCREMENT,
+      stream_id        TEXT    NOT NULL,
+      stored_filename  TEXT    NOT NULL UNIQUE,
+      mime_type        TEXT    NOT NULL DEFAULT 'image/jpeg',
+      size             INTEGER NOT NULL,
+      width            INTEGER,
+      height           INTEGER,
+      captured_at      INTEGER NOT NULL,
+      created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000)
+    );
+    CREATE INDEX IF NOT EXISTS idx_live_snapshots_stream_cap ON live_snapshots(stream_id, captured_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_live_snapshots_captured ON live_snapshots(captured_at DESC);
   `);
 
   // 设备注册表 backfill：从历史上传提取 device_id（name 为 null，前端回退显示 deviceId）
@@ -559,6 +573,69 @@ function getDailyStats(days = 7) {
   return out;
 }
 
+// ==================== live snapshots ====================
+
+function insertLiveSnapshot({ streamId, storedFilename, mimeType, size, width, height, capturedAt }) {
+  const info = getDb().prepare(`
+    INSERT INTO live_snapshots (stream_id, stored_filename, mime_type, size, width, height, captured_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(streamId, storedFilename, mimeType, size, width ?? null, height ?? null, capturedAt);
+  return getLiveSnapshotById(info.lastInsertRowid);
+}
+
+function getLiveSnapshotById(id) {
+  return getDb().prepare('SELECT * FROM live_snapshots WHERE id = ?').get(id) || null;
+}
+
+function getLiveSnapshotsByIds(ids) {
+  if (!ids.length) return [];
+  const placeholders = ids.map(() => '?').join(',');
+  return getDb().prepare(`SELECT * FROM live_snapshots WHERE id IN (${placeholders})`).all(...ids);
+}
+
+function resolveSnapshotOrder(sort, order) {
+  const col = String(sort || 'time').toLowerCase() === 'size' ? 'size' : 'captured_at';
+  const dir = String(order || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+  return { col, dir };
+}
+
+function listLiveSnapshots({ page, pageSize, sort, order, streamId, dateFrom, dateTo }) {
+  const where = [];
+  const params = [];
+  if (streamId) { where.push('stream_id = ?'); params.push(streamId); }
+  if (Number.isFinite(dateFrom)) { where.push('captured_at >= ?'); params.push(dateFrom); }
+  if (Number.isFinite(dateTo)) { where.push('captured_at <= ?'); params.push(dateTo); }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const { col, dir } = resolveSnapshotOrder(sort, order);
+
+  const total = getDb().prepare(`SELECT COUNT(*) AS c FROM live_snapshots ${whereSql}`).get(...params).c;
+  const rows = getDb().prepare(`
+    SELECT * FROM live_snapshots ${whereSql}
+    ORDER BY ${col} ${dir}, id ${dir}
+    LIMIT ? OFFSET ?
+  `).all(...params, pageSize, (page - 1) * pageSize);
+  return { list: rows, total, page, pageSize };
+}
+
+function deleteLiveSnapshot(id) {
+  const row = getLiveSnapshotById(id);
+  if (!row) return null;
+  getDb().prepare('DELETE FROM live_snapshots WHERE id = ?').run(id);
+  return row;
+}
+
+function batchDeleteLiveSnapshots(ids) {
+  const d = getDb();
+  return d.transaction((list) => {
+    if (!list.length) return [];
+    const placeholders = list.map(() => '?').join(',');
+    const rows = d.prepare(`SELECT * FROM live_snapshots WHERE id IN (${placeholders})`).all(...list);
+    const del = d.prepare('DELETE FROM live_snapshots WHERE id = ?');
+    for (const r of rows) del.run(r.id);
+    return rows;
+  })(ids);
+}
+
 module.exports = {
   getDb,
   closeDb,
@@ -593,6 +670,13 @@ module.exports = {
   listDevices,
   getStats,
   getDailyStats,
+  // live snapshots
+  insertLiveSnapshot,
+  getLiveSnapshotById,
+  getLiveSnapshotsByIds,
+  listLiveSnapshots,
+  deleteLiveSnapshot,
+  batchDeleteLiveSnapshots,
   // utils
   parseTagIds,
   sanitizeIdList,

@@ -59,7 +59,7 @@
           :title="rotation ? `当前旋转 ${rotation}°，点击旋转画面` : '旋转画面'"
           @click="$emit('rotate')"
         >
-          <el-icon><RefreshRight /></el-icon>
+          <el-icon><RefreshRight /></el-icon>旋转画面
         </el-button>
         <el-button size="small" plain @click="$emit('snap')">
           <el-icon><Camera /></el-icon>抓取快照

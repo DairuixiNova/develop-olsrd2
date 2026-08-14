@@ -254,6 +254,20 @@ class ZLMediaKitService {
     return this.request('get', '/index/api/getMediaList');
   }
 
+  /** 列出 rtmp_push 直播流（与 routes/stream.js /live 同一过滤口径），返回 [{streamId, name}] */
+  async getPushedStreams() {
+    const result = await this.getMediaList();
+    const mediaList = (result && result.data) || [];
+    const map = new Map();
+    for (const media of mediaList) {
+      if (media.originTypeStr !== 'rtmp_push') continue;
+      const id = media.stream;
+      if (!id || map.has(id)) continue;
+      map.set(id, { streamId: id, name: id });
+    }
+    return [...map.values()];
+  }
+
   async getServerInfo() {
     return this.request('get', '/index/api/getServerInfo');
   }

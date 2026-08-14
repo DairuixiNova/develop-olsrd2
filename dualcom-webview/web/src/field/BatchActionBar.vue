@@ -10,7 +10,7 @@
       已选 <b>{{ count }}</b> 项
     </span>
     <div class="batch-actions">
-      <el-button size="small" @click="$emit('tag')">
+      <el-button v-if="showTag" size="small" @click="$emit('tag')">
         <el-icon><PriceTag /></el-icon>打标签
       </el-button>
       <el-button size="small" type="primary" plain @click="$emit('export')">
@@ -31,6 +31,7 @@ import { PriceTag, Download, Delete } from '@element-plus/icons-vue';
 const props = defineProps({
   count: { type: Number, default: 0 },
   allPageSelected: { type: Boolean, default: false },
+  showTag: { type: Boolean, default: true },
 });
 const emit = defineEmits(['tag', 'export', 'delete', 'cancel', 'toggle-all']);
 

@@ -1,10 +1,17 @@
 <template>
   <div
     class="live-card"
-    :class="{ playing, recording }"
+    :class="{ playing, recording, selectable, selected }"
     :data-stream-id="stream.streamId"
   >
     <div class="lc-video">
+      <el-checkbox
+        v-if="selectable"
+        class="lc-check"
+        :model-value="selected"
+        @click.stop
+        @update:model-value="$emit('select')"
+      />
       <RotatableMedia
         :width="stream.width"
         :height="stream.height"
@@ -26,9 +33,9 @@
             :src="snap.dataUrl"
             class="lc-snap"
             alt="直播画面"
-            @click="$emit('fullscreen')"
+            @click="selectable ? $emit('select') : $emit('fullscreen')"
           />
-          <div v-else class="lc-placeholder" @click="$emit('fullscreen')">
+          <div v-else class="lc-placeholder" @click="selectable ? $emit('select') : $emit('fullscreen')">
             <span v-if="snap?.failed" class="lc-snap-failed">画面抓取失败</span>
             <span v-else class="lc-snap-loading">正在抓取画面…</span>
             <el-button v-if="snap?.failed" size="small" plain @click.stop="$emit('snap')">重试</el-button>
@@ -36,7 +43,7 @@
         </template>
       </RotatableMedia>
 
-      <span class="lc-badge live">LIVE</span>
+      <span v-if="!selectable" class="lc-badge live">LIVE</span>
       <span v-if="recording" class="lc-badge rec">
         <i class="rec-dot"></i>REC
       </span>
@@ -46,7 +53,7 @@
           v-if="!snap?.loading"
           size="small"
           circle
-          :title="snap?.dataUrl ? '刷新画面' : '抓取画面'"
+          title="抓取最新快照"
           @click="$emit('snap')"
         >
           <el-icon><Camera /></el-icon>
@@ -55,7 +62,7 @@
     </div>
 
     <div class="lc-footer">
-      <span class="lc-name" :title="displayName" @click="$emit('fullscreen')">
+      <span class="lc-name" :title="displayName" @click="selectable ? $emit('select') : $emit('fullscreen')">
         {{ displayName }}
       </span>
       <span class="lc-stats">
@@ -117,8 +124,10 @@ const props = defineProps({
   rotation: { type: Number, default: 0 },     // 0|90|180|270
   autoPlay: { type: Boolean, default: false }, // 自动播放开启时禁用单卡播放按钮
   deviceNames: { type: Object, default: () => ({}) },
+  selectable: { type: Boolean, default: false },
+  selected: { type: Boolean, default: false },
 });
-defineEmits(['toggle-play', 'fullscreen', 'toggle-record', 'snap', 'download-snap', 'record-files', 'rotate']);
+defineEmits(['toggle-play', 'fullscreen', 'toggle-record', 'snap', 'download-snap', 'record-files', 'rotate', 'select']);
 
 const fmtBandwidth = (bps) => formatBandwidth(bps);
 const displayName = computed(() => formatDevice(props.deviceNames?.[props.stream.name], props.stream.name));
@@ -141,6 +150,21 @@ const displayName = computed(() => formatDevice(props.deviceNames?.[props.stream
   &.recording {
     border-color: var(--fc-danger, #ff5252);
     box-shadow: 0 0 12px rgba(255, 82, 82, 0.3);
+  }
+
+  &.selected {
+    border-color: var(--fc-accent, #00d4ff);
+    box-shadow: 0 0 0 2px rgba(0, 212, 255, 0.45);
+  }
+
+  .lc-check {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    z-index: 6;
+    padding: 2px 3px;
+    background: rgba(10, 14, 39, 0.7);
+    border-radius: 4px;
   }
 
   .lc-video {

@@ -1,5 +1,16 @@
 <template>
   <div class="live-section">
+    <!-- 子视图切换：直播画面 / 录制文件 / 快照 -->
+    <div class="ls-view-switch">
+      <el-segmented
+        :model-value="subView"
+        :options="subViewOptions"
+        @update:model-value="subView = $event"
+      />
+    </div>
+
+    <!-- 直播画面 -->
+    <template v-if="subView === 'live'">
     <!-- 工具栏 -->
     <div class="ls-toolbar">
       <el-input
@@ -20,7 +31,7 @@
       <el-segmented
         :model-value="live.viewMode.value"
         :options="viewOptions"
-        @update:model-value="live.viewMode.value = $event"
+        @update:model-value="onViewModeChange"
       />
 
       <div class="ls-auto">
@@ -63,6 +74,29 @@
       >
         全部停止录制
       </el-button>
+
+      <el-button
+        v-if="isGrid"
+        size="small"
+        :type="selectMode ? 'warning' : 'default'"
+        plain
+        @click="toggleSelectMode"
+      >
+        {{ selectMode ? '退出选择' : '选择' }}
+      </el-button>
+      <el-button v-if="isList || selectMode" size="small" @click="selectAllStreams">选择全部</el-button>
+      <el-button v-if="isList || selectMode" size="small" @click="clearStreamSelection">全部取消选择</el-button>
+      <el-button
+        v-if="selectedIds.size"
+        size="small"
+        type="primary"
+        plain
+        :loading="capturingSnaps"
+        @click="onBatchCaptureSnaps"
+      >
+        <el-icon><Camera /></el-icon>抓取快照({{ selectedIds.size }})
+      </el-button>
+
       <span v-if="live.recordingCount.value" class="ls-rec-count">
         ● {{ live.recordingCount.value }} 路录制中
       </span>
@@ -93,13 +127,16 @@
         :recording="!!live.recordingMap.value[s.streamId]"
         :rotation="live.rotations.value[s.streamId] || 0"
         :auto-play="live.autoPlay.value"
+        :selectable="selectMode"
+        :selected="selectedIds.has(s.streamId)"
         @toggle-play="live.togglePlay(s)"
         @fullscreen="openFullscreen(s)"
         @toggle-record="onToggleRecord(s)"
-        @snap="live.snapShot(s)"
+        @snap="live.saveSnap(s)"
         @download-snap="live.downloadSnap(s.streamId)"
         @record-files="live.openRecordFiles(s)"
         @rotate="live.cycleRotation(s.streamId)"
+        @select="toggleSelect(s.streamId)"
       />
     </div>
 
@@ -109,7 +146,24 @@
       :data="live.filteredStreams.value"
       class="ls-table"
       @row-dblclick="openFullscreen"
+      @row-click="onListRowClick"
     >
+      <el-table-column width="60">
+        <template #header>
+          <el-checkbox
+            :model-value="allStreamsSelected"
+            :indeterminate="someStreamsSelected"
+            @change="onToggleAllStreams"
+          />
+        </template>
+        <template #default="{ row }">
+          <el-checkbox
+            :model-value="selectedIds.has(row.streamId)"
+            @click.stop
+            @update:model-value="toggleSelect(row.streamId)"
+          />
+        </template>
+      </el-table-column>
       <el-table-column label="画面" width="140">
         <template #default="{ row }">
           <img
@@ -117,9 +171,9 @@
             :src="live.snapshotMap.value[row.streamId].dataUrl"
             class="ls-thumb"
             alt=""
-            @click="live.snapShot(row.streamId)"
+            @click.stop="live.snapShot(row.streamId)"
           />
-          <div v-else class="ls-thumb ls-thumb-fallback" @click="live.snapShot(row.streamId)">
+          <div v-else class="ls-thumb ls-thumb-fallback" @click.stop="live.snapShot(row.streamId)">
             <el-icon><Camera /></el-icon>
           </div>
         </template>
@@ -146,7 +200,7 @@
           </span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="360" fixed="right" class-name="op-col">
+      <el-table-column label="操作" width="360" class-name="op-col">
         <template #default="{ row }">
           <el-button
             size="small"
@@ -154,21 +208,21 @@
             type="primary"
             :disabled="live.autoPlay.value"
             :title="live.autoPlay.value ? '自动播放已开启' : ''"
-            @click="live.togglePlay(row)"
+            @click.stop="live.togglePlay(row)"
           >
             {{ live.isPlaying(row.streamId) ? '关闭' : '播放' }}
           </el-button>
-          <el-button size="small" text @click="openFullscreen(row)">放大</el-button>
+          <el-button size="small" text @click.stop="openFullscreen(row)">放大</el-button>
           <el-button
             size="small"
             text
             :type="live.recordingMap.value[row.streamId] ? 'danger' : 'default'"
-            @click="onToggleRecord(row)"
+            @click.stop="onToggleRecord(row)"
           >
             {{ live.recordingMap.value[row.streamId] ? '停止录制' : '录制' }}
           </el-button>
-          <el-button size="small" text @click="live.snapShot(row)">抓图</el-button>
-          <el-button size="small" text @click="live.openRecordFiles(row)">文件</el-button>
+          <el-button size="small" text @click.stop="live.saveSnap(row)">抓取快照</el-button>
+          <el-button size="small" text @click.stop="live.openRecordFiles(row)">文件</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -189,7 +243,7 @@
       :recording="fsStream ? !!live.recordingMap.value[fsStream.streamId] : false"
       :rotation="fsStream ? (live.rotations.value[fsStream.streamId] || 0) : 0"
       @toggle-record="fsStream && onToggleRecord(fsStream)"
-      @snap="fsStream && live.snapShot(fsStream)"
+      @snap="fsStream && live.saveSnap(fsStream)"
       @download-snap="fsStream && live.downloadSnap(fsStream.streamId)"
       @record-files="fsStream && live.openRecordFiles(fsStream)"
       @rotate="fsStream && live.cycleRotation(fsStream.streamId)"
@@ -201,6 +255,13 @@
       :stream="recordFilesStream"
       @update:model-value="live.recordFilesVisible.value = $event"
     />
+    </template>
+
+    <!-- 录制文件聚合视图 -->
+    <LiveRecordingsView v-else-if="subView === 'recordings'" :streams="live.streams.value" />
+
+    <!-- 快照聚合视图 -->
+    <LiveSnapshotsView v-else :streams="live.streams.value" />
   </div>
 </template>
 
@@ -212,6 +273,8 @@ import { useLiveStreams } from './useLiveStreams';
 import LiveCard from './LiveCard.vue';
 import LiveFullscreenDialog from './LiveFullscreenDialog.vue';
 import LiveRecordFilesDialog from './LiveRecordFilesDialog.vue';
+import LiveRecordingsView from './LiveRecordingsView.vue';
+import LiveSnapshotsView from './LiveSnapshotsView.vue';
 import EmptyState from './EmptyState.vue';
 import { formatBandwidth, formatDevice } from './format';
 
@@ -222,12 +285,76 @@ const emit = defineEmits(['count', 'error']);
 
 const live = useLiveStreams();
 
+const subView = ref('live'); // live | recordings | snapshots
+const subViewOptions = [
+  { label: '直播画面', value: 'live' },
+  { label: '录制文件', value: 'recordings' },
+  { label: '快照', value: 'snapshots' },
+];
+
 const fmtDevice = (s) => formatDevice(live.deviceNames.value?.[s.name], s.name);
 
 const viewOptions = [
   { label: '网格', value: 'grid' },
   { label: '列表', value: 'list' },
 ];
+
+// ---------- 批量抓取快照（多选画面） ----------
+const selectMode = ref(false);
+const selectedIds = ref(new Set()); // streamId
+const capturingSnaps = ref(false);
+
+const isGrid = computed(() => live.viewMode.value === 'grid');
+const isList = computed(() => live.viewMode.value === 'list');
+const allStreamsSelected = computed(() =>
+  live.filteredStreams.value.length > 0 && live.filteredStreams.value.every((s) => selectedIds.value.has(s.streamId)));
+const someStreamsSelected = computed(() => selectedIds.value.size > 0 && !allStreamsSelected.value);
+
+function toggleSelect(id) {
+  const s = new Set(selectedIds.value);
+  if (s.has(id)) s.delete(id); else s.add(id);
+  selectedIds.value = s;
+}
+
+function toggleSelectMode() {
+  selectMode.value = !selectMode.value;
+  if (!selectMode.value) selectedIds.value = new Set();
+}
+
+function selectAllStreams() {
+  selectedIds.value = new Set(live.filteredStreams.value.map((s) => s.streamId));
+}
+
+function clearStreamSelection() {
+  selectedIds.value = new Set();
+}
+
+function onToggleAllStreams(v) {
+  if (v) selectAllStreams(); else clearStreamSelection();
+}
+
+function onViewModeChange(v) {
+  live.viewMode.value = v;
+  selectMode.value = false;
+  selectedIds.value = new Set();
+}
+
+function onListRowClick(row) {
+  toggleSelect(row.streamId);
+}
+
+async function onBatchCaptureSnaps() {
+  const targets = live.streams.value.filter((s) => selectedIds.value.has(s.streamId));
+  if (!targets.length) return;
+  capturingSnaps.value = true;
+  try {
+    await live.saveSnaps(targets);
+  } finally {
+    capturingSnaps.value = false;
+  }
+  selectMode.value = false;
+  selectedIds.value = new Set();
+}
 
 // ---------- 标签页可见性 → 快照自动预览启停；切走时停止播放（省流/省 CPU） ----------
 watch(() => props.active, (v) => {
@@ -323,15 +450,21 @@ const fmtBandwidth = (bps) => formatBandwidth(bps);
   gap: 14px;
 }
 
+.ls-view-switch {
+  display: flex;
+  align-items: center;
+}
+
 .ls-toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
 }
 
-.ls-search { width: 220px; }
-.ls-sort { width: 120px; }
+.ls-search { width: 150px; flex-shrink: 0; }
+.ls-sort { width: 110px; flex-shrink: 0; }
 
 .ls-auto {
   display: inline-flex;

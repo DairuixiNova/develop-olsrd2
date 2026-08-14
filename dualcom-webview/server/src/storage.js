@@ -13,7 +13,7 @@ const path = require('path');
 const crypto = require('crypto');
 const config = require('./config');
 
-const ALLOWED_KINDS = new Set(['images', 'videos']);
+const ALLOWED_KINDS = new Set(['images', 'videos', 'snapshots']);
 
 function randomHex(bytes = 3) {
   return crypto.randomBytes(bytes).toString('hex');

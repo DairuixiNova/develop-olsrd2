@@ -24,7 +24,9 @@ export function useLiveStreams() {
 
   const search = ref('');
   const sortBy = ref('name');      // name | viewers | bandwidth
-  const viewMode = ref('grid');    // grid | list
+  const VIEW_MODE_KEY = 'dualcom-live-streams-view';
+  const viewMode = ref((typeof localStorage !== 'undefined' && localStorage.getItem(VIEW_MODE_KEY)) || 'grid'); // grid | list
+  watch(viewMode, (v) => { try { localStorage.setItem(VIEW_MODE_KEY, v); } catch (_) { /* ignore */ } });
   const autoPreview = ref(false);  // 周期自动刷新画面（默认首帧仍会抓一次）
   const autoPlay = ref(false);     // 获取到流即自动播放（默认关：多路解码占用客户端资源）
 
@@ -358,6 +360,54 @@ export function useLiveStreams() {
     a.remove();
   }
 
+  /** 抽帧 + 上传持久化（不弹提示，返回是否成功） */
+  async function captureAndUpload(stream) {
+    const dataUrl = await snapShot(stream);
+    if (!dataUrl) return false;
+    await api.liveSnapshotUpload(stream.streamId, dataUrl);
+    return true;
+  }
+
+  /** 单流手动抓图并持久化（抽帧 → 上传 → 缓存到 snapshotMap） */
+  async function saveSnap(stream) {
+    if (!stream) return null;
+    try {
+      const ok = await captureAndUpload(stream);
+      if (!ok) {
+        ElMessage.warning('抓图失败，请确认该流可播放');
+        return null;
+      }
+      ElMessage.success(`已保存「${stream.name || stream.streamId}」快照`);
+      return snapshotMap.value[stream.streamId]?.dataUrl || null;
+    } catch (e) {
+      ElMessage.error(e.response?.data?.error || e.message || '快照保存失败');
+      return null;
+    }
+  }
+
+  /** 批量抓图并持久化（顺序执行，避免并发抽帧/上传），返回 {done, failed} */
+  async function saveSnaps(streams) {
+    const targets = streams || [];
+    let done = 0;
+    let failed = 0;
+    for (const s of targets) {
+      try {
+        if (await captureAndUpload(s)) done++;
+        else failed++;
+      } catch (e) {
+        failed++;
+      }
+      await new Promise((r) => setTimeout(r, 200)); // 节流，避免抽帧/上传突发
+    }
+    if (!done && !failed) {
+      ElMessage.info('没有可抓取的画面');
+      return { done, failed };
+    }
+    const msg = failed ? `已保存 ${done} 张快照，${failed} 路失败` : `已保存 ${done} 张快照`;
+    (failed ? ElMessage.warning : ElMessage.success)(msg);
+    return { done, failed };
+  }
+
   // ---------- 播放 ----------
   function togglePlay(stream) {
     playingId.value = playingId.value === stream.streamId ? null : stream.streamId;
@@ -442,7 +492,7 @@ export function useLiveStreams() {
     snapshotMap, recordingMap, liveCount, rotations, recordingCount,
     recordFilesStreamId, recordFilesVisible,
     fetchLive, startPoll, stopPoll,
-    snapShot, setVisibleIds, downloadSnap,
+    snapShot, setVisibleIds, downloadSnap, saveSnap, saveSnaps,
     toggleRecord, checkRecording, recordAll, stopAllRecords,
     togglePlay, isPlaying, cycleRotation, openRecordFiles, closeRecordFiles,
     setActiveState,

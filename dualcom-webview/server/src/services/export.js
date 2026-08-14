@@ -1,7 +1,7 @@
 /**
  * 素材导出服务：流式 ZIP 打包（archiver）
  *
- * 嵌入式性能红线：
+ * 支持 kind: 'images' | 'videos' | 'snapshots'
  *  - 直接 pipe 到响应，零临时文件、零全量内存缓冲
  *  - 单类型同一时刻仅允许一个导出任务（内存标志位互斥）
  *  - 数量/总大小限额，防止板载 CPU/IO 被单次导出打满
@@ -14,9 +14,12 @@ const storage = require('../storage');
 const LIMITS = {
   images: { maxCount: 300, maxTotalBytes: 1.5 * 1024 * 1024 * 1024 }, // 300 张 / 1.5GB
   videos: { maxCount: 20, maxTotalBytes: 2 * 1024 * 1024 * 1024 },    // 20 条 / 2GB
+  snapshots: { maxCount: 200, maxTotalBytes: 512 * 1024 * 1024 },     // 200 张 / 512MB
 };
 
-const exporting = { images: false, videos: false };
+const exporting = { images: false, videos: false, snapshots: false };
+
+const LABELS = { images: '照片', videos: '录像', snapshots: '快照' };
 
 /** 清洗 ZIP 条目名：去路径分隔与非法字符、限长（保留扩展名） */
 function sanitizeEntryName(name) {
@@ -27,36 +30,66 @@ function sanitizeEntryName(name) {
   return base + ext;
 }
 
+function getRowsByIds(kind, ids) {
+  if (kind === 'images') return db.getImagesByIds(ids);
+  if (kind === 'videos') return db.getVideosByIds(ids);
+  return db.getLiveSnapshotsByIds(ids);
+}
+
+function listRows(kind, f) {
+  if (kind === 'images' || kind === 'videos') {
+    const listFn = kind === 'images' ? db.listImages : db.listVideos;
+    return listFn({
+      page: 1,
+      pageSize: Math.min(LIMITS[kind].maxCount + 1, 500),
+      sort: f.sort,
+      order: f.order,
+      keyword: f.keyword,
+      deviceId: f.deviceId,
+      tagIds: f.tagIds,
+      dateFrom: Number(f.dateFrom) || undefined,
+      dateTo: Number(f.dateTo) || undefined,
+    });
+  }
+  return db.listLiveSnapshots({
+    page: 1,
+    pageSize: Math.min(LIMITS[kind].maxCount + 1, 500),
+    sort: f.sort,
+    order: f.order,
+    streamId: f.streamId,
+    dateFrom: Number(f.dateFrom) || undefined,
+    dateTo: Number(f.dateTo) || undefined,
+  });
+}
+
+/** ZIP 条目名（快照无 original_filename，用 stream_id + 抓取时间命名） */
+function entryName(kind, row) {
+  if (kind !== 'snapshots') return sanitizeEntryName(row.original_filename);
+  const d = new Date(row.captured_at || Date.now());
+  const pad = (n) => String(n).padStart(2, '0');
+  const ts = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  return sanitizeEntryName(`${row.stream_id || 'snap'}_${ts}.jpg`);
+}
+
 /** 解析导出请求 → { rows, total }；超限/空结果抛带 HTTP 状态码的错误 */
 function resolveRows(kind, body) {
   const limit = LIMITS[kind];
   const { ids, filters } = body || {};
 
-  if (Array.isArray(ids) && ids.length) {
+  if (Array.isArray(ids)) {
+    if (!ids.length) throw httpError(400, '没有可导出的内容');
     const clean = db.sanitizeIdList(ids);
     if (!clean.length) throw httpError(400, '没有可导出的内容');
     if (clean.length > limit.maxCount) {
-      throw httpError(400, `${kind === 'images' ? '照片' : '录像'}单次最多导出 ${limit.maxCount} 个，请分批导出`);
+      throw httpError(400, `${LABELS[kind]}单次最多导出 ${limit.maxCount} 个，请分批导出`);
     }
-    const rows = kind === 'images' ? db.getImagesByIds(clean) : db.getVideosByIds(clean);
+    const rows = getRowsByIds(kind, clean);
     if (!rows.length) throw httpError(404, '所选素材不存在或已被删除');
     return { rows, total: rows.length };
   }
 
-  // 按筛选条件导出（"导出当前筛选结果全部"）
   const f = filters || {};
-  const listFn = kind === 'images' ? db.listImages : db.listVideos;
-  const result = listFn({
-    page: 1,
-    pageSize: Math.min(limit.maxCount + 1, 500),
-    sort: f.sort,
-    order: f.order,
-    keyword: f.keyword,
-    deviceId: f.deviceId,
-    tagIds: f.tagIds,
-    dateFrom: Number(f.dateFrom) || undefined,
-    dateTo: Number(f.dateTo) || undefined,
-  });
+  const result = listRows(kind, f);
   if (result.total === 0) throw httpError(400, '当前筛选条件下没有可导出的内容');
   if (result.total > limit.maxCount) {
     throw httpError(400, `当前筛选命中 ${result.total} 个，单次最多导出 ${limit.maxCount} 个，请缩小范围或分批导出`);
@@ -76,8 +109,9 @@ function httpError(status, message) {
  */
 function streamExport(kind, req, res) {
   const limit = LIMITS[kind];
-  const label = kind === 'images' ? '照片' : '录像';
+  const label = LABELS[kind];
 
+  if (!limit) return res.status(400).json({ success: false, error: '未知导出类型' });
   if (exporting[kind]) {
     return res.status(429).json({ success: false, error: '已有导出任务进行中，请等待完成后再试' });
   }
@@ -89,7 +123,6 @@ function streamExport(kind, req, res) {
     return res.status(e.status || 500).json({ success: false, error: e.message });
   }
 
-  // 总大小校验
   const totalBytes = rows.reduce((s, r) => s + (r.size || 0), 0);
   if (totalBytes > limit.maxTotalBytes) {
     const gb = (limit.maxTotalBytes / 1024 / 1024 / 1024).toFixed(1);
@@ -111,7 +144,6 @@ function streamExport(kind, req, res) {
   archive.on('warning', (err) => console.warn(`[export] ${kind} 打包警告:`, err.message));
   archive.on('error', (err) => {
     console.error(`[export] ${kind} 打包失败:`, err.message);
-    // 响应头已发出，只能中断连接
     res.destroy();
   });
   res.on('close', () => {
@@ -124,7 +156,7 @@ function streamExport(kind, req, res) {
   for (const row of rows) {
     const abs = storage.absPath(row.stored_filename);
     if (!abs) continue;
-    let name = sanitizeEntryName(row.original_filename);
+    let name = entryName(kind, row);
     const n = usedNames.get(name) || 0;
     usedNames.set(name, n + 1);
     if (n > 0) {

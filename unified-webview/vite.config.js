@@ -115,6 +115,10 @@ export default defineConfig({
         target: "http://127.0.0.1:8092",
         changeOrigin: true
       },
+      "/api/v1/live-snapshots": {
+        target: "http://127.0.0.1:8091",
+        changeOrigin: true
+      },
       "/api/v1/stats": {
         target: "http://127.0.0.1:8091",
         changeOrigin: true
