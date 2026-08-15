@@ -6,6 +6,7 @@ const fs = require('fs');
 const streamRoutes = require('./routes/stream');
 const liveStreamRoutes = require('./routes/liveStreams');
 const liveRecordingsRoutes = require('./routes/liveRecordings');
+const liveRecordWatchdog = require('./services/liveRecordWatchdog');
 const serverRoutes = require('./routes/server');
 const recordingRoutes = require('./routes/recording');
 const recordingCleanup = require('./services/recordingCleanup');
@@ -105,6 +106,9 @@ app.listen(PORT, async () => {
 
   // 启动录像清理守护进程
   recordingCleanup.startDaemon();
+
+  // 启动现场直播录制看门狗（对齐 ZLM 缓存录制与"自动录制"开关，防止缓存分片堆积）
+  liveRecordWatchdog.start();
 
   // 设置摄像头传感器依赖
   cameraSensorCleaner.setStore(cameraSensorStore);

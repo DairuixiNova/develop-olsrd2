@@ -16,11 +16,13 @@
         max-height="100%"
       >
         <VideoPlayer
+          :key="playerKey"
           :url="stream.hlsUrl"
           :flv-url="stream.flvUrl"
           :webrtc-url="stream.webrtcUrl"
           :name="stream.name"
           :autoplay="true"
+          :auto-refresh-sec="autoRefreshSec"
           fit="contain"
         />
       </RotatableMedia>
@@ -56,6 +58,14 @@
         <el-button
           size="small"
           plain
+          title="刷新画面（重新建立播放连接，消除累积延迟）"
+          @click="$emit('refresh')"
+        >
+          <el-icon><Refresh /></el-icon>刷新画面
+        </el-button>
+        <el-button
+          size="small"
+          plain
           :title="rotation ? `当前旋转 ${rotation}°，点击旋转画面` : '旋转画面'"
           @click="$emit('rotate')"
         >
@@ -74,7 +84,7 @@
 
 <script setup>
 import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
-import { FullScreen, Camera, Download, VideoCamera, FolderOpened, RefreshRight } from '@element-plus/icons-vue';
+import { FullScreen, Camera, Download, VideoCamera, FolderOpened, RefreshRight, Refresh } from '@element-plus/icons-vue';
 import VideoPlayer from '../../../../broadband-webview/web/src/components/VideoPlayer.vue';
 import RotatableMedia from './RotatableMedia.vue';
 import { formatBandwidth, formatDevice } from './format';
@@ -85,8 +95,10 @@ const props = defineProps({
   recording: { type: Boolean, default: false },
   rotation: { type: Number, default: 0 },
   deviceNames: { type: Object, default: () => ({}) },
+  playerKey: { type: Number, default: 0 },     // 变化即重挂 VideoPlayer（刷新画面）
+  autoRefreshSec: { type: Number, default: 0 }, // 播放中周期自动重连（秒，0=关闭）
 });
-defineEmits(['update:modelValue', 'toggle-record', 'snap', 'download-snap', 'record-files', 'rotate']);
+defineEmits(['update:modelValue', 'toggle-record', 'snap', 'download-snap', 'record-files', 'rotate', 'refresh']);
 
 const stageRef = ref(null);
 const isFs = ref(false);

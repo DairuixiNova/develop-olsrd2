@@ -34,7 +34,10 @@ const props = defineProps({
   name: { type: String, default: '' },
   autoplay: { type: Boolean, default: false },
   // 画面填充方式：cover 铺满裁切（宽带大屏默认）/ contain 完整显示（竖屏直播等）
-  fit: { type: String, default: 'cover' }
+  fit: { type: String, default: 'cover' },
+  // 自动周期重连（秒）：>0 时播放中每 N 秒静默重建会话，消除长时间观看累积的延迟。
+  // 默认 0 = 关闭（宽带页不受影响）；现场直播页传 600。
+  autoRefreshSec: { type: Number, default: 0 }
 });
 
 const emit = defineEmits(['status-change']);
@@ -53,15 +56,82 @@ let flvPlayer = null;
 let webrtcPlayer = null;
 let countdownInterval = null; // interval for dynamic countdown display
 let lagCheckInterval = null;  // interval for live stream lag detection
+let autoRefreshTimer = null;  // timer for periodic auto reconnect (autoRefreshSec)
 let loadedMetadataHandler = null;
 let attemptId = 0;           // monotonic attempt counter to discard stale handlers
 let isDestroying = false;    // prevents onVideoError from interfering with destroy
+let protocolIdx = 0;         // 当前协议在 protocolList 中的下标（webrtc→flv→hls→direct）
+let protocolStartTs = 0;     // 首协议开始时间戳（协议降级链总超时保护）
+const lagSec = ref(0);       // 当前播放延迟（秒，仅 FLV 可测；WebRTC/HLS 恒为 0）
+const protoName = ref('');   // 当前使用协议：webrtc | flv | hls | direct（诊断用）
 
-function initPlayer(isRetry = false) {
+/**
+ * 可用协议降级链：WebRTC（最低延迟）→ HTTP-FLV → HLS → 直连。
+ * 与 initPlayer 的选择顺序一致；失败耗尽后按此顺序降级（advanceProtocol）。
+ */
+function getProtocolList() {
+  const list = [];
+  if (props.webrtcUrl && typeof ZLMRTCClient !== 'undefined') list.push('webrtc');
+  if (props.flvUrl && flvjs.isSupported()) list.push('flv');
+  if (props.url.includes('.m3u8')) list.push('hls');
+  if (props.url && !props.url.includes('.m3u8')) list.push('direct');
+  return list;
+}
+
+/**
+ * 当前协议重试耗尽 → 降级到下一协议并立即重建。
+ * 返回 true 表示已降级（调用方应直接 return，不再走自身的终止 UI）；
+ * 返回 false 表示无可降级（或总超时保护触发），调用方按原逻辑终止。
+ */
+function advanceProtocol() {
+  const list = getProtocolList();
+  // 总超时保护：整个降级链累计超过 60s 仍失败则停止，避免无限换协议
+  if (protocolStartTs && Date.now() - protocolStartTs > 60000) return false;
+  if (protocolIdx + 1 < list.length) {
+    protocolIdx += 1;
+    retryCount.value = 0;
+    console.log('[VideoPlayer] 降级到协议:', list[protocolIdx]);
+    initPlayer(true);
+    return true;
+  }
+  protocolIdx = 0;
+  return false;
+}
+
+function clearAutoRefresh() {
+  if (autoRefreshTimer) {
+    clearTimeout(autoRefreshTimer);
+    autoRefreshTimer = null;
+  }
+}
+
+/** 按 autoRefreshSec 安排周期静默重连（消除长时间观看累积的延迟） */
+function scheduleAutoRefresh(myAttempt) {
+  clearAutoRefresh();
+  const sec = props.autoRefreshSec;
+  if (!sec || sec <= 0) return;
+  autoRefreshTimer = setTimeout(() => {
+    if (attemptId !== myAttempt) return;
+    console.log('[VideoPlayer] 自动周期重连（', sec, 's）以消除累积延迟');
+    initPlayer(false, true);
+  }, sec * 1000);
+}
+
+/** 保持当前协议重建会话（不清空错误 UI，供自动重连/追帧失败兜底使用） */
+function reconnect() {
+  initPlayer(false, true);
+}
+
+function initPlayer(isRetry = false, keepProtocol = false) {
   // Increment attemptId: handlers with stale attemptId are discarded
   const myAttempt = ++attemptId;
 
   if (!isRetry) {
+    if (!keepProtocol) {
+      // 全新会话：回到协议链起点，并重置降级总超时
+      protocolIdx = 0;
+      protocolStartTs = Date.now();
+    }
     errorMsg.value = '';
     retryMessage.value = '';
     retryCount.value = 0;
@@ -78,21 +148,33 @@ function initPlayer(isRetry = false) {
 
   destroyPlayer();
 
+  const list = getProtocolList();
+  if (!list.length) {
+    errorMsg.value = '没有可用的播放协议';
+    status.value = 'error';
+    return;
+  }
+  if (protocolIdx >= list.length) protocolIdx = 0;
+  const proto = list[protocolIdx];
+  protoName.value = proto;
+  lagSec.value = 0;
+
   console.log('[VideoPlayer] initPlayer', {
     url: props.url,
     flvUrl: props.flvUrl,
+    protocol: proto,
     flvSupported: flvjs.isSupported(),
     attempt: myAttempt
   });
 
-  // 优先使用 WebRTC（最低延迟），不支持时降级到 HTTP-FLV / HLS
-  if (props.webrtcUrl && typeof ZLMRTCClient !== 'undefined') {
+  // 优先使用 WebRTC（最低延迟），不支持时降级到 HTTP-FLV / HLS（失败耗尽后经 advanceProtocol 切换）
+  if (proto === 'webrtc') {
     console.log('[VideoPlayer] Using WebRTC player');
     initWebrtcPlayer(myAttempt);
-  } else if (props.flvUrl && flvjs.isSupported()) {
+  } else if (proto === 'flv') {
     console.log('[VideoPlayer] Using FLV player');
     initFlvPlayer(myAttempt);
-  } else if (props.url.includes('.m3u8')) {
+  } else if (proto === 'hls') {
     console.log('[VideoPlayer] Using HLS player');
     initHlsPlayer(myAttempt);
   } else {
@@ -112,6 +194,8 @@ function initPlayer(isRetry = false) {
     };
     videoRef.value.addEventListener('loadedmetadata', loadedMetadataHandler);
   }
+
+  scheduleAutoRefresh(myAttempt);
 }
 
 function initFlvPlayer(myAttempt) {
@@ -124,17 +208,17 @@ function initFlvPlayer(myAttempt) {
 
   flvPlayer = flvjs.createPlayer({
     type: 'flv',
-    url: props.flvUrl
+    url: props.flvUrl,
+    isLive: true // 关键：声明直播流，flv.js 按直播分支处理 stash/缓冲策略（此前缺省为 VOD）
   }, {
     enableWorker: false,
-    enableStashBuffer: true,
+    enableStashBuffer: false, // 直播流不需要点播 stash 缓冲（stash 会延迟首帧且无益）
     stashInitialSize: 128,
     autoCleanupSourceBuffer: true,
-    autoCleanupMaxBackwardDuration: 2,
-    autoCleanupMinBackwardDuration: 1,
-    liveBufferLatencyChasing: true,
-    liveBufferLatencyMaxLatency: 1.0,
-    liveBufferLatencyMinRemain: 0.5
+    autoCleanupMaxBackwardDuration: 0.8,
+    autoCleanupMinBackwardDuration: 0.4
+    // 注意：flv.js 1.6.2 不支持 liveBufferLatencyChasing/liveBufferLatencyMaxLatency
+    // 等配置键（传了也无效），直播边缘追帧由下方 lagCheckInterval 实现
   });
 
   flvPlayer.attachMediaElement(videoRef.value);
@@ -166,6 +250,8 @@ function initFlvPlayer(myAttempt) {
       // Don't emit status-change during retry, otherwise parent will destroy VideoPlayer
     } else {
       retryMessage.value = '';
+      // 重试耗尽：降级到下一协议（FLV→HLS→direct），无下一协议才终止
+      if (advanceProtocol()) return;
       errorMsg.value = 'FLV 播放错误: ' + (err.message || JSON.stringify(err)) + ' (重试次数已用完)';
       retryCount.value = 0;
       reconnecting.value = false;
@@ -240,24 +326,40 @@ function initFlvPlayer(myAttempt) {
   console.log('[VideoPlayer] Calling flvPlayer.load()');
   flvPlayer.load();
 
-  // 定期检查并修正直播延迟
+  // 定期检查并修正直播延迟：先无缝跳直播边缘，连续追帧失败（seek 失效/append 排队）才重建播放器
   clearLagCheck();
+  let chaseCount = 0;
   lagCheckInterval = setInterval(() => {
-    if (videoRef.value && playing.value && flvPlayer) {
-      const buffered = videoRef.value.buffered;
-      if (buffered.length > 0) {
-        const bufferEnd = buffered.end(buffered.length - 1);
-        const videoTime = videoRef.value.currentTime;
-        const lag = bufferEnd - videoTime;
-        if (lag > 3) {
-          console.log('[VideoPlayer] Stream lag detected:', lag.toFixed(1), 's, reinitializing...');
-          clearLagCheck();
-          destroyPlayer();
-          initPlayer();
-        }
-      }
+    if (attemptId !== myAttempt) return;
+    const video = videoRef.value;
+    if (!video || !flvPlayer || !playing.value) return;
+    const buffered = video.buffered;
+    if (!buffered || buffered.length === 0) return;
+    const bufferEnd = buffered.end(buffered.length - 1);
+    const lag = bufferEnd - video.currentTime;
+    lagSec.value = lag;
+    if (lag > 2) {
+      console.log('[VideoPlayer] Stream lag detected:', lag.toFixed(1), 's, chasing live edge...');
+      try { video.currentTime = bufferEnd - 0.4; } catch (_) { /* ignore */ }
+      chaseCount += 1;
+    } else if (lag <= 1) {
+      chaseCount = 0; // 追帧成功，计数衰减
     }
-  }, 15000);
+    // 连续两次追帧后仍严重落后（如 SourceBuffer append 排队导致 seek 无效）→ 重建
+    if (chaseCount >= 2) {
+      const remain = video.buffered.length
+        ? (video.buffered.end(video.buffered.length - 1) - video.currentTime)
+        : 0;
+      if (remain > 3) {
+        console.log('[VideoPlayer] Lag chase failed (remain', remain.toFixed(1), 's), reinitializing...');
+        clearLagCheck();
+        destroyPlayer();
+        initPlayer(false, true); // 保持当前协议重建
+        return;
+      }
+      chaseCount = 0;
+    }
+  }, 3000);
 }
 
 // Dynamic countdown: updates errorMsg every second, then calls initPlayer(true)
@@ -385,6 +487,8 @@ function initHlsPlayer(myAttempt) {
               retryCount.value++;
               startCountdown(delay, myAttempt, currentAttempt);
             } else {
+              // 重试耗尽：降级链末尾（无下一协议时 advanceProtocol 返回 false，走原终止逻辑）
+              if (advanceProtocol()) break;
               errorMsg.value = 'HLS 播放错误: ' + (data.details || '未知错误') + ' (重试次数已用完)';
               retryCount.value = 0;
             }
@@ -580,6 +684,8 @@ function handleWebrtcError(reason, myAttempt) {
     startCountdown(delay, myAttempt, currentAttempt);
   } else {
     retryMessage.value = '';
+    // WebRTC 重试耗尽：降级到 FLV/HLS（如 UDP 受限、老浏览器等场景），无下一协议才终止
+    if (advanceProtocol()) return;
     errorMsg.value = `${reason} (重试次数已用完)`;
     retryCount.value = 0;
     reconnecting.value = false;
@@ -608,6 +714,8 @@ function destroyPlayer() {
   isDestroying = true;
   clearCountdown();
   clearLagCheck();
+  clearAutoRefresh();
+  lagSec.value = 0;
 
   // 先重置 video 元素状态
   if (videoRef.value) {
@@ -639,6 +747,8 @@ function destroyPlayer() {
 
 function retry() {
   retryCount.value = 0;
+  protocolIdx = 0;          // 手动重试回到协议链起点（优先 WebRTC）
+  protocolStartTs = Date.now();
   initPlayer();
 }
 
@@ -707,6 +817,11 @@ watch(() => props.url, () => {
   initPlayer();
 });
 
+watch(() => props.autoRefreshSec, () => {
+  if (document.hidden) return;
+  scheduleAutoRefresh(attemptId);
+});
+
 let pageHidden = false;
 
 function onVisibilityChange() {
@@ -715,9 +830,20 @@ function onVisibilityChange() {
     // 页面隐藏时暂停所有定时器，避免 Chrome 任务栏标红告警
     clearCountdown();
     clearLagCheck();
-  } else if (playing.value && !flvPlayer && !hls) {
+    clearAutoRefresh();
+  } else if (flvPlayer || hls) {
+    // FLV/HLS：页面重新可见时重建，清除隐藏期间累积的缓冲延迟（与 onActivated 同策略）
+    if (videoRef.value && playing.value) {
+      console.log('[VideoPlayer] onVisible: reinit for low latency');
+      destroyPlayer();
+      initPlayer(false, true);
+    } else {
+      scheduleAutoRefresh(attemptId);
+    }
+  } else {
     // WebRTC：恢复播放（连接一直活着）
-    if (webrtcPlayer && videoRef.value) {
+    scheduleAutoRefresh(attemptId);
+    if (playing.value && webrtcPlayer && videoRef.value) {
       videoRef.value.play().catch(() => {});
     }
   }
@@ -745,6 +871,7 @@ onActivated(() => {
     if (alive) {
       console.log('[VideoPlayer] onActivated: WebRTC alive, resuming');
       if (videoRef.value) videoRef.value.play().catch(() => {});
+      scheduleAutoRefresh(attemptId);
       return;
     }
     console.log('[VideoPlayer] onActivated: WebRTC dead, reinit');
@@ -758,7 +885,7 @@ onActivated(() => {
     if (videoRef.value && playing.value) {
       console.log('[VideoPlayer] onActivated: reinit for low latency');
       destroyPlayer();
-      initPlayer();
+      initPlayer(false, true);
     }
     return;
   }
@@ -767,7 +894,7 @@ onActivated(() => {
   initPlayer();
 });
 
-defineExpose({ play, pause, retry, status, isConnecting, reconnecting, videoEl: videoRef });
+defineExpose({ play, pause, retry, reconnect, status, isConnecting, reconnecting, lagSec, protoName, videoEl: videoRef });
 </script>
 
 <style scoped lang="scss">

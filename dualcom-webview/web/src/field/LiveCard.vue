@@ -20,11 +20,13 @@
       >
         <VideoPlayer
           v-if="playing"
+          :key="playerKey"
           :url="stream.hlsUrl"
           :flv-url="stream.flvUrl"
           :webrtc-url="stream.webrtcUrl"
           :name="stream.name"
           :autoplay="true"
+          :auto-refresh-sec="autoRefreshSec"
           fit="contain"
         />
         <template v-else>
@@ -67,7 +69,9 @@
       </span>
       <span class="lc-stats">
         <span>👁 {{ stream.readerCount || 0 }}</span>
-        <span>{{ fmtBandwidth(stream.bandwidth) }} Mbps</span>
+        <span :title="`近 1 分钟平均码率（瞬时 ${fmtBandwidth(stream.bandwidth)} Mbps）`">
+          {{ fmtBandwidth(stream.avgBandwidth || stream.bandwidth) }} Mbps
+        </span>
       </span>
       <div class="lc-actions">
         <el-button
@@ -80,6 +84,14 @@
         </el-button>
         <el-button size="small" title="查看本流录制文件" @click="$emit('record-files')">
           <el-icon><FolderOpened /></el-icon>
+        </el-button>
+        <el-button
+          size="small"
+          :disabled="!playing"
+          :title="playing ? '刷新画面（重新建立播放连接，消除累积延迟）' : '开始播放后可刷新画面'"
+          @click="$emit('refresh')"
+        >
+          <el-icon><Refresh /></el-icon>
         </el-button>
         <el-button
           size="small"
@@ -111,7 +123,7 @@
 
 <script setup>
 import { computed } from 'vue';
-import { Camera, Download, FullScreen, VideoCamera, FolderOpened, RefreshRight } from '@element-plus/icons-vue';
+import { Camera, Download, FullScreen, VideoCamera, FolderOpened, RefreshRight, Refresh } from '@element-plus/icons-vue';
 import VideoPlayer from '../../../../broadband-webview/web/src/components/VideoPlayer.vue';
 import RotatableMedia from './RotatableMedia.vue';
 import { formatBandwidth, formatDevice } from './format';
@@ -126,8 +138,10 @@ const props = defineProps({
   deviceNames: { type: Object, default: () => ({}) },
   selectable: { type: Boolean, default: false },
   selected: { type: Boolean, default: false },
+  playerKey: { type: Number, default: 0 },     // 变化即重挂 VideoPlayer（刷新画面）
+  autoRefreshSec: { type: Number, default: 0 }, // 播放中周期自动重连（秒，0=关闭）
 });
-defineEmits(['toggle-play', 'fullscreen', 'toggle-record', 'snap', 'download-snap', 'record-files', 'rotate', 'select']);
+defineEmits(['toggle-play', 'fullscreen', 'toggle-record', 'snap', 'download-snap', 'record-files', 'rotate', 'select', 'refresh']);
 
 const fmtBandwidth = (bps) => formatBandwidth(bps);
 const displayName = computed(() => formatDevice(props.deviceNames?.[props.stream.name], props.stream.name));
@@ -289,6 +303,8 @@ const displayName = computed(() => formatDevice(props.deviceNames?.[props.stream
     .lc-actions {
       display: flex;
       gap: 4px;
+      flex-wrap: wrap;            // 按钮较多时换行显示，避免横向溢出导致"播放"按钮被截断
+      justify-content: flex-end;
     }
   }
 }

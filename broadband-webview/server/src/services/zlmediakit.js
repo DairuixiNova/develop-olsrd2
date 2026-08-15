@@ -206,32 +206,38 @@ class ZLMediaKitService {
     }, 20000);
   }
 
-  /** 开始 MP4 录制（type=1），返回 ZLM 原始 JSON */
-  startRecordStream(streamId) {
+  /**
+   * 开始 MP4 录制（type=1），返回 ZLM 原始 JSON
+   * @param {string} app - 录制 app（决定落盘目录 www/record/<app>/<stream>）。
+   *   缺省 'live'（宽带录像管理页用）；现场直播页显式录制传 'dc_record'，
+   *   与 ZLM 的全局 MP4 缓存录制（app=live，enable_mp4=1 自动录所有推流）解耦，
+   *   否则 isRecording 恒为 true，前端 REC 徽标永远亮着。
+   */
+  startRecordStream(streamId, app = 'live') {
     return this.requestRawJson('get', '/index/api/startRecord', {
       type: 1,
       vhost: '__defaultVhost__',
-      app: 'live',
+      app,
       stream: streamId
     });
   }
 
   /** 停止录制，返回 ZLM 原始 JSON */
-  stopRecordStream(streamId) {
+  stopRecordStream(streamId, app = 'live') {
     return this.requestRawJson('get', '/index/api/stopRecord', {
       type: 1,
       vhost: '__defaultVhost__',
-      app: 'live',
+      app,
       stream: streamId
     });
   }
 
   /** 查询录制状态，返回 ZLM 原始 JSON（{code, status}） */
-  isRecordStream(streamId) {
+  isRecordStream(streamId, app = 'live') {
     return this.requestRawJson('get', '/index/api/isRecording', {
       type: 1,
       vhost: '__defaultVhost__',
-      app: 'live',
+      app,
       stream: streamId
     });
   }
@@ -239,11 +245,12 @@ class ZLMediaKitService {
   /** 获取流的历史录制文件列表（getMp4RecordFile），返回 ZLM 原始 JSON
    *  @param {string} streamId
    *  @param {string|null} [period] - 录像日期（如 "2026-08-14"）；不传时 ZLM 仅返回日期目录列表
+   *  @param {string} [app] - 录制 app（'live' | 'dc_record'）
    */
-  getMp4RecordFiles(streamId, period = null) {
+  getMp4RecordFiles(streamId, period = null, app = 'live') {
     const params = {
       vhost: '__defaultVhost__',
-      app: 'live',
+      app,
       stream: streamId
     };
     if (period) params.period = period;
