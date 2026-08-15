@@ -303,16 +303,17 @@ router.post('/hook', async (req, res) => {
 
     log(`收到录像Hook: ${JSON.stringify(hookData)}`);
 
-    // 立即返回成功，让 ZLMediaKit 知道我们收到了通知
-    res.json({ success: true });
+    // 立即返回 code:0，让 ZLMediaKit 知道我们收到了通知
+    // （此前返回 {success:true} 无 code 字段，ZLM 日志一直告警 "code not int"）
+    res.json({ code: 0, msg: 'success' });
 
     // 异步处理文件移动
     await recordingService.handleRecordMp4Hook(hookData);
 
   } catch (error) {
     log(`处理录像Hook失败: ${error.message}`, 'ERROR');
-    // 即使处理失败也返回成功，避免 ZLMediaKit 重试
-    res.json({ success: false, error: error.message });
+    // 即使处理失败也返回 code:0，避免 ZLMediaKit 重试
+    res.json({ code: 0, msg: 'success' });
   }
 });
 

@@ -70,8 +70,8 @@ function findZlmExeDir(zlmRoot) {
   return null;
 }
 
-/** 回退：在 zlmRoot 下扫描「父目录为 record 的 live 目录」 */
-function scanLiveDir(root, maxDepth) {
+/** 回退：在 zlmRoot 下扫描「父目录为 record 的 <app> 目录」 */
+function scanRecordAppDir(root, appName, maxDepth) {
   const stack = [{ dir: root, depth: 0 }];
   while (stack.length) {
     const { dir, depth } = stack.pop();
@@ -81,7 +81,7 @@ function scanLiveDir(root, maxDepth) {
     for (const e of entries) {
       if (!e.isDirectory()) continue;
       const full = path.join(dir, e.name);
-      if (e.name === 'live' && path.basename(dir) === 'record') return full;
+      if (e.name === appName && path.basename(dir) === 'record') return full;
       stack.push({ dir: full, depth: depth + 1 });
     }
   }
@@ -102,7 +102,7 @@ function findLiveRecordRoot() {
       return candidate;
     }
   }
-  _liveRecordRootCache = scanLiveDir(zlmRoot, 6);
+  _liveRecordRootCache = scanRecordAppDir(zlmRoot, 'live', 6);
   return _liveRecordRootCache;
 }
 

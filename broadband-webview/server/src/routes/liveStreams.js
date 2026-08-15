@@ -4,6 +4,8 @@
  * 鉴权：所有 ZLM 调用由 services/zlmediakit.js 自动附带 ?secret=，
  *       浏览器侧不接触 secret、不直连 ZLM 管理端点。
  *
+ *  - GET  /auto-record                   自动录制开关（服务器持久化，所有前端共用）
+ *  - PUT  /auto-record                   修改自动录制开关 { enabled }
  *  - GET  /:id/snap                      实时截图（image/jpeg 直通）
  *  - POST /:id/record/start              开始 MP4 录制（幂等）
  *  - POST /:id/record/stop               停止录制（幂等）
@@ -16,6 +18,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const zlmediakit = require('../services/zlmediakit');
+const liveRecordWatchdog = require('../services/liveRecordWatchdog');
 const {
   parseId,
   resolveRecordRoot,
@@ -25,6 +28,78 @@ const {
 } = require('../services/recordFiles');
 
 const router = express.Router();
+
+// ---------- 自动录制开关（服务器端唯一真源，多前端页面状态一致） ----------
+const LIVE_CONFIG_FILE = path.join(__dirname, '../data/live_config.json');
+let liveConfigWriteLock = false;
+
+async function readLiveConfig() {
+  try {
+    const raw = await fs.promises.readFile(LIVE_CONFIG_FILE, 'utf-8');
+    const cfg = JSON.parse(raw);
+    return { autoRecord: !!cfg.autoRecord };
+  } catch (_) {
+    return { autoRecord: false }; // 默认关闭
+  }
+}
+
+async function saveLiveConfig(cfg) {
+  if (liveConfigWriteLock) throw new Error('配置正在写入，请稍后重试');
+  liveConfigWriteLock = true;
+  try {
+    await fs.promises.mkdir(path.dirname(LIVE_CONFIG_FILE), { recursive: true });
+    await fs.promises.writeFile(LIVE_CONFIG_FILE, JSON.stringify(cfg, null, 2));
+  } finally {
+    liveConfigWriteLock = false;
+  }
+}
+
+router.get('/auto-record', async (req, res) => {
+  try {
+    const cfg = await readLiveConfig();
+    res.json({ success: true, data: { enabled: cfg.autoRecord } });
+  } catch (e) {
+    console.error('[liveStreams] 读取自动录制配置失败:', e.message);
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+router.put('/auto-record', async (req, res) => {
+  try {
+    const enabled = !!req.body?.enabled;
+    const cfg = await readLiveConfig();
+    cfg.autoRecord = enabled;
+    await saveLiveConfig(cfg);
+    console.log(`[liveStreams] 自动录制开关已更新: ${enabled} (ip=${req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '?'})`);
+    res.json({ success: true, data: { enabled } });
+  } catch (e) {
+    console.error('[liveStreams] 保存自动录制配置失败:', e.message);
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// ---------- ZLM on_publish 推流钩子 ----------
+/**
+ * ZLM 推流时回调（config.ini [hook] on_publish 指向本路由）。
+ * ZLM 默认对所有推流自动 MP4 缓存录制（[protocol] enable_mp4=1），
+ * 导致 isRecording 恒为 true（前端 REC 徽标永远亮）且 www/record/live 无限堆积。
+ * 这里按后端"自动录制"开关回写 enable_mp4：
+ *  - 开 → 该路推流从一开始自动录制（服务端行为，不依赖页面在线）
+ *  - 关（默认）→ 不缓存录制；现场直播页手动/自动录制仍可随时经 startRecord 显式开启
+ */
+router.post('/publish-hook', async (req, res) => {
+  try {
+    const { app, stream, vhost } = req.body || {};
+    const cfg = await readLiveConfig();
+    const enableMp4 = !!cfg.autoRecord;
+    console.log(`[liveStreams] on_publish: ${vhost}/${app}/${stream} → enable_mp4=${enableMp4}`);
+    res.json({ code: 0, msg: 'success', enable_mp4: enableMp4 });
+  } catch (e) {
+    // hook 失败会拒绝推流，务必兜底放行（仅关闭缓存录制）
+    console.error('[liveStreams] on_publish 处理失败，放行推流并关闭缓存录制:', e.message);
+    res.json({ code: 0, msg: 'success', enable_mp4: false });
+  }
+});
 
 // ---------- 实时截图 ----------
 router.get('/:id/snap', async (req, res) => {
@@ -62,12 +137,32 @@ router.get('/:id/snap', async (req, res) => {
 });
 
 // ---------- 录制控制 ----------
+
+/** 录制启动审计日志：定位"谁在触发录制"（多客户端/旧页面场景诊断用） */
+function logRecordAction(action, id, req) {
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const file = path.join(__dirname, '../../log/record-actions.log');
+    const pad = (n) => String(n).padStart(2, '0');
+    const d = new Date();
+    const ts = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '?';
+    const ua = String(req.headers['user-agent'] || '').slice(0, 120);
+    fs.appendFileSync(file, `[${ts}] ${action} stream=${id} ip=${ip} ua=${ua}\n`);
+  } catch (_) { /* 审计日志失败不影响主流程 */ }
+}
+
 router.post('/:id/record/start', async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ success: false, error: '无效的 streamId' });
 
+  logRecordAction('START', id, req);
   try {
     const r = await zlmediakit.startRecordStream(id);
+    if (r && (r.code === 0 || /已经|正在|already|exist/i.test(String(r.msg || '')))) {
+      liveRecordWatchdog.markExplicit(id); // 用户显式录制：录制看门狗不再干预
+    }
     if (r && r.code === 0) return res.json({ success: true, data: { recording: true } });
     if (r && /已经|正在|already|exist/i.test(String(r.msg || ''))) {
       return res.json({ success: true, data: { recording: true, already: true } });
@@ -83,8 +178,13 @@ router.post('/:id/record/stop', async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ success: false, error: '无效的 streamId' });
 
+  logRecordAction('STOP', id, req);
+
   try {
     const r = await zlmediakit.stopRecordStream(id);
+    if (r && (r.code === 0 || /尚未|未开启|没有录制|not recording|not start|不存在/i.test(String(r.msg || '')))) {
+      liveRecordWatchdog.unmarkExplicit(id); // 显式停止：解除看门狗保护
+    }
     if (r && r.code === 0) return res.json({ success: true, data: { recording: false } });
     if (r && /尚未|未开启|没有录制|not recording|not start|不存在/i.test(String(r.msg || ''))) {
       return res.json({ success: true, data: { recording: false, already: true } });
