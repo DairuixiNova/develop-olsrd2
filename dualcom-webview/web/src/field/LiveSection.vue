@@ -25,7 +25,7 @@
       <el-select v-model="live.sortBy.value" class="ls-sort">
         <el-option value="name" label="按名称" />
         <el-option value="viewers" label="按观看数" />
-        <el-option value="bandwidth" label="按带宽" />
+        <el-option value="bandwidth" label="按码率" />
       </el-select>
 
       <el-segmented
@@ -55,6 +55,26 @@
           <el-icon class="ls-help"><QuestionFilled /></el-icon>
         </el-tooltip>
       </div>
+
+      <div class="ls-auto">
+        <span class="ls-auto-label">自动录制</span>
+        <el-switch v-model="live.autoRecord.value" size="small" />
+        <el-tooltip
+          content="开关状态保存在服务器，所有页面同步生效；开启后新出现的直播流自动开始录制，关闭会停止由自动录制启动的录制（手动开始的录制不受影响）"
+          placement="top"
+        >
+          <el-icon class="ls-help"><QuestionFilled /></el-icon>
+        </el-tooltip>
+      </div>
+
+      <el-button
+        size="small"
+        plain
+        :disabled="!live.playingCount.value"
+        @click="live.refreshAllPlayback()"
+      >
+        <el-icon><Refresh /></el-icon>刷新全部画面
+      </el-button>
 
       <el-button
         size="small"
@@ -104,7 +124,11 @@
       <span class="ls-count">{{ live.liveCount.value }} 路在线</span>
       <span v-if="live.stale.value" class="ls-stale">数据可能已过期</span>
 
-      <el-button :loading="live.loading.value" @click="live.fetchLive()">
+      <el-button
+        :loading="live.loading.value"
+        title="刷新流列表（重新拉取推流状态）"
+        @click="live.fetchLive()"
+      >
         <el-icon><Refresh /></el-icon>
       </el-button>
     </div>
@@ -127,6 +151,8 @@
         :recording="!!live.recordingMap.value[s.streamId]"
         :rotation="live.rotations.value[s.streamId] || 0"
         :auto-play="live.autoPlay.value"
+        :player-key="live.playerKeys.value[s.streamId] || 0"
+        :auto-refresh-sec="live.autoRefreshSec"
         :selectable="selectMode"
         :selected="selectedIds.has(s.streamId)"
         @toggle-play="live.togglePlay(s)"
@@ -136,6 +162,7 @@
         @download-snap="live.downloadSnap(s.streamId)"
         @record-files="live.openRecordFiles(s)"
         @rotate="live.cycleRotation(s.streamId)"
+        @refresh="live.refreshPlayback(s)"
         @select="toggleSelect(s.streamId)"
       />
     </div>
@@ -184,8 +211,12 @@
       <el-table-column label="观看数" width="90">
         <template #default="{ row }">👁 {{ row.readerCount || 0 }}</template>
       </el-table-column>
-      <el-table-column label="带宽" width="110">
-        <template #default="{ row }">{{ fmtBandwidth(row.bandwidth) }} Mbps</template>
+      <el-table-column label="平均码率" width="110">
+        <template #default="{ row }">
+          <span :title="`近 1 分钟平均码率（瞬时 ${fmtBandwidth(row.bandwidth)} Mbps）`">
+            {{ fmtBandwidth(row.avgBandwidth || row.bandwidth) }} Mbps
+          </span>
+        </template>
       </el-table-column>
       <el-table-column label="音视频" width="80">
         <template #default="{ row }">
@@ -242,11 +273,14 @@
       :device-names="live.deviceNames.value"
       :recording="fsStream ? !!live.recordingMap.value[fsStream.streamId] : false"
       :rotation="fsStream ? (live.rotations.value[fsStream.streamId] || 0) : 0"
+      :player-key="fsStream ? (live.playerKeys.value[fsStream.streamId] || 0) : 0"
+      :auto-refresh-sec="live.autoRefreshSec"
       @toggle-record="fsStream && onToggleRecord(fsStream)"
       @snap="fsStream && live.saveSnap(fsStream)"
       @download-snap="fsStream && live.downloadSnap(fsStream.streamId)"
       @record-files="fsStream && live.openRecordFiles(fsStream)"
       @rotate="fsStream && live.cycleRotation(fsStream.streamId)"
+      @refresh="fsStream && live.refreshPlayback(fsStream)"
     />
 
     <!-- 录制文件列表 -->
@@ -393,9 +427,16 @@ const recordFilesStream = computed(() =>
   live.streams.value.find((s) => s.streamId === live.recordFilesStreamId.value) || null);
 
 function openFullscreen(stream) {
+  // 全屏期间该流由对话框独占播放，卡片播放器让位（避免同一流双连接、带宽×2）
+  live.setFullscreenStream(stream.streamId);
   fsStreamId.value = stream.streamId;
   fsVisible.value = true;
 }
+
+// 对话框关闭（含 ESC/关闭按钮，destroy-on-close 已销毁其播放器）→ 解除独占，卡片恢复原播放状态
+watch(fsVisible, (v) => {
+  if (!v) live.setFullscreenStream(null);
+});
 
 // ---------- 录制 ----------
 async function onToggleRecord(stream) {
@@ -527,7 +568,7 @@ const fmtBandwidth = (bps) => formatBandwidth(bps);
 
 .ls-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
   gap: 16px;
 
   @media (max-width: 800px) {

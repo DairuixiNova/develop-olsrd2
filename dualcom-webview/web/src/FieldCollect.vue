@@ -163,7 +163,7 @@ async function fetchStats() {
     }
   } catch (e) {
     console.warn('[FieldCollect] 获取统计失败:', e.message);
-    statsError.value = '无法连接现场采集服务（照片/录像），请检查后端服务状态';
+    statsError.value = '无法连接现场采集服务（照片/录像），请检查服务器状态';
   }
 }
 

@@ -16,7 +16,7 @@
         {{ card.value }}
       </span>
       <span class="stat-sub">
-        <template v-if="card.error">直播服务异常，数据可能过期</template>
+        <template v-if="card.error">直播服务器异常，数据可能过期</template>
         <template v-else>{{ card.sub }}<i v-if="card.jumpable" class="stat-jump">↗</i></template>
       </span>
     </div>

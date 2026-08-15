@@ -53,6 +53,14 @@ export const api = {
   // ---------- 现场直播 ----------
   liveStreams() { return http.get('/api/broadband/stream/live', { timeout: 5000 }).then(unwrap); },
 
+  // ---------- 自动录制开关（服务器持久化，所有前端页面共用同一状态） ----------
+  liveAutoRecordConfig() {
+    return http.get('/api/broadband/stream/live/auto-record', { timeout: 5000 }).then(unwrap);
+  },
+  liveAutoRecordSet(enabled) {
+    return http.put('/api/broadband/stream/live/auto-record', { enabled }, { timeout: 5000 }).then(unwrap);
+  },
+
   // ---------- 直播流辅助（经 broadband 后端中转 ZLM，secret 不进入浏览器） ----------
   // 注意：画面快照由前端经播放链路客户端抽帧（liveFrameCapture.js），
   //       不再使用 ZLM getSnap（板载无 ffmpeg 时 getSnap 只返回 logo 占位图）
