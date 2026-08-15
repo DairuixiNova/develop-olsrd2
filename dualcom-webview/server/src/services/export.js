@@ -7,7 +7,8 @@
  *  - 数量/总大小限额，防止板载 CPU/IO 被单次导出打满
  */
 
-const archiver = require('archiver');
+// archiver v8 起为纯 ESM 包且改用类 API（archiver('zip') 工厂函数已移除）
+const { ZipArchive } = require('archiver');
 const db = require('../db');
 const storage = require('../storage');
 
@@ -138,7 +139,7 @@ function streamExport(kind, req, res) {
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(zipName)}`);
 
-  const archive = archiver('zip', { zlib: { level: 6 } });
+  const archive = new ZipArchive({ zlib: { level: 6 } });
   const usedNames = new Map();
 
   archive.on('warning', (err) => console.warn(`[export] ${kind} 打包警告:`, err.message));

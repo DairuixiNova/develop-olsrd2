@@ -10,7 +10,8 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const archiver = require('archiver');
+// archiver v8 起为纯 ESM 包且改用类 API（archiver('zip') 工厂函数已移除）
+const { ZipArchive } = require('archiver');
 const zlmediakit = require('../services/zlmediakit');
 const {
   parseId,
@@ -226,7 +227,7 @@ router.post('/files/export', async (req, res) => {
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(zipName)}`);
 
-    const archive = archiver('zip', { zlib: { level: 6 } });
+    const archive = new ZipArchive({ zlib: { level: 6 } });
     const used = new Map();
     archive.on('warning', (err) => console.warn('[liveRecordings] 打包警告:', err.message));
     archive.on('error', (err) => {

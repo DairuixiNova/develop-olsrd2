@@ -1,49 +1,52 @@
 # 数据可视化监控平台
 
-基于 Node.js + Vue 3 的统一可视化监控平台，整合**视频监控**（宽带）、**传感器数据采集**（窄带）和 **MQTT 状态监控**三大模块，通过单一 HTTPS 入口对外提供服务。
+基于 Node.js + Vue 3 的统一可视化监控平台，整合**视频监控**（宽带）、**传感器数据采集**（窄带）、**MQTT 状态监控**和 **dualcom 现场采集**（照片/录像/现场直播）四大模块，通过单一 HTTPS 入口对外提供服务。
 
 ## 架构概览
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                  局域网设备 (HTTPS)                       │
-│              https://<lan-ip>:5174                       │
-└─────────────────────┬───────────────────────────────────┘
-                      │
-          ┌───────────▼────────────┐
-          │   unified-webview      │  ← 统一前端壳 (port 5174)
-          │   Vue 3 + Vite         │    仅做路由、代理、组件引用
-          │   App.vue + router     │    不重新实现任何业务前端
-          └───┬───────┬───────┬───┘
-              │       │       │
-    ┌─────────▼┐ ┌────▼──┐ ┌─▼──────────┐
-    │ broadband│ │narrowb│ │ mqtt        │  ← 模块层：纯 re-export
-    │ 模块     │ │模块   │ │ 模块        │    从各子项目导入组件
-    └────┬─────┘ └───┬───┘ └─────┬───────┘
-         │           │            │
-┌────────▼────┐ ┌───▼────────┐ ┌─▼──────────────┐
-│ broadband-  │ │ narrowband-│ │ mqtt-webview/  │  ← 子项目
-│ webview/web │ │ webview/web│ │ frontend        │    各自独立开发维护
-│ (Vue 组件)  │ │ (Vue 组件) │ │ (Vue 组件)      │
-└─────────────┘ └────────────┘ └─────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│                   局域网设备 (HTTPS)                       │
+│               https://<lan-ip>:5174                       │
+└──────────────────────┬───────────────────────────────────┘
+                       │
+           ┌───────────▼────────────┐
+           │   unified-webview      │  ← 统一前端壳 (port 5174)
+           │   Vue 3 + Vite         │    仅做路由、代理、组件引用
+           │   App.vue + router     │    不重新实现任何业务前端
+           └───┬───────┬───────┬───────┬───┘
+               │       │       │       │
+     ┌─────────▼┐ ┌────▼──┐ ┌─▼──────┐ ┌▼─────────┐
+     │ broadband│ │窄带模块│ │ mqtt   │ │ dualcom  │  ← 模块层：纯 re-export
+     │ 模块     │ │       │ │ 模块   │ │ 模块     │    从各子项目导入组件
+     └────┬─────┘ └───┬───┘ └───┬────┘ └───┬──────┘
+          │           │         │          │
+┌─────────▼────┐ ┌───▼────────┐ ┌▼───────────┐ ┌▼─────────────┐
+│ broadband-   │ │ narrowband-│ │ mqtt-      │ │ dualcom-     │  ← 子项目
+│ webview/web  │ │ webview/web│ │ webview/   │ │ webview/web  │    各自独立开发维护
+│ (Vue 组件)   │ │ (Vue 组件) │ │ frontend   │ │ (Vue 组件)   │
+│              │ │            │ │ (Vue 组件) │ │              │
+└──────────────┘ └────────────┘ └────────────┘ └──────────────┘
 
-┌─────────────────────────────────────────────────────────┐
-│                      后端服务层                           │
+┌──────────────────────────────────────────────────────────┐
+│                       后端服务层                          │
 ├──────────────┬──────────────┬──────────────┬─────────────┤
 │ broadband    │ narrowband   │ ZLMediaKit   │ NanoMQ      │
 │ API :8080    │ API :8081    │ :8082        │ :8083 :8085 │
-│ (Express)    │ (Fastify)    │ (流媒体)      │ (MQTT代理)   │
+│ (Express 5)  │ (Fastify)    │ (流媒体)      │ (MQTT代理)   │
 ├──────────────┴──────────────┴──────────────┴─────────────┤
-│ mqtt-collector :8090          │ UDP 采集 :5000            │
-│ (MQTT 统计收集)               │ (传感器遥测)               │
-└─────────────────────────────────────────────────────────┘
+│ dualcom 图片/视频 :8091 :8092 │ mqtt-collector :8090      │
+│ (Express 5, 现场采集)         │ (MQTT 统计收集)            │
+├──────────────────────────────┴──────────────────────────┤
+│ UDP 采集 :5000（传感器遥测）                              │
+└──────────────────────────────────────────────────────────┘
 ```
 
 ### 统一前端的设计原则
 
 `unified-webview` 是一个**纯壳工程**，不包含任何业务前端代码：
 
-- **路由切换**：通过 Vue Router 在宽带/窄带/MQTT 三个页面间切换
+- **路由切换**：通过 Vue Router 在宽带/窄带/MQTT/现场采集四个页面间切换（另含 `/` 首页重定向）
 - **组件引用**：通过 ES `export` 直接 re-export 各子项目的 Vue 组件（见 `src/modules/*/index.js`）
 - **API 代理**：通过 Vite proxy 将所有后端请求代理到对应服务，统一在 `127.0.0.1` 上通信
 - **样式/布局**：仅提供顶栏导航和全局错误注入，不修改各子页面的内部逻辑
@@ -52,11 +55,12 @@
 unified-webview/src/
 ├── App.vue                    # 导航栏 + RouterView + 全局错误注入
 ├── main.js                    # 入口：挂载 ElementPlus、路由
-├── router/index.js            # 三个路由：/broadband, /narrowband, /mqtt
+├── router/index.js            # 路由：/, /broadband, /narrowband, /mqtt, /dualcom
 ├── modules/
 │   ├── broadband/index.js     # export * from 'broadband-webview/web/src'
 │   ├── narrowband/index.js    # export { Dashboard } from 'narrowband-webview/web/src'
-│   └── mqtt/index.js          # export { MqttDashboard } from 'mqtt-webview/frontend/src'
+│   ├── mqtt/index.js          # export { MqttDashboard } from 'mqtt-webview/frontend/src'
+│   └── dualcom/index.js       # export { FieldCollect } from 'dualcom-webview/web/src'
 └── services/gateway.js        # URL 构建和健康检查工具函数
 ```
 
@@ -64,14 +68,24 @@ unified-webview/src/
 
 ### 环境要求
 
-- Node.js >= 18
+- **Node.js >= 24**（当前最新 LTS，如 v24.19.0）。项目根目录 `package.json` 已声明 `engines` 并启用 `engine-strict`（`.npmrc`），版本不满足时安装会直接报错
+- **npm >= 12**，推荐与 `packageManager` 字段一致（当前 `npm@12.0.2`）。配合 corepack / volta 可自动切换固定版本
 - Windows 或 Linux（ARM64 / x64）
+- Linux 首次安装还需 `curl` 与 `dpkg-deb`（NanoMQ 安装脚本依赖，见下）
 
 ### 安装与启动
 
 ```bash
 # 在根目录安装所有依赖（npm workspaces）
-npm install
+# 首次安装 / 换设备 / CI 一律使用 npm ci（严格按 package-lock.json 安装，不会改写锁文件）
+npm ci
+
+# 只有当主动升级依赖时才用 npm install，并连同 package-lock.json 一起提交：
+#   npm install <包名>        # 升级某个包
+#   npm install               # 全量重解析（会产生较大 lockfile diff，谨慎使用）
+
+# Linux 首次使用还需安装 NanoMQ（仓库仅内置 Windows 版，Linux 版按架构自动下载）：
+bash scripts/install_nanomq_linux.sh
 
 # 一键启动所有服务
 npm start
@@ -85,16 +99,28 @@ npm start dc     # dualcom 现场采集 + 统一前端
 
 启动后访问：**`https://127.0.0.1:5174`**（本机）或 **`https://<局域网IP>:5174`**（局域网设备）
 
-首次启动会自动生成 HTTPS 证书（基于 mkcert），证书存储在 `ssl/` 目录。
+首次启动会自动生成 HTTPS 证书（基于 mkcert，二进制随仓库提供于 `scripts/tools/mkcert/`，缺失时可从 https://github.com/FiloSottile/mkcert 下载），证书存储在 `ssl/` 目录（`cert.pem` / `key.pem` / `ca.pem`）。
+
+### 安装镜像源
+
+**项目已默认使用国内镜像**：根目录 `.npmrc` 配置了 `registry=https://registry.npmmirror.com`（并配合 `replace-registry-host` 自动改写 lockfile 中的官方源地址），**本机与 ARM 板部署（deploy_arm.sh 会随包带上 .npmrc）均无需任何手动设置**。`npm ci` / `npm install` / `npm audit` 全部自动走镜像。
+
+需要临时切回官方源时：
+
+```bash
+npm ci --registry=https://registry.npmjs.org
+```
 
 ### 局域网设备访问 HTTPS
 
-由于使用了自签名 CA，局域网设备需要先安装 CA 证书才能正常访问（避免浏览器安全警告）：
+平台使用自签名 CA（mkcert 生成），**本机**若已执行 `mkcert -install` 将 CA 装入系统信任库，浏览器直接访问无警告；否则与局域网设备一样，需要先安装 CA 证书：
 
 1. 确保本机已启动所有服务
-2. 局域网设备访问 **`http://<本机IP>:5199`**
-3. 按页面指引下载并安装 CA 证书
+2. 局域网设备访问 **`http://<本机IP>:5199`**（本机访问 http://127.0.0.1:5199 亦可）
+3. 按页面指引下载并安装 CA 证书（Windows/Ubuntu/macOS/iOS/Android 均有对应步骤）
 4. 然后访问 `https://<本机IP>:5174`
+
+> 提示：局域网设备也可直接下载 `ssl/ca.pem` 手动安装。
 
 ## 端口说明
 
@@ -164,13 +190,12 @@ npm start dc     # dualcom 现场采集 + 统一前端
   - 统计区：6 项统计卡（可点击跳转并套用快捷筛选）+ 近 7 日上传趋势图；5s 增量自动刷新，选择/编辑期间改为浮标提示
 - **接口摘要**：`GET/POST/DELETE /api/v1/images|videos`、`PUT /:id`（备注/标签）、`GET /:id/download`、`POST /batch-delete|batch-tag|export`（ZIP 流式，限额+单并发）、`GET /api/v1/devices|tags`、`POST/DELETE /api/v1/tags`、`GET /api/v1/stats`、`GET /api/v1/stats/daily`
 - **对接的 dualcom 安卓端无需改动**：现场设备在 app"上传进度"页的齿轮里把服务器 IP 填为平台 IP 即可（图片 8091、视频 8092、直播 RTMP 1935 由 app 内部固定）
-- **嵌入式性能设计**（RK3568 级 ARM 板）：分页替代无限滚动、ZIP 流式零临时文件、导出限额（照片 300/次、录像 20/次）与单并发、直播快照串行节流（自动预览 30s/张）、录制状态仅录制期间轮询、页面隐藏即停轮询、前端零新依赖（后端仅新增纯 JS `archiver`）
-- **联调工具**：`node scripts/test/test-dualcom-api.cjs`（素材 API 全链路自测，真实数据只读）、`node scripts/test/test-live-api.cjs`（直播链路测试：无推流时验证鉴权与路由管道，检测到真实推流自动执行快照/录制/录制文件/下载 Range 完整 E2E）、`powershell -ExecutionPolicy Bypass -File scripts/test/test-stack.ps1`（Windows 一键起停 ZLM+broadband+dualcom 并跑全部测试）、`node scripts/check-sfc.cjs`（SFC 编译校验）
+- **嵌入式性能设计**（RK3568 级 ARM 板）：分页替代无限滚动、ZIP 流式零临时文件（`archiver` v8，类 API `ZipArchive`）、导出限额（照片 300/次、录像 20/次）与单并发、直播快照串行节流（自动预览 30s/张）、录制状态仅录制期间轮询、页面隐藏即停轮询、前端零新依赖
 
 ### unified-webview（统一前端壳）
 
-- 路由分发 + API 代理 + 组件 re-export
-- 不包含任何业务前端代码，所有页面组件来自上述三个子项目
+- 路由分发（`/broadband` `/narrowband` `/mqtt` `/dualcom`）+ API 代理 + 组件 re-export
+- 不包含任何业务前端代码，所有页面组件来自上述四个子项目
 
 ## 项目命令参考
 
@@ -178,7 +203,7 @@ npm start dc     # dualcom 现场采集 + 统一前端
 # === 根目录 ===
 npm start            # 启动全部服务（ZLMediaKit → NanoMQ → 宽带API → 窄带API → MQTT收集器 → 统一前端 → CA服务）
 npm run ssl          # 手动生成/续签 HTTPS 证书
-npm run uninstall    # 清理所有 node_modules
+npm run uninstall    # 清理所有 node_modules 与 .npm-cache
 
 # === 宽带子项目 ===
 cd broadband-webview
@@ -189,9 +214,9 @@ npm run dev          # 同时启动 server + web
 # === 窄带子项目 ===
 cd narrowband-webview
 npm run dev          # tsx watch 开发模式 (8081)
-npm run check        # TypeScript 类型检查
+npm run check        # TypeScript 类型检查（tsc --noEmit）
 npm run sim:json     # 模拟发送 JSON 格式 UDP 数据包
-npm run sim:legacy   # 模拟发送二进制帧格式 UDP 数据包
+npm run sim:invalid  # 模拟发送非法格式 UDP 数据包（协议容错测试）
 
 # === MQTT 子项目 ===
 cd mqtt-webview/mqtt-collector && npm run dev   # 收集器 (8090)
@@ -207,20 +232,34 @@ npm run build        # 生产构建
 
 | 层级 | 技术 |
 |------|------|
-| 前端框架 | Vue 3 (Composition API) + Vite |
+| 前端框架 | Vue 3.5 (Composition API) + Vite 8 |
 | UI 组件库 | Element Plus |
-| 图表 | ECharts |
+| 图表 | ECharts 6 |
+| 路由 | Vue Router 5 |
 | 视频播放 | flv.js / hls.js / WebRTC (ZLMRTCClient) |
-| 后端框架 | Express (宽带/MQTT) + Fastify (窄带) |
+| 后端框架 | Express 5 (宽带/MQTT/dualcom) + Fastify (窄带) |
+| TypeScript | TypeScript 7（narrowband 后端，tsx 热重载） |
+| 图片/归档 | sharp 0.35（缩略图）+ archiver 8（流式 ZIP）+ better-sqlite3（持久化） |
 | 流媒体 | ZLMediaKit |
-| 消息队列 | NanoMQ (MQTT) |
-| 包管理 | npm workspaces (monorepo) |
+| 消息队列 | NanoMQ 0.20.8 (MQTT) |
+| 包管理 | npm workspaces (monorepo) + package-lock.json 锁定 |
+
+> 依赖统一升级至当前最新稳定版本（`npm audit` 保持 0 漏洞），升级流程见「开发注意事项」。
 
 ## 开发注意事项
 
-- **必须在根目录执行 `npm install`**，不要在各子目录单独安装。项目使用 npm workspaces，依赖统一安装在根目录 `node_modules`。
+### 依赖安装与版本管理
+
+- **必须在根目录执行 `npm ci`（或 `npm install`）**，不要在各子目录单独安装。项目使用 npm workspaces，依赖统一安装在根目录 `node_modules`。换设备后若发现 `package-lock.json` 出现大量改动，说明用了 `npm install` 重新解析了版本，请改用 `npm ci` 并丢弃该改动。
+- **Node/npm 版本固定**：`package.json` 声明了 `engines`（node >= 24、npm >= 12）与 `packageManager`（npm@12.0.2），`.npmrc` 开启 `engine-strict`；建议配合 corepack（`corepack enable`）或 volta 自动使用固定版本。
+- **依赖安全**：提交前运行 `npm audit`（当前为 0 漏洞）。升级依赖用 `npm install <包名>` 后连同 lockfile 一起提交；禁止在换设备/CI 时用 `npm install` 全量重解析。
+- **Linux 部署注意**：仓库内置 ZLMediaKit 与 mkcert 的 Linux/Windows 二进制，但 **NanoMQ 仅内置 Windows 版**——Linux 上首次运行前必须执行 `bash scripts/install_nanomq_linux.sh`（自动下载解包对应架构的 NanoMQ 0.20.8，依赖 `curl` 与 `dpkg-deb`）。
+- **ARM 板部署（`deploy_arm.sh`）**：会自动安装 **Node.js 最新 LTS（24.x）** 与 **npm 最新版（12.x）**（NodeSource 源安装 Node 后执行 `npm install -g npm@latest` 升级，与根 `engines` 要求一致）；若目标机已就绪（node >= 24 且 npm >= 12）则跳过安装。部署时的 `npm ci` 同样受项目 `.npmrc` 默认镜像源加速。
+
+### 架构约定
+
 - 统一前端 (`unified-webview`) **只做引用和代理**，开发新功能请在对应子项目中修改，统一前端会自动引用。
 - ZLMediaKit 的 `externIP` 配置由 `startAll.mjs` 在启动时动态注入所有局域网 IP，确保各子网设备 WebRTC 连通性。
-- HTTPS 证书有效期为一年，`startAll.mjs` 会在到期前 7 天自动续签。也可手动运行 `npm run ssl` 强制续签。
-- 窄带项目使用 TypeScript，开发时自动通过 `tsx watch` 热重载；宽带项目使用 nodemon 监听文件变化。
+- HTTPS 证书有效期为一年，`startAll.mjs` 会在到期前 7 天自动续签。也可手动运行 `npm run ssl` 强制续签（mkcert 的 CAROOT 默认为系统目录 `~/.local/share/mkcert`，可用环境变量 `CAROOT` 覆盖；Linux 下脚本会自动给随仓库的 mkcert 二进制补可执行权限）。
+- 窄带项目使用 TypeScript，开发时自动通过 `tsx watch` 热重载；宽带/dualcom 后端使用 nodemon 监听文件变化。
 - `Ctrl+C` 会触发优雅关闭，自动停止 ZLMediaKit、NanoMQ 及所有 Node.js 子进程。
