@@ -1,6 +1,11 @@
 import axios from 'axios';
+import http from 'http';
 import { getMsgStats, saveMsgStats, getConnStats, saveConnStats } from '../db/init.js';
 import { config } from '../config.js';
+
+// 每次请求新建连接（keepAlive:false），避免 axios 在 keep-alive 复用 socket 上
+// 残留 timeout 监听器导致偶发瞬时假超时（ECONNABORTED "timeout of Xms exceeded"）
+const nanomqAgent = new http.Agent({ keepAlive: false });
 
 let collectorInterval = null;
 
@@ -17,6 +22,7 @@ export async function fetchPrometheusMetrics() {
       `${config.NANOMQ_API_URL}${config.NANOMQ_API_PATH}/prometheus`,
       {
         timeout: 5000,
+        httpAgent: nanomqAgent,
         auth: {
           username: 'admin',
           password: 'public'

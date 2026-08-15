@@ -1,7 +1,11 @@
 import mqtt from 'mqtt';
 import axios from 'axios';
+import http from 'http';
 import { upsertClient, removeClient, clearAllClientData, setClientsData } from '../db/clients.js';
 import { config } from '../config.js';
+
+// 同 collector.js：禁用 keep-alive，避免 axios 复用 socket 时的假超时
+const nanomqAgent = new http.Agent({ keepAlive: false });
 
 let client = null;
 let reconnectTimer = null;
@@ -14,6 +18,7 @@ async function fetchClientsFromApi() {
       `${config.NANOMQ_API_URL}${config.NANOMQ_API_PATH}/clients`,
       {
         timeout: 5000,
+        httpAgent: nanomqAgent,
         auth: {
           username: 'admin',
           password: 'public'
