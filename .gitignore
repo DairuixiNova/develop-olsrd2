@@ -84,6 +84,13 @@ dualcom-webview/storage.bak-*/
 dualcom-dom-live.html
 
 # ===========================================
+# 测试脚本（本地联调用，不入库；统一放 scripts/test/）
+# scripts/test-* 为兜底：即使误放到 scripts/ 根目录也不会被提交
+# ===========================================
+scripts/test/
+scripts/test-*
+
+# ===========================================
 # Local npm cache (workspace-local, see npm install --cache)
 # ===========================================
 .npm-cache/

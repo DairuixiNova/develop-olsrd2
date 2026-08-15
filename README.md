@@ -165,7 +165,7 @@ npm start dc     # dualcom 现场采集 + 统一前端
 - **接口摘要**：`GET/POST/DELETE /api/v1/images|videos`、`PUT /:id`（备注/标签）、`GET /:id/download`、`POST /batch-delete|batch-tag|export`（ZIP 流式，限额+单并发）、`GET /api/v1/devices|tags`、`POST/DELETE /api/v1/tags`、`GET /api/v1/stats`、`GET /api/v1/stats/daily`
 - **对接的 dualcom 安卓端无需改动**：现场设备在 app"上传进度"页的齿轮里把服务器 IP 填为平台 IP 即可（图片 8091、视频 8092、直播 RTMP 1935 由 app 内部固定）
 - **嵌入式性能设计**（RK3568 级 ARM 板）：分页替代无限滚动、ZIP 流式零临时文件、导出限额（照片 300/次、录像 20/次）与单并发、直播快照串行节流（自动预览 30s/张）、录制状态仅录制期间轮询、页面隐藏即停轮询、前端零新依赖（后端仅新增纯 JS `archiver`）
-- **联调工具**：`node scripts/test-dualcom-api.cjs`（素材 API 全链路自测，真实数据只读）、`node scripts/test-live-api.cjs`（直播链路测试：无推流时验证鉴权与路由管道，检测到真实推流自动执行快照/录制/录制文件/下载 Range 完整 E2E）、`powershell -ExecutionPolicy Bypass -File scripts/test-stack.ps1`（Windows 一键起停 ZLM+broadband+dualcom 并跑全部测试）、`node scripts/check-sfc.cjs`（SFC 编译校验）
+- **联调工具**：`node scripts/test/test-dualcom-api.cjs`（素材 API 全链路自测，真实数据只读）、`node scripts/test/test-live-api.cjs`（直播链路测试：无推流时验证鉴权与路由管道，检测到真实推流自动执行快照/录制/录制文件/下载 Range 完整 E2E）、`powershell -ExecutionPolicy Bypass -File scripts/test/test-stack.ps1`（Windows 一键起停 ZLM+broadband+dualcom 并跑全部测试）、`node scripts/check-sfc.cjs`（SFC 编译校验）
 
 ### unified-webview（统一前端壳）
 
