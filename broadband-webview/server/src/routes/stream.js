@@ -163,8 +163,8 @@ router.get('/', async (req, res) => {
       return {
         ...stream,
         online: mediaListForStream.length > 0,
-        hasVideo: media?.hasVideo || false,
-        hasAudio: media?.hasAudio || false,
+        hasVideo: hasVideoTrack(media),
+        hasAudio: hasAudioTrack(media),
         readerCount: totalReaderCount,
         bandwidth: media?.bytesSpeed || 0,
         hlsUrl: zlmediaKit.getHlsUrl(stream.id),
@@ -178,6 +178,86 @@ router.get('/', async (req, res) => {
   } catch (error) {
     console.error('Error getting streams:', error);
     res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * 新版 ZLM getMediaList 已移除 hasVideo/hasAudio 字段，
+ * 从 tracks[].codec_type 推断（ZLM TrackType: 0=视频, 1=音频）
+ */
+function hasVideoTrack(media) {
+  return Array.isArray(media?.tracks) && media.tracks.some((t) => t.codec_type === 0);
+}
+
+function hasAudioTrack(media) {
+  return Array.isArray(media?.tracks) && media.tracks.some((t) => t.codec_type === 1);
+}
+
+/** 从 tracks 提取视频轨宽高（缺失返回 null，供前端按真实方向自适应展示） */
+function videoTrackDims(media) {
+  const t = Array.isArray(media?.tracks) ? media.tracks.find((x) => x.codec_type === 0) : null;
+  const w = t?.width || media?.videoWidth || null;
+  const h = t?.height || media?.videoHeight || null;
+  return w && h ? { width: w, height: h } : { width: null, height: null };
+}
+
+/**
+ * GET /api/stream/live - 列出设备主动推上来的现场直播流（dualcom 等）
+ *
+ * ZLMediaKit 中 originTypeStr === "rtmp_push" 的流即设备推流，
+ * 与 streams.json 里服务器主动拉的 RTSP 代理流天然区分。
+ * 同一推流在 getMediaList 里有多个 schema 条目（hls/rtmp/ts/rtsp/fmp4），
+ * 按 stream 去重；readerCount 跨协议求和，带宽/音视频标志取代表条目。
+ * 返回的播放 URL 均为相对路径（经统一前端代理访问）。
+ */
+router.get('/live', async (req, res) => {
+  try {
+    const result = await zlmediaKit.getMediaList();
+    const mediaList = result.data || [];
+
+    const pushed = new Map();
+    for (const media of mediaList) {
+      if (media.originTypeStr !== 'rtmp_push') continue;
+      const id = media.stream;
+      if (!id) continue;
+
+      const cur = pushed.get(id);
+      if (cur) {
+        cur.readerCount += media.readerCount || 0;
+        if (!cur.originUrl && media.originUrl) cur.originUrl = media.originUrl;
+        if (cur.bandwidth === 0 && media.bytesSpeed) {
+          cur.bandwidth = media.bytesSpeed;
+          cur.hasVideo = hasVideoTrack(media);
+          cur.hasAudio = hasAudioTrack(media);
+          const dims = videoTrackDims(media);
+          cur.width = dims.width;
+          cur.height = dims.height;
+        }
+      } else {
+        const dims = videoTrackDims(media);
+        pushed.set(id, {
+          streamId: id,
+          name: id,
+          online: true,
+          readerCount: media.readerCount || 0,
+          bandwidth: media.bytesSpeed || 0,
+          hasVideo: hasVideoTrack(media),
+          hasAudio: hasAudioTrack(media),
+          width: dims.width,
+          height: dims.height,
+          originUrl: media.originUrl || null,
+          originTypeStr: media.originTypeStr,
+          webrtcUrl: zlmediaKit.getWebrtcUrl(id),
+          flvUrl: zlmediaKit.getFlvUrl(id),
+          hlsUrl: zlmediaKit.getHlsUrl(id)
+        });
+      }
+    }
+
+    res.json({ success: true, data: [...pushed.values()] });
+  } catch (error) {
+    console.error('Error getting live streams:', error);
+    res.status(502).json({ success: false, error: error.message });
   }
 });
 

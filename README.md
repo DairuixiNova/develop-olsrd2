@@ -80,6 +80,7 @@ npm start
 npm start bb      # 宽带 + 统一前端
 npm start nb      # 窄带 + 统一前端
 npm start mqtt   # NanoMQ + 统一前端
+npm start dc     # dualcom 现场采集 + 统一前端
 ```
 
 启动后访问：**`https://127.0.0.1:5174`**（本机）或 **`https://<局域网IP>:5174`**（局域网设备）
@@ -101,7 +102,7 @@ npm start mqtt   # NanoMQ + 统一前端
 
 | 端口 | 协议 | 服务 | 说明 |
 |------|------|------|------|
-| **5174** | HTTPS | 统一前端 | **唯一对外的前端入口**，集成宽带/窄带/MQTT 三个页面 |
+| **5174** | HTTPS | 统一前端 | **唯一对外的前端入口**，集成宽带/窄带/MQTT/现场采集 四个页面 |
 | **5199** | HTTP | CA 证书分发 | 供局域网设备下载安装 CA 证书（纯 HTTP，无需证书即可访问） |
 
 ### 不对外暴露的前端端口
@@ -123,6 +124,9 @@ npm start mqtt   # NanoMQ + 统一前端
 | 8083 | WS | NanoMQ WebSocket | 0.0.0.0 | MQTT over WebSocket |
 | 8085 | HTTP | NanoMQ HTTP API | 0.0.0.0 | NanoMQ 管理 API |
 | 8090 | HTTP | MQTT 收集器 (Express) | 0.0.0.0 | MQTT 统计与客户端列表 |
+| 8091 | HTTP | dualcom 图片服务 (Express) | 0.0.0.0 | dualcom 拍照上传 /api/v1/images（单进程双端口，与 8092 同应用） |
+| 8092 | HTTP | dualcom 视频服务 (Express) | 0.0.0.0 | dualcom 录像上传 /api/v1/videos（支持 Range 播放） |
+| 1935 | RTMP | ZLMediaKit | :: | dualcom 现场直播推流入口（rtmp://<IP>:1935/live/<streamKey>） |
 | 1883 | TCP | NanoMQ MQTT | 0.0.0.0 | 原生 MQTT 协议 |
 | 5000 | UDP | 窄带数据采集 | 0.0.0.0 | 传感器遥测数据接收 |
 
@@ -132,7 +136,7 @@ npm start mqtt   # NanoMQ + 统一前端
 
 ### broadband-webview（宽带——视频监控）
 
-- **`server/`**：Express API 服务，负责与 ZLMediaKit 交互，管理 RTSP 拉流代理、录像、摄像头 MQTT 自动发现
+- **`server/`**：Express API 服务，负责与 ZLMediaKit 交互，管理 RTSP 拉流代理、录像、摄像头 MQTT 自动发现；另提供直播流辅助接口 `/api/stream/live/:id/{snap, record/start, record/stop, record/status, record-files, record-files/download}`（供现场采集直播页签使用，ZLM secret 仅服务端持有）
 - **`web/`**：Vue 3 前端，视频播放器、流管理、录像控制等界面
 - **`zlmediakit/`**：ZLMediaKit 流媒体服务二进制文件（支持 RTSP/RTMP/HLS/WebRTC）
 
@@ -147,6 +151,21 @@ npm start mqtt   # NanoMQ + 统一前端
 - **`mqtt-collector/`**：Express 服务，定期采集 NanoMQ 统计数据
 - **`frontend/`**：Vue 3 前端，MQTT 客户端列表和代理状态展示
 - **`nanomq/`**：NanoMQ MQTT 代理二进制文件及配置
+
+### dualcom-webview（现场采集——dualcom 设备对接）
+
+- **`server/`**：单个 Express 应用同时监听 **8091（图片）+ 8092（视频）** 双端口；multer 接收 multipart 上传、sharp 生成缩略图、better-sqlite3 持久化（`data/media.db`）、文件落盘 `storage/`；视频播放接口支持 HTTP Range（206）
+- **`web/`**：Vue 3 现场采集页（`FieldCollect.vue` + `field/` 组件库），由 unified-webview 的 `/dualcom` 路由挂载。三标签页布局：**照片 / 录像 / 现场直播**
+  - 照片/录像：文件名+备注搜索、设备/标签/日期筛选、排序、网格/列表视图、日期分组头、分页、批量选择（打标签/导出/删除）、备注与标签在线编辑、单文件下载、批量 ZIP 导出（当前筛选或勾选）
+  - 现场直播：流名搜索与排序、卡片进入可视区自动抓取首帧画面（浏览器端经 WebRTC/FLV 链路解码抽帧，不依赖板载 ffmpeg；周期刷新由"自动画面预览"开关控制）、"自动播放"开关（获取到流即自动播放，新流出现也会自动播）、一键"全部录制/全部停止录制"（顺序执行 + 结果汇总）、一键录制单路（ZLM startRecord/stopRecord，停止后点击「录制文件」即可查看/下载/播放历史录制，文件存于 ZLM 录制目录）、单路放大与全屏、网格/列表视图、画面旋转兜底（FLV/WebRTC 无旋转元数据时手动 0°/90°/180°/270°）；后端不可达时显示中文异常提示（横幅 + 统计卡"直播服务异常" + "数据可能已过期"徽标）
+  - 竖屏适配：照片/录像卡片按真实宽高比（EXIF/MP4 旋转矩阵已由缩略图管线与浏览器扶正）自适应容器 + 完整显示不裁剪；直播按推流宽高自适应，播放与快照均 contain 显示
+  - 直播鉴权：所有 ZLM 管理调用（截图/录制/录制文件）经宽带后端 `/api/stream/live/:id/*` 中转，`secret` 只存在服务端；统一前端 `/index/api` 代理仅放行 WebRTC 播放端点
+  - 注意：如日后在宽带-录像管理页启用录像配置（hook 会搬运 live 下的 MP4），直播页「录制文件」列表将不再看到被搬走的文件，两者保持默认互不干扰即可
+  - 统计区：6 项统计卡（可点击跳转并套用快捷筛选）+ 近 7 日上传趋势图；5s 增量自动刷新，选择/编辑期间改为浮标提示
+- **接口摘要**：`GET/POST/DELETE /api/v1/images|videos`、`PUT /:id`（备注/标签）、`GET /:id/download`、`POST /batch-delete|batch-tag|export`（ZIP 流式，限额+单并发）、`GET /api/v1/devices|tags`、`POST/DELETE /api/v1/tags`、`GET /api/v1/stats`、`GET /api/v1/stats/daily`
+- **对接的 dualcom 安卓端无需改动**：现场设备在 app"上传进度"页的齿轮里把服务器 IP 填为平台 IP 即可（图片 8091、视频 8092、直播 RTMP 1935 由 app 内部固定）
+- **嵌入式性能设计**（RK3568 级 ARM 板）：分页替代无限滚动、ZIP 流式零临时文件、导出限额（照片 300/次、录像 20/次）与单并发、直播快照串行节流（自动预览 30s/张）、录制状态仅录制期间轮询、页面隐藏即停轮询、前端零新依赖（后端仅新增纯 JS `archiver`）
+- **联调工具**：`node scripts/test/test-dualcom-api.cjs`（素材 API 全链路自测，真实数据只读）、`node scripts/test/test-live-api.cjs`（直播链路测试：无推流时验证鉴权与路由管道，检测到真实推流自动执行快照/录制/录制文件/下载 Range 完整 E2E）、`powershell -ExecutionPolicy Bypass -File scripts/test/test-stack.ps1`（Windows 一键起停 ZLM+broadband+dualcom 并跑全部测试）、`node scripts/check-sfc.cjs`（SFC 编译校验）
 
 ### unified-webview（统一前端壳）
 

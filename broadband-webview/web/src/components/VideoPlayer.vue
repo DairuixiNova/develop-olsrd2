@@ -4,6 +4,7 @@
       ref="videoRef"
       muted
       playsinline
+      :style="{ objectFit: fit }"
       @error="onVideoError"
       @playing="onPlaying"
       @waiting="onWaiting"
@@ -31,7 +32,9 @@ const props = defineProps({
   flvUrl: { type: String, default: '' },
   webrtcUrl: { type: String, default: '' },
   name: { type: String, default: '' },
-  autoplay: { type: Boolean, default: false }
+  autoplay: { type: Boolean, default: false },
+  // 画面填充方式：cover 铺满裁切（宽带大屏默认）/ contain 完整显示（竖屏直播等）
+  fit: { type: String, default: 'cover' }
 });
 
 const emit = defineEmits(['status-change']);
@@ -491,9 +494,8 @@ function initWebrtcPlayer(myAttempt) {
           reconnecting.value = false;
           emit('status-change', 'online');
           log(`FIRST FRAME RENDERED at ${dt}ms`);
-          videoRef.value.removeEventListener('timeupdate', onFirstFrame);
-          // 首帧后开始定期统计
-          startStatsLogging();
+          // 组件可能已卸载（videoRef 为 null），判空避免回调竞态抛错
+          videoRef.value?.removeEventListener('timeupdate', onFirstFrame);
         };
         videoRef.value.addEventListener('timeupdate', onFirstFrame, { once: false });
         // 兜底：3s 后还没首帧也报 online，并输出详细诊断
@@ -765,7 +767,7 @@ onActivated(() => {
   initPlayer();
 });
 
-defineExpose({ play, pause, retry, status, isConnecting, reconnecting });
+defineExpose({ play, pause, retry, status, isConnecting, reconnecting, videoEl: videoRef });
 </script>
 
 <style scoped lang="scss">

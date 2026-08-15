@@ -10,7 +10,8 @@
     "narrowband-webview/web",
     "mqtt-webview/frontend",
     "mqtt-webview/mqtt-collector",
-    "unified-webview"
+    "unified-webview",
+    "dualcom-webview"
   ],
   "scripts": {
     "start": "node scripts/startAll.mjs",
