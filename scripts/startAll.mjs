@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { X509Certificate } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import net from "node:net";
 import { fileURLToPath } from "node:url";
 
 const currentFile = fileURLToPath(import.meta.url);
@@ -130,6 +131,31 @@ const services = [
 let shuttingDown = false;
 const children = [];
 
+// 记录 ZLMediaKit / NanoMQ 的进程信息，用于优雅停止（shutdown 时优先直杀/直停，
+// 避免 pkill -f 匹配到自身 shell 导致提示丢失、清理中断）
+let zlmPid = null;
+let nanomqBin = null;
+let nanomqConfDir = null;
+
+// 探测 TCP 端口是否已监听（用于确认 ZLMediaKit / NanoMQ 是否真正启动成功）
+function waitForPort(port, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const tryOnce = () => {
+      const sock = net.connect({ host: "127.0.0.1", port }, () => {
+        sock.destroy();
+        resolve(true);
+      });
+      sock.on("error", () => {
+        sock.destroy();
+        if (Date.now() - start < timeoutMs) setTimeout(tryOnce, 200);
+        else resolve(false);
+      });
+    };
+    tryOnce();
+  });
+}
+
 function getLanIps() {
   const interfaces = os.networkInterfaces();
   const ips = [];
@@ -157,7 +183,10 @@ function runNpmScript(cwd, scriptName, key) {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
     env: process.env,
-    shell: false
+    shell: false,
+    // 独立进程组：shutdown 时可按组级联清理（仅发 SIGTERM 给 npm 会导致其
+    // 子进程如 nodemon/tsx 变孤儿残留）
+    detached: !isWin
   });
 
   child.stdout.on("data", (chunk) => {
@@ -194,9 +223,14 @@ function killChild(child) {
   }
 
   try {
-    child.kill("SIGTERM");
+    // 负 pid = 进程组：级联终止 npm 及其全部子进程（nodemon/tsx/node 等）
+    process.kill(-child.pid, "SIGTERM");
   } catch {
-    // no-op
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // no-op
+    }
   }
 }
 
@@ -212,10 +246,24 @@ function shutdown(code = 0) {
       console.log("[zlmediakit] stopped");
     } catch {}
   } else {
-    try {
-      execSync("pkill -f MediaServer", { stdio: "ignore" });
-      console.log("[zlmediakit] stopped");
-    } catch {}
+    let stopped = false;
+    // 优先直发 SIGTERM（优雅退出）；进程已不在则视为已停止
+    if (zlmPid) {
+      try {
+        process.kill(zlmPid, "SIGTERM");
+        stopped = true;
+      } catch (e) {
+        if (e.code === "ESRCH") stopped = true;
+      }
+    }
+    // 兜底：括号技巧避免 pkill -f 匹配到自身 shell（会导致提示丢失、清理中断）
+    if (!stopped) {
+      try {
+        execSync("pkill -f '[M]ediaServer'", { stdio: "ignore" });
+        stopped = true;
+      } catch {}
+    }
+    console.log(stopped ? "[zlmediakit] stopped" : "[zlmediakit] 未发现运行中的进程");
   }
 
   // Kill NanoMQ
@@ -225,16 +273,30 @@ function shutdown(code = 0) {
       console.log("[nanomq] stopped");
     } catch {}
   } else {
-    try {
-      execSync("pkill -f nanomq", { stdio: "ignore" });
-      console.log("[nanomq] stopped");
-    } catch {}
+    let stopped = false;
+    // 优先优雅停止（nanomq stop 读取 pid 文件，需要与启动时相同的 cwd）
+    if (nanomqBin && nanomqConfDir) {
+      try {
+        execSync(`"${nanomqBin}" stop`, { cwd: nanomqConfDir, stdio: "ignore" });
+        stopped = true;
+      } catch {}
+    }
+    // 兜底：括号技巧防自杀
+    if (!stopped) {
+      try {
+        execSync("pkill -f 'nano[m]q'", { stdio: "ignore" });
+        stopped = true;
+      } catch {}
+    }
+    console.log(stopped ? "[nanomq] stopped" : "[nanomq] 未发现运行中的进程");
   }
 
   for (const child of children) {
     killChild(child);
   }
-  process.exit(code);
+  console.log("[unified] all services stopped");
+  // 等待 stdout 管道缓冲刷出（tee/重定向场景下 process.exit 会丢失最后几行日志）
+  setTimeout(() => process.exit(code), 200);
 }
 
 function ensureSslCert() {
@@ -338,6 +400,7 @@ function startZLMediaKit() {
       stdio: "ignore",
       windowsHide: true
     });
+    zlmPid = child.pid;
     child.unref();
     console.log("[zlmediakit] MediaServer started");
   } else {
@@ -347,9 +410,17 @@ function startZLMediaKit() {
       stdio: "ignore",
       shell: false
     });
+    zlmPid = child.pid;
     child.unref();
     console.log("[zlmediakit] MediaServer started");
   }
+
+  // 探测 8082 确认启动成功（ZLM 日志被丢弃，用户需要明确的启动反馈）
+  waitForPort(8082, 5000).then((ok) => {
+    console.log(ok
+      ? "[zlmediakit] ✓ 已确认监听 :8082 (http/rtsp/rtmp)"
+      : "[zlmediakit] ✗ 警告：:8082 无响应，MediaServer 可能未正常启动");
+  });
 
   // 3 秒后恢复原始配置，ZLMediaKit 已读取并缓存了 externIP
   if (origConfig) {
@@ -374,6 +445,8 @@ function startNanoMQ() {
   }
 
   const nanomqHome = path.dirname(conf); // nanomq config directory == nanomq home
+  nanomqBin = bin;
+  nanomqConfDir = nanomqHome;
 
   console.log(`[nanomq] Starting NanoMQ from: ${bin}`);
   console.log(`[nanomq] Using config: ${conf}`);
@@ -404,6 +477,13 @@ function startNanoMQ() {
     });
     child.unref();
   }
+
+  // 探测 1883 确认 NanoMQ 启动成功（daemon 化后日志不可见，需要明确的启动反馈）
+  waitForPort(1883, 5000).then((ok) => {
+    console.log(ok
+      ? "[nanomq] ✓ 已确认监听 :1883 (mqtt) / :8083 (ws) / :8085 (http api)"
+      : "[nanomq] ✗ 警告：:1883 无响应，NanoMQ 可能未正常启动");
+  });
 
   return { pid: 0 }; // dummy for children array
 }
