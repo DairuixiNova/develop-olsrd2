@@ -259,7 +259,8 @@ npm run build        # 生产构建
 ### 架构约定
 
 - 统一前端 (`unified-webview`) **只做引用和代理**，开发新功能请在对应子项目中修改，统一前端会自动引用。
-- ZLMediaKit 的 `externIP` 配置由 `startAll.mjs` 在启动时动态注入所有局域网 IP，确保各子网设备 WebRTC 连通性。
+- ZLMediaKit 的 `externIP` 配置由 `startAll.mjs` 在启动时动态注入所有局域网 IP，确保各子网设备 WebRTC 连通性；仅内容实际变化时才写入，且 3 秒后（含 Ctrl+C 早退）按原始字节还原 `config.ini`，不产生 git diff。
+- **级联停机设计（有意为之）**：`startAll.mjs` 中任一受管 Node 服务（宽带/窄带/mqtt-collector/dualcom/统一前端）异常退出，会整体停止全平台，防止个别服务静默半挂。注意 ZLM/NanoMQ 为 detached 启动、不在该保护范围内。生产/嵌入式部署若需要单服务自愈，请改用进程守护（systemd `Restart=on-failure` / pm2），或改造为"每服务带退避自动拉起、连续 N 次失败才整体停机"。
 - HTTPS 证书有效期为一年，`startAll.mjs` 会在到期前 7 天自动续签。也可手动运行 `npm run ssl` 强制续签（mkcert 的 CAROOT 默认为系统目录 `~/.local/share/mkcert`，可用环境变量 `CAROOT` 覆盖；Linux 下脚本会自动给随仓库的 mkcert 二进制补可执行权限）。
 - 窄带项目使用 TypeScript，开发时自动通过 `tsx watch` 热重载；宽带/dualcom 后端使用 nodemon 监听文件变化。
 - `Ctrl+C` 会触发优雅关闭，自动停止 ZLMediaKit、NanoMQ 及所有 Node.js 子进程。

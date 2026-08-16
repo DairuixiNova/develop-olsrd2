@@ -110,3 +110,8 @@ ssl/
 # ===========================================
 broadband-webview/zlmediakit/**/ffmpeg/
 broadband-webview/zlmediakit/config/config.ini.bak-*
+
+# ===========================================
+# ZLMediaKit Linux 运行时数据（录制/HLS 等）
+# ===========================================
+broadband-webview/zlmediakit/linux/**/www/

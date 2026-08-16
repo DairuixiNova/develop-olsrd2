@@ -204,6 +204,11 @@ function runNpmScript(cwd, scriptName, key) {
   child.on("exit", (code, signal) => {
     if (shuttingDown) return;
     console.error(formatLine(key, `exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})`));
+    // R6（设计选择，非缺陷）：任一受管服务异常退出即整体级联停机，防止个别服务
+    // 静默半挂造成"看似在线实则残缺"的平台状态。注意 ZLM/NanoMQ 为 detached
+    // spawn、不在此保护范围内（两者可独立挂），行为不一致属已知现状。
+    // 生产部署若需单服务自愈，请改用进程守护（systemd/pm2 的 Restart=on-failure
+    // 等），或在本处改为带退避的 per-service 自动拉起（连续 N 次失败再整体停机）。
     shutdown(1);
   });
 
@@ -238,6 +243,10 @@ function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log("\n[unified] stopping all services...");
+
+  // R7：早退兜底——正常路径由启动后 3s 的定时器还原 config.ini；
+  // 若在 3s 内收到 Ctrl+C/级联停机，此处按原始字节补还原，避免 git diff
+  restoreZlmConfig();
 
   // Kill ZLMediaKit
   if (isWin) {
@@ -335,6 +344,25 @@ function generateSsl() {
   }
 }
 
+// ---------- externIP 注入的字节级还原（R7 修复） ----------
+// 修复前：每次启动改写 config.ini，3s 后写回字符串；若启动期间退出（Ctrl+C、
+// 服务目录缺失级联停机等）恢复步骤被跳过，config.ini 残留注入值产生 git diff。
+// 修复：仅内容实际变化时才写；原始内容以 Buffer 保存按字节还原；退出兜底恢复。
+let zlmConfigOrigBuf = null;   // config.ini 原始字节（Buffer）
+let zlmConfigPath = null;
+let zlmConfigRestored = true;  // 无待恢复内容时为 true
+
+function restoreZlmConfig() {
+  if (zlmConfigRestored) return;
+  try {
+    writeFileSync(zlmConfigPath, zlmConfigOrigBuf);
+    zlmConfigRestored = true;
+    console.log('[zlmediakit] config restored');
+  } catch (e) {
+    console.error(`[zlmediakit] config restore failed: ${e.message}`);
+  }
+}
+
 function printBanner() {
   const lanIps = getLanIps();
   console.log("[unified] unified visualization platform startup");
@@ -369,15 +397,22 @@ function startZLMediaKit() {
 
   // 动态注入所有 LAN IP 到 externIP，确保各子网设备都能连上 WebRTC
   const allIps = ['127.0.0.1', ...getLanIps()];
-  let origConfig = null;
   if (existsSync(zlmConfig)) {
-    origConfig = readFileSync(zlmConfig, 'utf8');
-    const updated = origConfig.replace(
+    const origBuf = readFileSync(zlmConfig);   // Buffer：保留原始字节（含末尾空行等）
+    const origStr = origBuf.toString('utf8');
+    const updated = origStr.replace(
       /^externIP=.*$/m,
       `externIP=${allIps.join(',')}`
     );
-    writeFileSync(zlmConfig, updated, 'utf8');
-    console.log(`[zlmediakit] externIP = ${allIps.join(',')}`);
+    if (updated !== origStr) {
+      zlmConfigOrigBuf = origBuf;
+      zlmConfigPath = zlmConfig;
+      zlmConfigRestored = false;
+      writeFileSync(zlmConfig, updated, 'utf8');
+      console.log(`[zlmediakit] externIP = ${allIps.join(',')}（3s 后按原始字节还原）`);
+    } else {
+      console.log(`[zlmediakit] externIP 已含全部 LAN IP，无需改动 config.ini`);
+    }
   }
 
   if (!existsSync(zlmPath)) {
@@ -422,12 +457,9 @@ function startZLMediaKit() {
       : "[zlmediakit] ✗ 警告：:8082 无响应，MediaServer 可能未正常启动");
   });
 
-  // 3 秒后恢复原始配置，ZLMediaKit 已读取并缓存了 externIP
-  if (origConfig) {
-    setTimeout(() => {
-      writeFileSync(zlmConfig, origConfig, 'utf8');
-      console.log('[zlmediakit] config restored');
-    }, 3000);
+  // 3 秒后恢复原始配置，ZLMediaKit 已读取并缓存了 externIP（字节级还原）
+  if (!zlmConfigRestored) {
+    setTimeout(restoreZlmConfig, 3000);
   }
 
   return { pid: 0 }; // dummy for children array
