@@ -21,10 +21,11 @@
 #      脚本会先执行 `sudo -v` 提前校验权限（避免下载到一半才发现没权限），
 #      且仅支持 Debian/Ubuntu（apt 系）发行版，其他发行版会提示改用默认模式。
 #
-# 镜像：默认国内 npmmirror（与项目 .npmrc 一致），失败自动回退官方 nodejs.org。
+# 镜像：默认腾讯云（Node 安装包与 npm registry 均优先腾讯云，与项目 .npmrc 一致）；
+#       回退华为云，最后兜底官方 nodejs.org（滞后镜像自动跳过换源）。
 # 环境变量：
 #   NODE_INSTALL_DIR   自定义用户安装目录（默认 $HOME/.local/nodejs）
-#   NPM_REGISTRY       npm 全局安装镜像（默认 https://registry.npmmirror.com）
+#   NPM_REGISTRY       npm 全局安装镜像（默认 https://mirrors.cloud.tencent.com/npm/）
 #   NODE_MIRROR        强制使用指定 Node 下载镜像（测试/内网镜像用，如
 #                      http://127.0.0.1:8899 或 https://mirror.example.com/node）
 # =============================================================================
@@ -41,11 +42,11 @@ REQ_NODE_MIN="24.19.0"                                        # 精确最低版�
 REQ_NPM_MAJOR=12
 NODE_LINE="latest-v24.x"                                  # Node 24 LTS 最新版目录
 INSTALL_DIR="${NODE_INSTALL_DIR:-$HOME/.local/nodejs}"
-NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
+NPM_REGISTRY="${NPM_REGISTRY:-https://mirrors.cloud.tencent.com/npm/}"
 MIRRORS=(
-    "https://registry.npmmirror.com/-/binary/node"
-    "https://npmmirror.com/mirrors/node"
-    "https://nodejs.org/dist"
+    "https://mirrors.cloud.tencent.com/nodejs-release"      # 腾讯云（主，实测与官方同步）
+    "https://mirrors.huaweicloud.com/nodejs"                # 华为云
+    "https://nodejs.org/dist"                               # 官方兜底
 )
 if [ -n "${NODE_MIRROR:-}" ]; then
     MIRRORS=( "$NODE_MIRROR" )
@@ -71,7 +72,7 @@ usage() {
   --user, -u     安装到当前用户目录（默认，无需 sudo）
                  （默认目录: $HOME/.local/nodejs，可用环境变量 NODE_INSTALL_DIR 覆盖）
   --system, -s   Debian/Ubuntu 系统级安装（NodeSource apt 源，会提示输入 sudo 密码）
-  --check, -c    仅检查当前 node/npm 是否满足要求（node >= 24, npm >= 12）
+  --check, -c    仅检查当前 node/npm 是否满足要求（node >= 24.19.0, npm >= 12）
   -h, --help     显示本帮助
 EOF
 }
@@ -120,7 +121,14 @@ ver_ge() {
     [ "${a2:-0}" -gt "${b2:-0}" ] && return 0
     [ "${a2:-0}" -lt "${b2:-0}" ] && return 1
     a="${a#*.}"; b="${b#*.}"
-    [ "${a:-0}" -ge "${b:-0}" ]
+    a3="${a%%-*}"; b3="${b%%-*}"    # 去掉预发布后缀（如 -rc.1）再比较数字部分
+    [ "${a3:-0}" -gt "${b3:-0}" ] && return 0
+    [ "${a3:-0}" -lt "${b3:-0}" ] && return 1
+    # 主/次/修订数字相等时：带预发布后缀（-rc.x / -beta.x）视为小于正式版
+    case "$a" in
+        *-*) case "$b" in *-*) return 0 ;; *) return 1 ;; esac ;;
+        *)   return 0 ;;
+    esac
 }
 
 # ------------------------------------------------------------------ 下载 --
@@ -300,12 +308,6 @@ main() {
         die "未满足要求：需要 node >= $REQ_NODE_MIN 且 npm >= $REQ_NPM_MAJOR。运行 bash scripts/setup/setup-node.sh 即可自动安装"
     fi
 
-    # Node.js 24 官方已不再提供 32 位 armv7l / linux-x86 二进制
-    case "$ARCH" in
-        armv7l|x86)
-            die "检测到 $ARCH 架构：Node.js 24 官方二进制已不再提供 32 位版本（需 node >= $REQ_NODE_MIN）。请改用 64 位系统，或用发行版自带源 / 第三方构建自行安装 Node 24" ;;
-    esac
-
     # 情况一：node 已满足、仅 npm 过旧 —— 只升级 npm，不用重装 node
     if ver_ge "$node_ver" "$REQ_NODE_MIN"; then
         info "node $node_ver 已满足要求，仅需升级 npm 到 12.x ..."
@@ -340,7 +342,14 @@ main() {
         return 0
     fi
 
-    # 用户目录完整安装
+    # 用户目录完整安装（下载官方 tarball）
+    # 注意：Node.js 24 官方已不再提供 32 位 armv7l / linux-x86 二进制。
+    # 架构检查只放在此处（tarball 下载路径）：node 已满足时仅升级 npm 不涉及架构，
+    # --system 走 apt/发行版源，也不受官方 tarball 架构限制。
+    case "$ARCH" in
+        armv7l|x86)
+            die "检测到 $ARCH 架构：Node.js 24 官方二进制已不再提供 32 位版本（需 node >= $REQ_NODE_MIN）。请改用 64 位系统，或用发行版自带源 / 第三方构建自行安装 Node 24" ;;
+    esac
     command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 \
         || die "未找到 curl 或 wget，无法下载 Node。请先安装: sudo apt-get install -y curl"
     local url=""

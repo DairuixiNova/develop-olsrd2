@@ -8,7 +8,7 @@
     node >= 24，npm >= 12（packageManager: npm@12.0.2）。
 
     - 已满足要求：直接跳过；
-    - node 缺失或过旧：从镜像（默认国内 npmmirror，失败回退官方源）下载
+    - node 缺失或过旧：从镜像（默认腾讯云，失败回退华为云/官方源）下载
       最新 v24.x 的 zip，解压安装到 %LOCALAPPDATA%\Programs\nodejs，
       并把该目录写入【当前用户】PATH（无需管理员权限）；
     - node 已满足但 npm < 12：npm install -g npm@12。
@@ -48,13 +48,13 @@ $ReqNodeMin = '24.19.0'                                        # 精确最低版
 $ReqNpmMajor = 12
 $NodeLine = 'latest-v24.x'                                   # Node 24 LTS 最新版目录
 $Mirrors = @(
-    'https://registry.npmmirror.com/-/binary/node',
-    'https://npmmirror.com/mirrors/node',
-    'https://nodejs.org/dist'
+    'https://mirrors.cloud.tencent.com/nodejs-release',      # 腾讯云（主，实测与官方同步）
+    'https://mirrors.huaweicloud.com/nodejs',                # 华为云
+    'https://nodejs.org/dist'                                # 官方兜底
 )
 if ($env:NODE_MIRROR) { $Mirrors = @($env:NODE_MIRROR) }     # 测试/内网镜像用
 
-$NpmRegistry = if ($env:NPM_REGISTRY) { $env:NPM_REGISTRY } else { 'https://registry.npmmirror.com' }
+$NpmRegistry = if ($env:NPM_REGISTRY) { $env:NPM_REGISTRY } else { 'https://mirrors.cloud.tencent.com/npm/' }
 
 if (-not $InstallDir) {
     $localAppData = $env:LOCALAPPDATA
@@ -249,11 +249,6 @@ if ($Check) {
     Die "未满足要求：需要 node >= $ReqNodeMin 且 npm >= $ReqNpmMajor。直接运行本脚本（不带 -Check）即可自动安装"
 }
 
-# Node.js 24 官方已不再提供 32 位 Windows（win-x86）二进制
-if ($Arch -eq 'x86') {
-    Die '检测到 32 位 x86 系统：Node.js 24 官方已不再提供 win-x86 安装包（需 node >= 24.19.0）。请使用 64 位系统，或前往官网手动安装'
-}
-
 # 旧版 Node 位于系统目录时的遮蔽提醒
 if ($nodeMaj -gt 0 -and -not $nodeOk) {
     try { $oldNodePath = (Get-Command node -ErrorAction Stop).Source } catch { $oldNodePath = '' }
@@ -265,7 +260,12 @@ if ($nodeMaj -gt 0 -and -not $nodeOk) {
 }
 
 if (-not $nodeOk) {
-    # 需要完整安装：先从镜像解析最新 v24.x 下载地址（多个镜像依次尝试）
+    # 需要完整安装：Node.js 24 官方已不再提供 32 位 Windows（win-x86）二进制。
+    # 该检查只放在此处（下载安装包路径）：node 已满足时仅升级 npm 不涉及架构。
+    if ($Arch -eq 'x86') {
+        Die '检测到 32 位 x86 系统：Node.js 24 官方已不再提供 win-x86 安装包（需 node >= 24.19.0）。请使用 64 位系统，或前往官网手动安装'
+    }
+    # 先从镜像解析最新 v24.x 下载地址（多个镜像依次尝试）
     $zipUrl = ''
     $release = $null
     foreach ($base in $Mirrors) {

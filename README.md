@@ -95,7 +95,9 @@ bash scripts/setup/setup-node.sh --check    # 仅检查版本
 
 > **Linux 权限说明**：默认用户目录安装不需要任何 root 权限；`--system` 模式会先执行 `sudo -v` 校验权限再开始安装，避免下载到一半才发现没权限；非 Debian/Ubuntu 发行版不支持 `--system`，请用默认模式。
 
-> **镜像说明**：Node 安装包与 npm 全局安装默认走国内 npmmirror（与项目 `.npmrc` 一致），镜像不可用时自动回退官方源；可用环境变量 `NODE_INSTALL_DIR` / `NPM_REGISTRY` / `NODE_MIRROR` 自定义安装目录、npm 镜像与 Node 下载镜像。
+> **镜像说明**：Node 安装包依次尝试腾讯云 → 华为云 → 官方 nodejs.org 兜底（项目要求 node >= 24.19.0，滞后镜像会被自动跳过换源）；npm 全局安装走腾讯云（与项目 `.npmrc` 一致，且腾讯云支持 `npm audit`）。可用环境变量 `NODE_INSTALL_DIR` / `NPM_REGISTRY` / `NODE_MIRROR` 自定义安装目录、npm 镜像与 Node 下载镜像。
+
+> **32 位系统注意**：Node.js 24 官方二进制仅提供 64 位（x64 / arm64）；在 32 位系统（armv7l / x86）上脚本会明确拒绝并提示替代方案（发行版自带源或自行构建），不会误装旧版。
 
 安装完成后**新开一个终端**确认版本，即可继续：
 
@@ -136,13 +138,13 @@ npm start dc     # dualcom 现场采集 + 统一前端
 
 ### 安装镜像源
 
-**项目已默认使用国内镜像**：根目录 `.npmrc` 配置了 `registry=https://registry.npmmirror.com`（并配合 `replace-registry-host` 自动改写 lockfile 中的官方源地址），**本机与 ARM 板部署（deploy_arm.sh 会随包带上 .npmrc）均无需任何手动设置**。`npm ci` / `npm install` 自动走镜像。
+**项目已默认使用国内镜像**：根目录 `.npmrc` 配置了 `registry=https://mirrors.cloud.tencent.com/npm/`（并配合 `replace-registry-host` 自动改写 lockfile 中的官方源地址），**本机与 ARM 板部署（deploy_arm.sh 会随包带上 .npmrc）均无需任何手动设置**。`npm ci` / `npm install` / `npm audit` 全部自动走镜像（腾讯云已实现安全审计接口，实测 `npm audit` 通过。
 
-需要临时切回官方源时（**`npm audit` 必须走官方源**：npmmirror 未实现安全审计接口，会报 `404 NOT_IMPLEMENTED`）：
+需要临时切回官方源时：
 
 ```bash
 npm ci --registry=https://registry.npmjs.org
-npm audit --registry=https://registry.npmjs.org   # 安全检查必须指定官方源
+npm audit --registry=https://registry.npmjs.org   # 官方源兜底（腾讯云源 audit 亦可用）
 ```
 
 ### 局域网设备访问 HTTPS
@@ -278,7 +280,7 @@ npm run build        # 生产构建
 | 消息队列 | NanoMQ 0.20.8 (MQTT) |
 | 包管理 | npm workspaces (monorepo) + package-lock.json 锁定 |
 
-> 依赖统一升级至当前最新稳定版本（`npm audit --registry=https://registry.npmjs.org` 保持 0 漏洞），升级流程见「开发注意事项」。
+> 依赖统一升级至当前最新稳定版本（`npm audit` 保持 0 漏洞，默认腾讯云源即可），升级流程见「开发注意事项」。
 
 ## 开发注意事项
 
@@ -286,9 +288,9 @@ npm run build        # 生产构建
 
 - **必须在根目录执行 `npm ci`（或 `npm install`）**，不要在各子目录单独安装。项目使用 npm workspaces，依赖统一安装在根目录 `node_modules`。换设备后若发现 `package-lock.json` 出现大量改动，说明用了 `npm install` 重新解析了版本，请改用 `npm ci` 并丢弃该改动。
 - **Node/npm 版本固定**：`package.json` 声明了 `engines`（node >= 24、npm >= 12）与 `packageManager`（npm@12.0.2），`.npmrc` 开启 `engine-strict`；建议配合 corepack（`corepack enable`）或 volta 自动使用固定版本。版本不满足时 npm 会报错（EBADENGINE，含 Required/Actual 对照），按「环境准备」安装/升级即可。
-- **依赖安全**：提交前运行 `npm audit --registry=https://registry.npmjs.org`（当前为 0 漏洞；默认镜像 npmmirror 未实现 audit 接口，必须指定官方源）。升级依赖用 `npm install <包名>` 后连同 lockfile 一起提交；禁止在换设备/CI 时用 `npm install` 全量重解析。
+- **依赖安全**：提交前运行 `npm audit`（当前为 0 漏洞；默认腾讯云源支持 audit，无需切官方源）。升级依赖用 `npm install <包名>` 后连同 lockfile 一起提交；禁止在换设备/CI 时用 `npm install` 全量重解析。
 - **Linux 部署注意**：仓库内置 ZLMediaKit 与 mkcert 的 Linux/Windows 二进制，但 **NanoMQ 仅内置 Windows 版**——Linux 上首次运行前必须执行 `bash scripts/install_nanomq_linux.sh`（自动下载解包对应架构的 NanoMQ 0.20.8，依赖 `curl` 与 `dpkg-deb`）。新机器可先运行 `bash scripts/setup/setup-node.sh` 自动装好 node/npm 再继续。
-- **ARM 板部署（`deploy_arm.sh`）**：会自动安装 **Node.js 最新 LTS（24.x）** 与 **npm 最新版（12.x）**（NodeSource 源安装 Node 后执行 `npm install -g npm@latest` 升级，与根 `engines` 要求一致）；若目标机已就绪（node >= 24 且 npm >= 12）则跳过安装。也可在板上直接执行 `bash scripts/setup/setup-node.sh --system` 完成同样的系统级安装。部署时的 `npm ci` 同样受项目 `.npmrc` 默认镜像源加速。
+- **ARM 板部署（`deploy_arm.sh`）**：会自动安装 **Node.js 最新 LTS（24.x）** 与 **npm 最新版（12.x）**（NodeSource 源安装 Node 后执行 `npm install -g npm@latest` 升级，与根 `engines` 要求一致）；若目标机已就绪（node >= 24 且 npm >= 12）则跳过安装。64 位 Debian/Ubuntu 类系统（x64/arm64）也可在板上直接执行 `bash scripts/setup/setup-node.sh --system` 完成同样的系统级安装。**注意 32 位 ARM 板（armv7l，如 RV1106）：Node.js 24 官方已不再发布 32 位二进制，且 buildroot 系统无 apt，无法用本脚本安装**——需在 SDK 中自行构建 Node 或预置到 `/opt/node`（`deploy_arm.sh` 会优先使用 `/opt/node/bin/node`）。部署时的 `npm ci` 同样受项目 `.npmrc` 默认镜像源加速。
 
 ### 架构约定
 
