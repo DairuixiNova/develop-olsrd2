@@ -10,7 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const zlmediakit = require('./zlmediakit');
-const recordingConfig = require('../config.recording');
+const cleanupConfig = require('../config.cleanup');
 
 /** streamId / 目录名 / 文件名 白名单字符集（防注入） */
 function parseId(raw) {
@@ -20,7 +20,7 @@ function parseId(raw) {
 
 /** 录制文件根目录解析：优先 ZLM 返回的绝对 rootPath，回退 ZLM 根 + mp4SavePath */
 function resolveRecordRoot(rootPath) {
-  const cfg = recordingConfig.getConfig();
+  const cfg = cleanupConfig.getConfig();
   const ZLM_ROOT = path.join(__dirname, '../../../zlmediakit');
   if (rootPath && path.isAbsolute(rootPath)) return path.normalize(rootPath);
   const rel = rootPath || cfg.mp4SavePath || './www';

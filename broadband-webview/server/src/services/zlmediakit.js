@@ -279,49 +279,10 @@ class ZLMediaKitService {
     return this.request('get', '/index/api/getServerInfo');
   }
 
-  async openRtpServer(streamId, rtspUrl) {
-    return this.request('post', '/index/api/addStreamProxy', {
-      vhost: '__defaultVhost__',
-      app: config.stream.app,
-      stream: streamId,
-      url: rtspUrl,
-      enable_hls: 1,
-      enable_mp4: 1,
-      enable_rtmp: 1
-    });
-  }
-
-  async closeStream(streamId) {
-    return this.request('post', '/index/api/close_streams', {
-      stream: streamId,
-      app: config.stream.app,
-      vhost: '__defaultVhost__',
-      schema: 'rtsp'
-    });
-  }
-
-  async delStreamProxy(streamId) {
-    const key = `__defaultVhost__/${config.stream.app}/${streamId}`;
-    return this.request('post', '/index/api/delStreamProxy', {
-      key,
-      stream: streamId,
-      app: config.stream.app,
-      vhost: '__defaultVhost__'
-    });
-  }
-
-  async getStreamInfo(streamId) {
-    return this.request('get', '/index/api/getRtpInfo', { stream: streamId });
-  }
-
   getHlsUrl(streamId) {
     // 相对路径：经前端 Vite 代理（/live → 8082）访问，
     // 避免返回 http://127.0.0.1:8082 导致局域网客户端不可达
     return `/live/${streamId}/hls.m3u8`;
-  }
-
-  getRtspUrl(streamId) {
-    return `rtsp://${zlmediakit.host}:554/${config.stream.app}/${streamId}`;
   }
 
   getWebrtcUrl(streamId) {

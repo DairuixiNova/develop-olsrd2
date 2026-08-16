@@ -8,7 +8,6 @@ const liveStreamRoutes = require('./routes/liveStreams');
 const liveRecordingsRoutes = require('./routes/liveRecordings');
 const liveRecordWatchdog = require('./services/liveRecordWatchdog');
 const serverRoutes = require('./routes/server');
-const recordingRoutes = require('./routes/recording');
 const recordingCleanup = require('./services/recordingCleanup');
 const cameraSensorRoutes = require('./routes/cameraSensor');
 const cameraSensorMqtt = require('./services/cameraSensorMqtt');
@@ -80,7 +79,6 @@ app.use('/api/stream', streamRoutes);
 app.use('/api/stream/live', liveStreamRoutes); // 直播流截图/录制/录制文件（挂载在 /live 列表路由之后）
 app.use('/api/stream/live-recordings', liveRecordingsRoutes); // 跨流录制文件聚合（列表/删除/导出）
 app.use('/api/server', serverRoutes);
-app.use('/api/recordings', recordingRoutes);
 app.use('/api/camera-sensor', cameraSensorRoutes);
 
 // Health check
@@ -96,15 +94,9 @@ app.listen(PORT, async () => {
   log(`DataVision Server running on port ${PORT}`);
   console.log(`DataVision Server running on port ${PORT}`);
 
-  // 恢复所有已启用的摄像头拉流
-  const { restoreStreams } = streamRoutes;
-  if (restoreStreams) {
-    // 等待 ZLMediaKit 就绪
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    await restoreStreams();
-  }
+  // RTMP 架构：无需恢复拉流代理（设备主动推流，ZLM 自行收流）
 
-  // 启动录像清理守护进程
+  // 启动录像清理守护进程（www/record/live 按天清理）
   recordingCleanup.startDaemon();
 
   // 启动现场直播录制看门狗（对齐 ZLM 缓存录制与"自动录制"开关，防止缓存分片堆积）

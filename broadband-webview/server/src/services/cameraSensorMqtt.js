@@ -22,7 +22,7 @@ function handleMessage(topic, payload) {
     return;
   }
 
-  const { device_id, zone, ip, online, timestamp, reason, type, result } = data;
+  const { device_id, zone, ip, online, timestamp, reason, type, result, stream, transport } = data;
 
   // 检查是否是命令响应
   if (type === 'response' && device_id && result) {
@@ -50,20 +50,21 @@ function handleMessage(topic, payload) {
   if (online === true) {
     // 在线消息
     cameraSensorStore.handleOnline(device_id, zone, ip, timestamp);
-    console.log(`[CameraSensorMqtt] Device online: ${device_id} (zone: ${zone}, ip: ${ip})`);
+    console.log(`[CameraSensorMqtt] Device online: ${device_id} (zone: ${zone}, ip: ${ip}, stream: ${stream || `cam_${device_id}`}, transport: ${transport || 'rtmp'})`);
 
-    // 自动创建流媒体配置并开始拉流
+    // 登记制：仅登记设备（streams.json），不再创建 ZLM 拉流代理。
+    // 推流在线状态由前端轮询 /api/stream/live（rtmp_push）获得。
     if (cameraSensorStream) {
       cameraSensorStream.createStreamForDevice(device_id, zone, ip).then(result => {
         if (result.success) {
-          console.log(`[CameraSensorMqtt] Stream ${result.created ? 'created' : 'restored'}: ${result.stream.id}`);
-          // 流建立成功后，主动发送状态查询请求以缓存配置
+          console.log(`[CameraSensorMqtt] Device ${result.created ? 'registered' : 'already registered'}: ${result.stream.id}`);
+          // 主动发送状态查询请求以缓存配置（供设备参数展示）
           publishControl(zone, device_id, 'status');
         } else {
-          console.warn(`[CameraSensorMqtt] Stream creation failed: ${result.error}`);
+          console.warn(`[CameraSensorMqtt] Device registration failed: ${result.error}`);
         }
       }).catch(e => {
-        console.error(`[CameraSensorMqtt] Stream creation error: ${e.message}`);
+        console.error(`[CameraSensorMqtt] Device registration error: ${e.message}`);
       });
     }
   } else if (online === false) {
