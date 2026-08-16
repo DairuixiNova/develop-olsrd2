@@ -152,7 +152,7 @@ npm ci --registry=https://registry.npmjs.org
 | 8090 | HTTP | MQTT 收集器 (Express) | 0.0.0.0 | MQTT 统计与客户端列表 |
 | 8091 | HTTP | dualcom 图片服务 (Express) | 0.0.0.0 | dualcom 拍照上传 /api/v1/images（单进程双端口，与 8092 同应用） |
 | 8092 | HTTP | dualcom 视频服务 (Express) | 0.0.0.0 | dualcom 录像上传 /api/v1/videos（支持 Range 播放） |
-| 1935 | RTMP | ZLMediaKit | :: | dualcom 现场直播推流入口（rtmp://<IP>:1935/live/<streamKey>） |
+| 1935 | RTMP | ZLMediaKit | :: | 现场直播推流入口（rtmp://<IP>:1935/live/<streamKey>）；RV1106 推 `cam_<device_id>`，dualcom App 推自有 streamKey，两来源按登记表区分展示 |
 | 1883 | TCP | NanoMQ MQTT | 0.0.0.0 | 原生 MQTT 协议 |
 | 5000 | UDP | 窄带数据采集 | 0.0.0.0 | 传感器遥测数据接收 |
 
@@ -162,7 +162,7 @@ npm ci --registry=https://registry.npmjs.org
 
 ### broadband-webview（宽带——视频监控）
 
-- **`server/`**：Express API 服务（RTMP 推流架构）：设备 MQTT 上线自动登记（streams.json），主接口 `/api/stream/live` 过滤 ZLM `rtmp_push` 流并叠加设备在线状态；录像统一 type=1（自动录制开关 + 录制看门狗 + www/record/live 按天清理）；另提供直播流辅助接口 `/api/stream/live/:id/{snap, record/start, record/stop, record/status, record-files, record-files/download}`（ZLM secret 仅服务端持有）
+- **`server/`**：Express API 服务（RTMP 推流架构）：设备 MQTT 上线自动登记（streams.json），主接口 `/api/stream/live` 按来源过滤 ZLM `rtmp_push` 流（`?source=bb`=RV1106 登记流；默认=dualcom App 流）并叠加设备在线状态；录像统一 type=1（自动录制开关 + 录制看门狗 + www/record/live 按天清理）；另提供直播流辅助接口 `/api/stream/live/:id/{snap, record/start, record/stop, record/status, record-files, record-files/download}`（ZLM secret 仅服务端持有）
 - **`web/`**：Vue 3 前端，视频监测页（复用 dualcom field 直播组件 LiveSection：网格/列表、WebRTC/FLV/HLS 播放、录制、录制文件、画面旋转）、设备登记等界面
 - **`zlmediakit/`**：ZLMediaKit 流媒体服务二进制文件（支持 RTSP/RTMP/HLS/WebRTC）
 

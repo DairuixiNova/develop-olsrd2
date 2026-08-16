@@ -27,7 +27,7 @@ function unwrap(res) {
 
 export const api = {
   // ---------- 现场直播（rtmp_push，宽带后端 /api/stream/live） ----------
-  liveStreams() { return http.get(`${apiBase}/stream/live`, { timeout: 5000 }).then(unwrap); },
+  liveStreams() { return http.get(`${apiBase}/stream/live`, { params: { source: 'bb' }, timeout: 5000 }).then(unwrap); },
 
   // ---------- 摄像头设备（MQTT 在线状态/区域，供设备控制） ----------
   cameraSensors() { return http.get(`${apiBase}/camera-sensor/list`, { timeout: 5000 }).then(unwrap); },

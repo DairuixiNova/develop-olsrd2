@@ -146,7 +146,7 @@ function onLiveError(msg) {
 
 async function fetchLiveStats() {
   try {
-    const res = await axios.get(`${apiPrefix}/stream/live`, { timeout: 5000 });
+    const res = await axios.get(`${apiPrefix}/stream/live`, { params: { source: 'bb' }, timeout: 5000 });
     if (res.data.success) {
       liveStreams.value = res.data.data;
       serverOnline.value = true;

@@ -157,13 +157,30 @@ function enrich(entry, registry, devices) {
 
 /**
  * GET /api/stream/live - 设备主动推上来的现场直播流（主接口）
+ *
+ * 推流来源区分（2026-08-16 按设备来源拆分）：
+ *  - ?source=bb       → 仅 RV1106 摄像头流（streamId 在 streams.json 登记表中，MQTT 自动登记）
+ *  - 默认（无参数）    → 仅 dualcom App 现场设备流（rtmp_push 中排除 bb 登记流）
+ *                        ——dualcom 现场采集页零改动自动获得正确视角
+ * 两种设备来源不同，视频监测页与现场采集页各自只显示自己的流。
  */
 router.get('/live', async (req, res) => {
   try {
+    const source = req.query.source || 'dualcom';
     const pushed = await collectPushedStreams();
     const registry = await registryIndex();
     const devices = deviceIndex();
-    const data = [...pushed.values()].map((e) => enrich(e, registry, devices));
+
+    let list = [...pushed.values()];
+    if (source === 'bb') {
+      // bb 视角：仅登记在 streams.json 的流（RV1106，cam_<device_id>）
+      list = list.filter((e) => !!registry[e.streamId]);
+    } else {
+      // dualcom 视角：排除 bb 登记流（dualcom App 现场设备）
+      list = list.filter((e) => !registry[e.streamId]);
+    }
+
+    const data = list.map((e) => enrich(e, registry, devices));
     res.json({ success: true, data });
   } catch (error) {
     console.error('Error getting live streams:', error);
