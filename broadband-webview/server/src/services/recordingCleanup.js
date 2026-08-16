@@ -63,8 +63,9 @@ async function saveCleanupState(state) {
   await fsPromises.writeFile(CLEANUP_STATE_FILE, JSON.stringify(state, null, 2));
 }
 
-/** 白名单：允许清理的录制 app 目录（dc_record 属 dualcom 用户显式录制，绝不清理） */
-const CLEANUP_APPS = ['bb_record', 'live'];
+/** 白名单：允许清理的录制 app 目录（dc_record 属 dualcom 用户显式录制，绝不清理）。
+ *  顺序即强制磁盘清理的删除优先级：live（缓存垃圾）先于 bb_record（用户录制）。 */
+const CLEANUP_APPS = ['live', 'bb_record'];
 
 /** 安全获取各清理根；断言防重构误伤 dc_record：
  *  - app='live'      → 根 = <record>/live（basename 即 live）
@@ -134,7 +135,8 @@ async function removeDateDir(entry) {
 }
 
 /**
- * 按保留天数删除过期日期目录
+ * 按保留天数删除过期日期目录（保留期按 app 分设：live 用 cacheRetentionDays，
+ * bb_record 用 retentionDays；0 表示该 app 永久保存）
  */
 async function cleanupExpiredFiles() {
   const roots = getCleanupRoots();
@@ -144,21 +146,21 @@ async function cleanupExpiredFiles() {
   }
 
   const config = cleanupConfig.getConfig();
-  if (config.retentionDays === 0) {
-    log('保留天数设置为永久保存，跳过过期清理');
-    return { deleted: 0, freed: 0 };
-  }
+  const retentionFor = (app) => (app === 'live' ? config.cacheRetentionDays : config.retentionDays);
 
   const now = Date.now();
-  const maxAge = config.retentionDays * 24 * 60 * 60 * 1000;
-  const cutoffTime = new Date(now - maxAge);
-
-  log(`开始清理过期录制（${CLEANUP_APPS.join('/')} app，dc_record 不清理），阈值: ${config.retentionDays} 天前 (${cutoffTime.toISOString()})`);
+  log(`开始清理过期录制（${CLEANUP_APPS.map((a) => `${a}=${retentionFor(a)}天`).join('/')}，dc_record 不清理）`);
 
   let deletedCount = 0;
   let freedBytes = 0;
 
   for (const { app, root } of roots) {
+    const retentionDays = retentionFor(app);
+    if (retentionDays === 0) {
+      log(`app=${app} 保留天数设置为永久保存，跳过过期清理`);
+      continue;
+    }
+    const cutoffTime = new Date(now - retentionDays * 24 * 60 * 60 * 1000);
     const dateDirs = await listDateDirs(root);
     for (const entry of dateDirs) {
       if (entry.mtimeMs && entry.mtimeMs < cutoffTime.getTime()) {

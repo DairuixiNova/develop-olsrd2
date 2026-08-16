@@ -11,8 +11,13 @@ const fs = require('fs');
 const CONFIG_FILE = path.join(__dirname, 'data/cleanup_config.json');
 
 const DEFAULT_CONFIG = {
-  // 录像保留天数：0 表示永久保存，默认 15 天
+  // 用户录制（bb_record，RV1106 显式/自动录制）保留天数：0 表示永久保存，默认 15 天
   retentionDays: 15,
+
+  // ZLM 缓存录制（live，enable_mp4 自动产物，用户列表不可见、无分离落盘价值）
+  // 保留天数：0 表示永久保存，默认 1 天（嵌入式部署磁盘敏感，缓存应尽快回收）
+  // dc_record（dualcom 用户录制）按设计不变量绝不清理，无需配置
+  cacheRetentionDays: 1,
 
   // 磁盘空间预警阈值（字节），默认 1GB
   diskSpaceThreshold: 1024 * 1024 * 1024,

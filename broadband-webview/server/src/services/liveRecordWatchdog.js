@@ -23,10 +23,12 @@ const { recordCustomizedBase } = require('./recordFiles');
 const CONFIG_FILE = path.join(__dirname, '../data/live_config.json');
 const POLL_MS = 3000;
 const CACHE_FILE_MATCH_MS = 15 * 1000; // 缓存分片文件名时间戳与停止时刻的容差
+const AUTO_START_RETRY_MS = 30 * 1000; // 自动录制启动失败后的重试节流
 
 const explicitSet = new Set();    // 用户显式录制中的流（看门狗不干预）
 const autoStartedMap = new Map(); // streamId -> label：看门狗按"自动录制"启动/接管的流（开关关闭时自动停止）
 const seenOffIds = new Set();     // 自动录制关期间出现过的流（开关重新打开后不补录）
+const autoRetryAt = new Map();    // streamId -> 最早可重试时间戳（startRecord 失败节流，防日志刷屏）
 
 let timer = null;
 
@@ -88,6 +90,24 @@ async function deleteJustStoppedCacheFile(streamId) {
   }
 }
 
+/**
+ * 停止流的 ZLM 缓存录制（enable_mp4，app='live'）并删除刚停掉的缓存分片。
+ * 显式/自动录制均带 customized_path 落 bb_record/dc_record，live/ 只会有缓存分片，
+ * 因此此操作绝不触碰用户可见录制文件。
+ * 调用方需自行判断当前录制是否为缓存（如 /record/start 先查分离目录今日文件）。
+ */
+async function stopCacheRecording(streamId) {
+  try {
+    const r = await zlmediakit.stopRecordStream(streamId, 'live');
+    if (!r || r.code !== 0) {
+      console.log(`[liveWatchdog] 停止缓存录制（无活动录制或已停）: ${streamId}${r && r.msg ? ` (${r.msg})` : ''}`);
+    }
+  } catch (e) {
+    console.warn(`[liveWatchdog] 停止缓存录制失败 ${streamId}:`, e.message);
+  }
+  await deleteJustStoppedCacheFile(streamId);
+}
+
 async function tick() {
   let list;
   try {
@@ -102,6 +122,7 @@ async function tick() {
   for (const id of [...explicitSet]) if (!online.has(id)) explicitSet.delete(id);
   for (const id of [...autoStartedMap.keys()]) if (!online.has(id)) autoStartedMap.delete(id);
   for (const id of [...seenOffIds]) if (!online.has(id)) seenOffIds.delete(id);
+  for (const id of [...autoRetryAt.keys()]) if (!online.has(id)) autoRetryAt.delete(id);
 
   // 自动录制开关从开→关：停止由自动录制启动的流（已产生的文件保留）
   if (!autoRecord) {
@@ -125,15 +146,31 @@ async function tick() {
       const recording = !!(rr && rr.code === 0 && rr.status);
 
       if (autoRecord) {
-        // 自动录制开：新出现的流自动开始录制（关状态期间见过的流不补录）；
-        // 已在录制的流（例如未来 ZLM 支持 on_publish 提前录制）纳入自动停止范围
-        if (!explicitSet.has(streamId) && !seenOffIds.has(streamId)) {
-          if (!recording) {
-            const cp = recordCustomizedBase(label);
-            const s = await zlmediakit.startRecordStream(streamId, 'live', cp);
-            if (s && s.code === 0) console.log(`[liveWatchdog] 自动录制：已开始录制新流 ${streamId} (label=${label})`);
+        // 自动录制开：新出现的流一律「停缓存 → 删分片 → 起分离目录显式录制」。
+        // 根因（R3）：enable_mp4=1 时推流即缓存录制，isRecording 对稳定流恒为 true，
+        // 若以 !recording 判断则永不触发 startRecord → 文件只落 live/（不可见、不分离）。
+        // 不依赖 isRecording 后，全新流也可稳定获得 bb_record/dc_record 显式录制。
+        if (!explicitSet.has(streamId) && !seenOffIds.has(streamId) && !autoStartedMap.has(streamId)) {
+          const now = Date.now();
+          if ((autoRetryAt.get(streamId) || 0) > now) continue; // 失败重试节流
+          autoRetryAt.set(streamId, now + AUTO_START_RETRY_MS);
+
+          const cp = recordCustomizedBase(label);
+          if (!cp) {
+            console.error(`[liveWatchdog] 无法定位录制目录（label=${label}），跳过自动录制: ${streamId}`);
+            continue;
           }
-          autoStartedMap.set(streamId, label);
+          // 停掉 enable_mp4 缓存录制（占用 app='live' 录制 key，不停止则 startRecord 冲突），
+          // 并删除刚停掉的缓存分片（live/ 只会有缓存，显式文件落分离目录不受影响）
+          await stopCacheRecording(streamId);
+          const s = await zlmediakit.startRecordStream(streamId, 'live', cp);
+          if (s && s.code === 0) {
+            autoStartedMap.set(streamId, label);
+            autoRetryAt.delete(streamId);
+            console.log(`[liveWatchdog] 自动录制：已开始录制新流 ${streamId} (label=${label})`);
+          } else {
+            console.warn(`[liveWatchdog] 自动录制启动失败 ${streamId}: ${(s && s.msg) || '未知错误'}，${AUTO_START_RETRY_MS / 1000}s 后重试`);
+          }
         }
       } else {
         // 自动录制关：记录见过的流；停掉非显式、非自动的缓存录制并删除刚停的分片
@@ -164,4 +201,4 @@ function stop() {
   }
 }
 
-module.exports = { start, stop, markExplicit, unmarkExplicit };
+module.exports = { start, stop, markExplicit, unmarkExplicit, stopCacheRecording };

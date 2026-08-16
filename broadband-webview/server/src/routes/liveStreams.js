@@ -164,6 +164,33 @@ router.post('/:id/record/start', async (req, res) => {
     const label = await appForStream(id);   // bb_record / dc_record（两来源物理分离）
     // ZLM 录制源流 app 固定为 live；customized_path 控制落盘目录（<www>/record/<label>）
     const cp = recordCustomizedBase(label);
+    if (!cp) {
+      return res.status(500).json({ success: false, error: '无法定位录制目录' });
+    }
+
+    // 缓存录制（enable_mp4）与显式录制共用 app='live' 录制 key：直接 startRecord 会命中
+    // 缓存任务返回"already"，造成显式录制假成功、文件落 live/ 不可见（R3 同根源）。
+    // 判断：正在录制但分离目录今日无文件 → 当前是缓存录制，先停后启；否则按幂等处理。
+    const rr = await zlmediakit.isRecordStream(id, 'live');
+    const recording = !!(rr && rr.code === 0 && rr.status);
+    const today = (() => {
+      const pad = (n) => String(n).padStart(2, '0');
+      const d = new Date();
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    })();
+    const { files } = await collectMp4RecordFiles(id, label);
+    const hasExplicitToday = files.some((f) => String(f.rel || '').split('/')[0] === today);
+
+    if (recording && hasExplicitToday) {
+      // 已是本流的显式录制（含后端重启后仍在录制的场景），幂等返回
+      liveRecordWatchdog.markExplicit(id);
+      return res.json({ success: true, data: { recording: true, already: true } });
+    }
+    if (recording) {
+      // 缓存录制占用录制 key：停缓存并删除刚停的缓存分片（live/ 只会有缓存文件）
+      await liveRecordWatchdog.stopCacheRecording(id);
+    }
+
     const r = await zlmediakit.startRecordStream(id, 'live', cp);
     if (r && (r.code === 0 || /已经|正在|already|exist/i.test(String(r.msg || '')))) {
       liveRecordWatchdog.markExplicit(id); // 用户显式录制：录制看门狗不再干预
