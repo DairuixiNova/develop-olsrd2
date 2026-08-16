@@ -63,16 +63,34 @@ export const api = {
     return `${apiBase}/stream/live/${encodeURIComponent(streamId)}/record-files/download?file=${encodeURIComponent(filePath)}`;
   },
 
-  // ---------- 直播录制文件聚合（跨流） ----------
+  // ---------- 直播录制文件聚合（跨流，bb 视角 = 仅 RV1106 登记流） ----------
   liveRecordingsList(params) {
-    return http.get(`${apiBase}/stream/live-recordings/files`, { params, timeout: 15000 }).then(unwrap);
+    return http.get(`${apiBase}/stream/live-recordings/files`, { params: { source: 'bb', ...params }, timeout: 15000 }).then(unwrap);
   },
   liveRecordingsDelete(files) {
-    return http.post(`${apiBase}/stream/live-recordings/files/delete`, { files }, { timeout: 20000 }).then(unwrap);
+    return http.post(`${apiBase}/stream/live-recordings/files/delete?source=bb`, { files }, { timeout: 20000 }).then(unwrap);
   },
   /** payload: { ids:[{streamId,path}] } 或 { filters }；返回 blob 响应 */
   liveRecordingsExport(payload, opts = {}) {
-    return http.post(`${apiBase}/stream/live-recordings/files/export`, payload, { responseType: 'blob', timeout: 0, ...opts });
+    return http.post(`${apiBase}/stream/live-recordings/files/export?source=bb`, payload, { responseType: 'blob', timeout: 0, ...opts });
+  },
+
+  // ---------- 直播快照（bb 持久化，宽带后端 /api/stream/live-snapshots，独立存储） ----------
+  liveSnapshotsList(params) {
+    return http.get(`${apiBase}/stream/live-snapshots/files`, { params, timeout: 15000 }).then(unwrap);
+  },
+  liveSnapshotUpload(streamId, dataUrl) {
+    return http.post(`${apiBase}/stream/live-snapshots`, { streamId, dataUrl }, { timeout: 15000 }).then(unwrap);
+  },
+  liveSnapshotFileUrl(id) {
+    const seg = String(id).split('/');
+    return `${apiBase}/stream/live-snapshots/files/download/${seg[0]}/${seg[1]}`;
+  },
+  liveSnapshotsDelete(ids) {
+    return http.post(`${apiBase}/stream/live-snapshots/files/delete`, { ids }, { timeout: 20000 }).then(unwrap);
+  },
+  liveSnapshotsExport(payload, opts = {}) {
+    return http.post(`${apiBase}/stream/live-snapshots/files/export`, payload, { responseType: 'blob', timeout: 0, ...opts });
   },
 };
 

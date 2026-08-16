@@ -11,41 +11,10 @@
 
 const express = require('express');
 const router = express.Router();
-const fs = require('fs').promises;
 const path = require('path');
 const zlmediaKit = require('../services/zlmediakit');
 const cameraSensorStore = require('../services/cameraSensorStore');
-
-const STREAMS_FILE = path.join(__dirname, '../data/streams.json');
-
-let writeLock = false;
-
-/** 读取登记条目 */
-async function readStreams() {
-  try {
-    const dir = path.dirname(STREAMS_FILE);
-    await fs.mkdir(dir, { recursive: true });
-    const data = await fs.readFile(STREAMS_FILE, 'utf-8');
-    return JSON.parse(data);
-  } catch (error) {
-    return [];
-  }
-}
-
-/** 保存登记条目 */
-async function saveStreams(streams) {
-  if (writeLock) {
-    throw new Error('文件正在被写入，请稍后重试');
-  }
-  writeLock = true;
-  try {
-    const dir = path.dirname(STREAMS_FILE);
-    await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(STREAMS_FILE, JSON.stringify(streams, null, 2));
-  } finally {
-    writeLock = false;
-  }
-}
+const { readStreams, saveStreams, registryIndex } = require('../services/streamRegistry');
 
 /** 新版 ZLM getMediaList 已移除 hasVideo/hasAudio 字段，从 tracks[].codec_type 推断 */
 function hasVideoTrack(media) {
@@ -121,15 +90,6 @@ function deviceIndex() {
     if (s && s.device_id) {
       idx[s.device_id] = { online: !!s.online, ip: s.ip || null, zone: s.zone ?? 0 };
     }
-  }
-  return idx;
-}
-
-/** 登记条目表：streamId -> { name, host } */
-async function registryIndex() {
-  const idx = {};
-  for (const s of await readStreams()) {
-    if (s && s.id) idx[s.id] = s;
   }
   return idx;
 }

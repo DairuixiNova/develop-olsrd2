@@ -50,9 +50,12 @@ function readZlmMp4SavePath() {
   }
 }
 
-/** 找到 MediaServer 可执行文件所在目录（跨 windows/linux、x64/aarch64） */
+/** 找到 MediaServer 可执行文件所在目录（跨 windows/linux、x64/aarch64）。
+ *  仓库内可能同时存在 linux/x64 与 linux/aarch64 两套二进制，
+ *  优先选择与当前运行架构匹配的目录，避免录制定制路径写错位置。 */
 function findZlmExeDir(zlmRoot) {
   const exeNames = new Set(['MediaServer.exe', 'MediaServer']);
+  const found = [];
   let queue = [zlmRoot];
   for (let depth = 0; depth < 4 && queue.length; depth++) {
     const next = [];
@@ -61,13 +64,16 @@ function findZlmExeDir(zlmRoot) {
       try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { continue; }
       for (const e of entries) {
         const full = path.join(dir, e.name);
-        if (e.isFile() && exeNames.has(e.name)) return path.dirname(full);
+        if (e.isFile() && exeNames.has(e.name)) found.push(path.dirname(full));
         if (e.isDirectory()) next.push(full);
       }
     }
     queue = next;
   }
-  return null;
+  if (!found.length) return null;
+  const archDir = process.arch === 'arm64' ? 'aarch64' : 'x64';
+  const preferred = found.find((d) => d.split(path.sep).includes(archDir));
+  return preferred || found[0];
 }
 
 /** 回退：在 zlmRoot 下扫描「父目录为 record 的 <app> 目录」 */
@@ -88,27 +94,44 @@ function scanRecordAppDir(root, appName, maxDepth) {
   return null;
 }
 
-let _liveRecordRootCache; // undefined=未解析, null=未找到, string=根目录
-/** 现场直播录制根目录：<MediaServer exeDir>/<mp4_save_path>/record/live */
-function findLiveRecordRoot() {
-  if (_liveRecordRootCache !== undefined) return _liveRecordRootCache;
+const _liveRecordRootCache = new Map(); // app -> 根目录（undefined 未解析/null 未找到）
+/** 录制根目录：<MediaServer exeDir>/<mp4_save_path>/record/<app>
+ *  app 区分来源：bb_record（RV1106）/ dc_record（dualcom）/ live（ZLM 缓存） */
+function findLiveRecordRoot(app = 'live') {
+  if (_liveRecordRootCache.has(app)) return _liveRecordRootCache.get(app);
   const zlmRoot = path.join(__dirname, '../../../zlmediakit');
   const mp4 = readZlmMp4SavePath();
   const exeDir = findZlmExeDir(zlmRoot);
+  let found = null;
   if (exeDir) {
-    const candidate = path.resolve(exeDir, mp4, 'record', 'live');
-    if (fs.existsSync(candidate)) {
-      _liveRecordRootCache = candidate;
-      return candidate;
-    }
+    const base = path.resolve(exeDir, mp4, 'record');
+    // app='live'：ZLM 缓存录制标准布局 record/live/<stream>/<date>
+    // 来源 app（bb_record/dc_record）：startRecord 带 customized_path=<base>/<app> 的布局
+    //   = <base>/<app>/record/live/<stream>/<date>
+    const candidate = app === 'live'
+      ? path.join(base, 'live')
+      : path.join(base, app, 'record', 'live');
+    if (fs.existsSync(candidate)) found = candidate;
   }
-  _liveRecordRootCache = scanRecordAppDir(zlmRoot, 'live', 6);
-  return _liveRecordRootCache;
+  if (!found && app === 'live') found = scanRecordAppDir(zlmRoot, 'live', 6);
+  // 自定义来源目录（bb_record/dc_record）由首次录制才创建：未命中时不缓存 null，
+  // 否则目录创建后仍会命中旧缓存导致列表为空（板端实测踩坑）
+  if (found || app === 'live') _liveRecordRootCache.set(app, found);
+  return found;
+}
+
+/** startRecord customized_path 前缀（绝对路径）：<exeDir>/<mp4>/record/<app> */
+function recordCustomizedBase(app) {
+  const zlmRoot = path.join(__dirname, '../../../zlmediakit');
+  const mp4 = readZlmMp4SavePath();
+  const exeDir = findZlmExeDir(zlmRoot);
+  if (!exeDir) return null;
+  return path.resolve(exeDir, mp4, 'record', app);
 }
 
 /** 磁盘直接遍历某流全部日期的 mp4 文件（离线流兜底） */
-function collectMp4FilesFromDisk(streamId) {
-  const base = findLiveRecordRoot();
+function collectMp4FilesFromDisk(streamId, app = 'live') {
+  const base = findLiveRecordRoot(app);
   if (!base) return { rootPath: null, files: [] };
   const streamDir = path.join(base, streamId);
   const files = [];
@@ -130,9 +153,13 @@ function collectMp4FilesFromDisk(streamId) {
 }
 
 /** 汇总某流全部日期的 mp4 文件：ZLM 优先，磁盘兜底 */
-async function collectMp4RecordFiles(id) {
+async function collectMp4RecordFiles(id, app = 'live') {
+  if (app !== 'live') {
+    // 来源录制目录（bb_record/dc_record）由 customized_path 控制，ZLM 列表接口不覆盖，直接磁盘扫描
+    return collectMp4FilesFromDisk(id, app);
+  }
   try {
-    const dirResp = await zlmediakit.getMp4RecordFiles(id);
+    const dirResp = await zlmediakit.getMp4RecordFiles(id, null, app);
     if (dirResp && dirResp.code === 0) {
       const d0 = dirResp.data || {};
       const rootPath = d0.rootPath || d0.root_path || null;
@@ -140,7 +167,7 @@ async function collectMp4RecordFiles(id) {
       const files = [];
       for (const dir of dirs) {
         try {
-          const fResp = await zlmediakit.getMp4RecordFiles(id, dir);
+          const fResp = await zlmediakit.getMp4RecordFiles(id, dir, app);
           if (!fResp || fResp.code !== 0) {
             console.warn(`[recordFiles] 获取 ${id} 在 ${dir} 的录制文件失败:`, fResp?.msg);
             continue;
@@ -156,7 +183,7 @@ async function collectMp4RecordFiles(id) {
   } catch (e) {
     console.warn(`[recordFiles] ZLM 获取 ${id} 录制文件失败，回退文件系统:`, e.message);
   }
-  return collectMp4FilesFromDisk(id);
+  return collectMp4FilesFromDisk(id, app);
 }
 
 /**
@@ -164,9 +191,31 @@ async function collectMp4RecordFiles(id) {
  * 安全：优先 ZLM 列表校验；ZLM 不可用时回退文件系统（存在性 + 越界校验）。
  * 失败抛带 .status 的错误（400/404/502）。
  */
-async function resolveRecordFilePath(streamId, dir, name) {
+async function resolveRecordFilePath(streamId, dir, name, app = 'live') {
+  if (app !== 'live') {
+    // 来源录制目录（bb_record/dc_record）：跳过 ZLM 查询，直接磁盘解析
+    const base = findLiveRecordRoot(app);
+    if (!base) {
+      const e = new Error('无法定位录制根目录');
+      e.status = 502;
+      throw e;
+    }
+    const abs = path.resolve(base, streamId, dir, name);
+    const baseNorm = base.replace(/[\/]+$/, '');
+    if (!abs.startsWith(baseNorm + path.sep)) {
+      const e = new Error('非法文件路径');
+      e.status = 400;
+      throw e;
+    }
+    if (!fs.existsSync(abs)) {
+      const e = new Error('录制文件不存在');
+      e.status = 404;
+      throw e;
+    }
+    return abs;
+  }
   try {
-    const r = await zlmediakit.getMp4RecordFiles(streamId, dir);
+    const r = await zlmediakit.getMp4RecordFiles(streamId, dir, app);
     if (r && r.code === 0) {
       const d = r.data || {};
       if (pathEntries(d.paths).includes(name)) {
@@ -184,7 +233,7 @@ async function resolveRecordFilePath(streamId, dir, name) {
     console.warn(`[recordFiles] ZLM 解析 ${streamId}/${dir}/${name} 失败，回退文件系统:`, e.message);
   }
 
-  const base = findLiveRecordRoot();
+  const base = findLiveRecordRoot(app);
   if (!base) {
     const e = new Error('无法定位录制根目录');
     e.status = 502;
@@ -259,6 +308,7 @@ function serveFile(req, res, abs) {
 }
 
 module.exports = {
+  recordCustomizedBase,
   parseId,
   resolveRecordRoot,
   pathEntries,

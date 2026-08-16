@@ -95,6 +95,28 @@
         全部停止录制
       </el-button>
 
+      <el-button
+        v-if="isGrid"
+        size="small"
+        :type="selectMode ? 'warning' : 'default'"
+        plain
+        @click="toggleSelectMode"
+      >
+        {{ selectMode ? '退出选择' : '选择' }}
+      </el-button>
+      <el-button v-if="isList || selectMode" size="small" @click="selectAllStreams">选择全部</el-button>
+      <el-button v-if="isList || selectMode" size="small" @click="clearStreamSelection">全部取消选择</el-button>
+      <el-button
+        v-if="selectedIds.size"
+        size="small"
+        type="primary"
+        plain
+        :loading="capturingSnaps"
+        @click="onBatchCaptureSnaps"
+      >
+        <el-icon><Camera /></el-icon>抓取快照({{ selectedIds.size }})
+      </el-button>
+
       <span v-if="live.recordingCount.value" class="ls-rec-count">
         ● {{ live.recordingCount.value }} 路录制中
       </span>
@@ -131,6 +153,8 @@
         :auto-play="live.autoPlay.value"
         :player-key="live.playerKeys.value[s.streamId] || 0"
         :auto-refresh-sec="live.autoRefreshSec"
+        :selectable="selectMode"
+        :selected="selectedIds.has(s.streamId)"
         @toggle-play="live.togglePlay(s)"
         @fullscreen="openFullscreen(s)"
         @toggle-record="onToggleRecord(s)"
@@ -139,6 +163,7 @@
         @record-files="live.openRecordFiles(s)"
         @rotate="live.cycleRotation(s.streamId)"
         @refresh="live.refreshPlayback(s)"
+        @select="toggleSelect(s.streamId)"
         @device-control="openDeviceControl(s)"
       />
     </div>
@@ -149,7 +174,24 @@
       :data="live.filteredStreams.value"
       class="ls-table"
       @row-dblclick="openFullscreen"
+      @row-click="onListRowClick"
     >
+      <el-table-column width="60">
+        <template #header>
+          <el-checkbox
+            :model-value="allStreamsSelected"
+            :indeterminate="someStreamsSelected"
+            @change="onToggleAllStreams"
+          />
+        </template>
+        <template #default="{ row }">
+          <el-checkbox
+            :model-value="selectedIds.has(row.streamId)"
+            @click.stop
+            @update:model-value="toggleSelect(row.streamId)"
+          />
+        </template>
+      </el-table-column>
       <el-table-column label="画面" width="140">
         <template #default="{ row }">
           <img
@@ -226,6 +268,9 @@
       desc="等待摄像头设备推流（RTMP 1935），推流后会自动出现在这里，无需手动刷新"
     />
 
+    <!-- 单设备控制（MQTT 下发：启停/重启/参数配置） -->
+    <DeviceControlDialog v-model="dcVisible" :device="dcDevice" />
+
     <!-- 单路放大 -->
     <LiveFullscreenDialog
       v-model="fsVisible"
@@ -249,13 +294,13 @@
       :stream="recordFilesStream"
       @update:model-value="live.recordFilesVisible.value = $event"
     />
-
-    <!-- 单设备控制（MQTT 下发：启停/重启/参数配置） -->
-    <DeviceControlDialog v-model="dcVisible" :device="dcDevice" />
     </template>
 
     <!-- 录制文件聚合视图 -->
-    <LiveRecordingsView v-else :streams="live.streams.value" />
+    <LiveRecordingsView v-else-if="subView === 'recordings'" :streams="live.streams.value" />
+
+    <!-- 快照聚合视图 -->
+    <LiveSnapshotsView v-else :streams="live.streams.value" />
   </div>
 </template>
 
@@ -270,6 +315,7 @@ import LiveFullscreenDialog from './LiveFullscreenDialog.vue';
 import LiveRecordFilesDialog from './LiveRecordFilesDialog.vue';
 import LiveRecordingsView from './LiveRecordingsView.vue';
 import DeviceControlDialog from '../components/DeviceControlDialog.vue';
+import LiveSnapshotsView from './LiveSnapshotsView.vue';
 import EmptyState from './EmptyState.vue';
 import { formatBandwidth, formatDevice } from './format';
 
@@ -280,10 +326,11 @@ const emit = defineEmits(['count', 'error']);
 
 const live = useLiveStreams();
 
-const subView = ref('live'); // live | recordings
+const subView = ref('live'); // live | recordings | snapshots
 const subViewOptions = [
   { label: '直播画面', value: 'live' },
   { label: '录制文件', value: 'recordings' },
+  { label: '快照', value: 'snapshots' },
 ];
 
 const fmtDevice = (s) => formatDevice(live.deviceNames.value?.[s.name], s.name);
@@ -293,8 +340,90 @@ const viewOptions = [
   { label: '列表', value: 'list' },
 ];
 
+// ---------- 批量抓取快照（多选画面） ----------
+const selectMode = ref(false);
+const selectedIds = ref(new Set()); // streamId
+const capturingSnaps = ref(false);
+
+const isGrid = computed(() => live.viewMode.value === 'grid');
+const isList = computed(() => live.viewMode.value === 'list');
+const allStreamsSelected = computed(() =>
+  live.filteredStreams.value.length > 0 && live.filteredStreams.value.every((s) => selectedIds.value.has(s.streamId)));
+const someStreamsSelected = computed(() => selectedIds.value.size > 0 && !allStreamsSelected.value);
+
+function toggleSelect(id) {
+  const s = new Set(selectedIds.value);
+  if (s.has(id)) s.delete(id); else s.add(id);
+  selectedIds.value = s;
+}
+
+function toggleSelectMode() {
+  selectMode.value = !selectMode.value;
+  if (!selectMode.value) selectedIds.value = new Set();
+}
+
+function selectAllStreams() {
+  selectedIds.value = new Set(live.filteredStreams.value.map((s) => s.streamId));
+}
+
+function clearStreamSelection() {
+  selectedIds.value = new Set();
+}
+
+function onToggleAllStreams(v) {
+  if (v) selectAllStreams(); else clearStreamSelection();
+}
+
 function onViewModeChange(v) {
   live.viewMode.value = v;
+  selectMode.value = false;
+  selectedIds.value = new Set();
+}
+
+function onListRowClick(row) {
+  toggleSelect(row.streamId);
+}
+
+async function onBatchCaptureSnaps() {
+  const targets = live.streams.value.filter((s) => selectedIds.value.has(s.streamId));
+  if (!targets.length) return;
+  capturingSnaps.value = true;
+  try {
+    await live.saveSnaps(targets);
+  } finally {
+    capturingSnaps.value = false;
+  }
+  selectMode.value = false;
+  selectedIds.value = new Set();
+}
+
+// ---------- 单设备控制（MQTT 下发） ----------
+const dcVisible = ref(false);
+const dcDevice = ref(null);
+
+async function openDeviceControl(stream) {
+  if (!stream.deviceId) {
+    ElMessage.warning('该流未关联 MQTT 设备，无法控制');
+    return;
+  }
+  // 从设备列表取权威记录（zone/online/ip），列表缺失时回退到流字段
+  let dev = null;
+  try {
+    const sensors = await api.cameraSensors();
+    dev = (sensors || []).find((d) => d.device_id === stream.deviceId) || null;
+  } catch (_) {
+    // 忽略：回退到流字段
+  }
+  dcDevice.value = {
+    device_id: stream.deviceId,
+    zone: dev?.zone ?? stream.deviceZone ?? 1,
+    ip: dev?.ip || stream.deviceIp || '-',
+    online: dev ? !!dev.online : !!stream.deviceOnline,
+    streamOnline: dev ? !!dev.streamOnline : !!stream.online,
+    streamId: stream.streamId,
+    streamName: stream.name
+  };
+  dcVisible.value = true;
 }
 
 // ---------- 标签页可见性 → 快照自动预览启停；切走时停止播放（省流/省 CPU） ----------
@@ -332,35 +461,6 @@ const fsStream = computed(() => live.streams.value.find((s) => s.streamId === fs
 
 const recordFilesStream = computed(() =>
   live.streams.value.find((s) => s.streamId === live.recordFilesStreamId.value) || null);
-
-// ---------- 单设备控制（MQTT 下发） ----------
-const dcVisible = ref(false);
-const dcDevice = ref(null);
-
-async function openDeviceControl(stream) {
-  if (!stream.deviceId) {
-    ElMessage.warning('该流未关联 MQTT 设备，无法控制');
-    return;
-  }
-  // 从设备列表取权威记录（zone/online/ip），列表缺失时回退到流字段
-  let dev = null;
-  try {
-    const sensors = await api.cameraSensors();
-    dev = (sensors || []).find((d) => d.device_id === stream.deviceId) || null;
-  } catch (_) {
-    // 忽略：回退到流字段
-  }
-  dcDevice.value = {
-    device_id: stream.deviceId,
-    zone: dev?.zone ?? stream.deviceZone ?? 1,
-    ip: dev?.ip || stream.deviceIp || '-',
-    online: dev ? !!dev.online : !!stream.deviceOnline,
-    streamOnline: dev ? !!dev.streamOnline : !!stream.online,
-    streamId: stream.streamId,
-    streamName: stream.name
-  };
-  dcVisible.value = true;
-}
 
 function openFullscreen(stream) {
   // 全屏期间该流由对话框独占播放，卡片播放器让位（避免同一流双连接、带宽×2）

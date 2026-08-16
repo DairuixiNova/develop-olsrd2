@@ -503,27 +503,52 @@ export function useLiveStreams() {
     a.remove();
   }
 
-  /** 单流手动抓图（抽帧 → 浏览器下载；快照持久化 8091 服务首期不接入） */
+  /** 抽帧 + 上传持久化（不弹提示，返回是否成功） */
+  async function captureAndUpload(stream) {
+    const dataUrl = await snapShot(stream);
+    if (!dataUrl) return false;
+    await api.liveSnapshotUpload(stream.streamId, dataUrl);
+    return true;
+  }
+
+  /** 单流手动抓图并持久化（抽帧 → 上传 → 缓存到 snapshotMap） */
   async function saveSnap(stream) {
     if (!stream) return null;
     try {
-      const dataUrl = await snapShot(stream);
-      if (!dataUrl) {
+      const ok = await captureAndUpload(stream);
+      if (!ok) {
         ElMessage.warning('抓图失败，请确认该流可播放');
         return null;
       }
-      const a = document.createElement('a');
-      a.href = dataUrl;
-      a.download = `live-${stream.streamId}-${Date.now()}.jpg`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      ElMessage.success(`已抓取「${stream.name || stream.streamId}」画面`);
-      return dataUrl;
+      ElMessage.success(`已保存「${stream.name || stream.streamId}」快照`);
+      return snapshotMap.value[stream.streamId]?.dataUrl || null;
     } catch (e) {
-      ElMessage.error(e.response?.data?.error || e.message || '抓图失败');
+      ElMessage.error(e.response?.data?.error || e.message || '快照保存失败');
       return null;
     }
+  }
+
+  /** 批量抓图并持久化（顺序执行，避免并发抽帧/上传），返回 {done, failed} */
+  async function saveSnaps(streams) {
+    const targets = streams || [];
+    let done = 0;
+    let failed = 0;
+    for (const s of targets) {
+      try {
+        if (await captureAndUpload(s)) done++;
+        else failed++;
+      } catch (e) {
+        failed++;
+      }
+      await new Promise((r) => setTimeout(r, 200)); // 节流，避免抽帧/上传突发
+    }
+    if (!done && !failed) {
+      ElMessage.info('没有可抓取的画面');
+      return { done, failed };
+    }
+    const msg = failed ? `已保存 ${done} 张快照，${failed} 路失败` : `已保存 ${done} 张快照`;
+    (failed ? ElMessage.warning : ElMessage.success)(msg);
+    return { done, failed };
   }
 
   // ---------- 播放 ----------
@@ -653,7 +678,7 @@ export function useLiveStreams() {
     playerKeys, autoRefreshSec: PLAYER_AUTO_REFRESH_SEC,
     recordFilesStreamId, recordFilesVisible,
     fetchLive, startPoll, stopPoll,
-    snapShot, setVisibleIds, downloadSnap, saveSnap,
+    snapShot, setVisibleIds, downloadSnap, saveSnap, saveSnaps,
     toggleRecord, checkRecording, recordAll, stopAllRecords,
     togglePlay, isPlaying, setFullscreenStream, fullscreenId, cycleRotation, openRecordFiles, closeRecordFiles,
     refreshPlayback, refreshAllPlayback,

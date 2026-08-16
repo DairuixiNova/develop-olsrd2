@@ -1,11 +1,12 @@
 /**
  * 录制清理守护进程（RTMP 化后：统一 type=1 体系，只清 ZLM www/record/live）
  *
- * 清理范围硬编码限定为 live app 目录（<recordRoot>/live/<stream>/<date>/），
+ * 清理范围白名单：bb_record（RV1106 录制）与 live（ZLM 缓存录制），各为
+ * <recordRoot>/<app>/<stream>/<date>/；
  * 由 recordFiles.findLiveRecordRoot() 定位根（其路径必然以 /live 结尾，见下方断言）。
  * ⚠️ 绝不扫描/删除 dc_record（dualcom 现场采集显式录制 app='dc_record' 的落盘目录）——
- * 所有遍历起点都是 live 根，dc_record 不在任何遍历路径上；findLiveRecordRoot 返回
- * 值若非 live 结尾则中止（防将来重构误伤）。
+ * 所有遍历起点都是白名单 app 根，dc_record 不在任何遍历路径上；findLiveRecordRoot
+ * 返回值若非对应 app 名结尾则中止（防将来重构误伤）。
  *
  * 职责：
  *  1. 每日凌晨 3 点：按保留天数删除过期「日期目录」（整目录删除，比逐文件更简单可靠）
@@ -62,15 +63,27 @@ async function saveCleanupState(state) {
   await fsPromises.writeFile(CLEANUP_STATE_FILE, JSON.stringify(state, null, 2));
 }
 
-/** 安全获取 live 录制根；路径必须以 /live 结尾（白名单断言，保护 dc_record） */
-function getLiveRecordRoot() {
-  const root = findLiveRecordRoot();
-  if (!root) return null;
-  if (path.basename(root) !== 'live') {
-    log(`安全断言失败：录制根不是 live app 目录（${root}），中止清理！`, 'ERROR');
-    return null;
+/** 白名单：允许清理的录制 app 目录（dc_record 属 dualcom 用户显式录制，绝不清理） */
+const CLEANUP_APPS = ['bb_record', 'live'];
+
+/** 安全获取各清理根；断言防重构误伤 dc_record：
+ *  - app='live'      → 根 = <record>/live（basename 即 live）
+ *  - app='bb_record' → 根 = <record>/bb_record/record/live（上两级 basename 即 bb_record） */
+function getCleanupRoots() {
+  const roots = [];
+  for (const app of CLEANUP_APPS) {
+    const root = findLiveRecordRoot(app);
+    if (!root) continue;
+    const ok = app === 'live'
+      ? path.basename(root) === 'live'
+      : path.basename(path.dirname(path.dirname(root))) === app;
+    if (!ok) {
+      log(`安全断言失败：录制根不属于 ${app} 白名单目录（${root}），跳过！`, 'ERROR');
+      continue;
+    }
+    roots.push({ app, root });
   }
-  return root;
+  return roots;
 }
 
 /**
@@ -124,9 +137,9 @@ async function removeDateDir(entry) {
  * 按保留天数删除过期日期目录
  */
 async function cleanupExpiredFiles() {
-  const liveRoot = getLiveRecordRoot();
-  if (!liveRoot) {
-    log('live 录制根未找到，跳过过期清理');
+  const roots = getCleanupRoots();
+  if (!roots.length) {
+    log('未找到可清理的录制根目录，跳过过期清理');
     return { deleted: 0, freed: 0 };
   }
 
@@ -140,21 +153,23 @@ async function cleanupExpiredFiles() {
   const maxAge = config.retentionDays * 24 * 60 * 60 * 1000;
   const cutoffTime = new Date(now - maxAge);
 
-  log(`开始清理过期录制（live app），阈值: ${config.retentionDays} 天前 (${cutoffTime.toISOString()})`);
+  log(`开始清理过期录制（${CLEANUP_APPS.join('/')} app，dc_record 不清理），阈值: ${config.retentionDays} 天前 (${cutoffTime.toISOString()})`);
 
-  const dateDirs = await listDateDirs(liveRoot);
   let deletedCount = 0;
   let freedBytes = 0;
 
-  for (const entry of dateDirs) {
-    if (entry.mtimeMs && entry.mtimeMs < cutoffTime.getTime()) {
-      try {
-        await removeDateDir(entry);
-        deletedCount++;
-        freedBytes += entry.size;
-        log(`已删除过期录制目录: ${entry.stream}/${entry.date} (${formatBytes(entry.size)})`);
-      } catch (e) {
-        log(`删除失败: ${entry.dir} - ${e.message}`, 'ERROR');
+  for (const { app, root } of roots) {
+    const dateDirs = await listDateDirs(root);
+    for (const entry of dateDirs) {
+      if (entry.mtimeMs && entry.mtimeMs < cutoffTime.getTime()) {
+        try {
+          await removeDateDir(entry);
+          deletedCount++;
+          freedBytes += entry.size;
+          log(`已删除过期录制目录: ${app}/${entry.stream}/${entry.date} (${formatBytes(entry.size)})`);
+        } catch (e) {
+          log(`删除失败: ${entry.dir} - ${e.message}`, 'ERROR');
+        }
       }
     }
   }
@@ -174,8 +189,8 @@ async function cleanupExpiredFiles() {
  * 磁盘空间检查与强制清理（从最旧日期目录开始整目录删除）
  */
 async function checkDiskSpaceAndCleanup() {
-  const liveRoot = getLiveRecordRoot();
-  if (!liveRoot) {
+  const roots = getCleanupRoots();
+  if (!roots.length) {
     return { success: true };
   }
 
@@ -183,7 +198,7 @@ async function checkDiskSpaceAndCleanup() {
 
   let freeSpace;
   try {
-    const stats = fs.statfsSync ? fs.statfsSync(liveRoot) : null;
+    const stats = fs.statfsSync ? fs.statfsSync(roots[0].root) : null;
     freeSpace = stats
       ? (stats.free !== undefined ? stats.free : stats.bfree * stats.bsize)
       : 10 * 1024 * 1024 * 1024;
@@ -200,21 +215,24 @@ async function checkDiskSpaceAndCleanup() {
 
   log('磁盘空间不足，开始强制清理（从最旧日期目录删除）', 'WARN');
 
-  const dateDirs = await listDateDirs(liveRoot);
   let deletedCount = 0;
   let freedBytes = 0;
 
-  for (const entry of dateDirs) {
-    if (freeSpace >= config.diskSpaceThreshold) break;
-    try {
-      await removeDateDir(entry);
-      deletedCount++;
-      freedBytes += entry.size;
-      freeSpace += entry.size;
-      log(`[强制清理] 已删除: ${entry.stream}/${entry.date} (${formatBytes(entry.size)})`);
-    } catch (e) {
-      log(`[强制清理] 删除失败: ${entry.dir} - ${e.message}`, 'ERROR');
+  for (const { app, root } of roots) {
+    const dateDirs = await listDateDirs(root);
+    for (const entry of dateDirs) {
+      if (freeSpace >= config.diskSpaceThreshold) break;
+      try {
+        await removeDateDir(entry);
+        deletedCount++;
+        freedBytes += entry.size;
+        freeSpace += entry.size;
+        log(`[强制清理] 已删除: ${app}/${entry.stream}/${entry.date} (${formatBytes(entry.size)})`);
+      } catch (e) {
+        log(`[强制清理] 删除失败: ${entry.dir} - ${e.message}`, 'ERROR');
+      }
     }
+    if (freeSpace >= config.diskSpaceThreshold) break;
   }
 
   log(`[强制清理] 完成: 删除 ${deletedCount} 个日期目录，释放 ${formatBytes(freedBytes)}`);
@@ -302,7 +320,7 @@ function stopDiskSpaceMonitor() {
 }
 
 function startDaemon() {
-  log('录像清理守护进程启动（live app 限定）...');
+  log('录像清理守护进程启动（白名单 bb_record/live，dc_record 不清理）...');
   startDailyCleanup();
   startDiskSpaceMonitor();
   log('录像清理守护进程已启动');
@@ -329,6 +347,6 @@ module.exports = {
   checkDiskSpaceAndCleanup,
   getDaemonStatus,
   listDateDirs,
-  getLiveRecordRoot,
+  getCleanupRoots,
   log
 };

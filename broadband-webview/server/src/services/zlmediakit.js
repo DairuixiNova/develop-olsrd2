@@ -213,13 +213,17 @@ class ZLMediaKitService {
    *   与 ZLM 的全局 MP4 缓存录制（app=live，enable_mp4=1 自动录所有推流）解耦，
    *   否则 isRecording 恒为 true，前端 REC 徽标永远亮着。
    */
-  startRecordStream(streamId, app = 'live') {
-    return this.requestRawJson('get', '/index/api/startRecord', {
+  startRecordStream(streamId, app = 'live', customizedPath = null) {
+    const params = {
       type: 1,
       vhost: '__defaultVhost__',
       app,
       stream: streamId
-    });
+    };
+    // customized_path：保存目录前缀（ZLM 实际追加 record/<app>/<stream>/<date>/<file>），
+    // 用于按设备来源分离落盘（RV1106 → www/record/bb_record，dualcom → dc_record）
+    if (customizedPath) params.customized_path = customizedPath;
+    return this.requestRawJson('get', '/index/api/startRecord', params);
   }
 
   /** 停止录制，返回 ZLM 原始 JSON */

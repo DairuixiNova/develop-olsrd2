@@ -17,13 +17,15 @@
 const fs = require('fs');
 const path = require('path');
 const zlmediakit = require('./zlmediakit');
+const { appForStream } = require('./streamRegistry');
+const { recordCustomizedBase } = require('./recordFiles');
 
 const CONFIG_FILE = path.join(__dirname, '../data/live_config.json');
 const POLL_MS = 3000;
 const CACHE_FILE_MATCH_MS = 15 * 1000; // 缓存分片文件名时间戳与停止时刻的容差
 
 const explicitSet = new Set();    // 用户显式录制中的流（看门狗不干预）
-const autoStartedSet = new Set(); // 看门狗按"自动录制"启动/接管的流（开关关闭时自动停止）
+const autoStartedMap = new Map(); // streamId -> label：看门狗按"自动录制"启动/接管的流（开关关闭时自动停止）
 const seenOffIds = new Set();     // 自动录制关期间出现过的流（开关重新打开后不补录）
 
 let timer = null;
@@ -98,42 +100,46 @@ async function tick() {
 
   // 清理离线流的标记（只清标记，不删文件——显式录制文件在流结束时落盘，绝不能动）
   for (const id of [...explicitSet]) if (!online.has(id)) explicitSet.delete(id);
-  for (const id of [...autoStartedSet]) if (!online.has(id)) autoStartedSet.delete(id);
+  for (const id of [...autoStartedMap.keys()]) if (!online.has(id)) autoStartedMap.delete(id);
   for (const id of [...seenOffIds]) if (!online.has(id)) seenOffIds.delete(id);
 
   // 自动录制开关从开→关：停止由自动录制启动的流（已产生的文件保留）
   if (!autoRecord) {
-    for (const id of [...autoStartedSet]) {
+    for (const [id, label] of [...autoStartedMap.entries()]) {
       try {
-        const r = await zlmediakit.stopRecordStream(id);
-        if (r && r.code === 0) console.log(`[liveWatchdog] 自动录制已关闭，停止自动录制流: ${id}`);
+        const r = await zlmediakit.stopRecordStream(id, 'live');
+        if (r && r.code === 0) console.log(`[liveWatchdog] 自动录制已关闭，停止自动录制流: ${id} (label=${label})`);
       } catch (e) {
         console.warn(`[liveWatchdog] 停止自动录制流失败 ${id}:`, e.message);
       }
-      autoStartedSet.delete(id);
+      autoStartedMap.delete(id);
     }
   }
 
   for (const { streamId } of list) {
     try {
-      const r = await zlmediakit.isRecordStream(streamId);
-      const recording = !!(r && r.code === 0 && r.status);
+      // 录制落盘按来源分离：RV1106 → bb_record，dualcom → dc_record（customized_path）
+      const label = await appForStream(streamId);
+      // 源流 app 固定 live；缓存录制（enable_mp4）也在 live，与显式录制同 app 查询
+      const rr = await zlmediakit.isRecordStream(streamId, 'live');
+      const recording = !!(rr && rr.code === 0 && rr.status);
 
       if (autoRecord) {
         // 自动录制开：新出现的流自动开始录制（关状态期间见过的流不补录）；
         // 已在录制的流（例如未来 ZLM 支持 on_publish 提前录制）纳入自动停止范围
         if (!explicitSet.has(streamId) && !seenOffIds.has(streamId)) {
           if (!recording) {
-            const s = await zlmediakit.startRecordStream(streamId);
-            if (s && s.code === 0) console.log(`[liveWatchdog] 自动录制：已开始录制新流 ${streamId}`);
+            const cp = recordCustomizedBase(label);
+            const s = await zlmediakit.startRecordStream(streamId, 'live', cp);
+            if (s && s.code === 0) console.log(`[liveWatchdog] 自动录制：已开始录制新流 ${streamId} (label=${label})`);
           }
-          autoStartedSet.add(streamId);
+          autoStartedMap.set(streamId, label);
         }
       } else {
         // 自动录制关：记录见过的流；停掉非显式、非自动的缓存录制并删除刚停的分片
         seenOffIds.add(streamId);
-        if (recording && !explicitSet.has(streamId) && !autoStartedSet.has(streamId)) {
-          await zlmediakit.stopRecordStream(streamId);
+        if (recording && !explicitSet.has(streamId) && !autoStartedMap.has(streamId)) {
+          await zlmediakit.stopRecordStream(streamId, 'live');
           console.log(`[liveWatchdog] 自动录制关闭，已停止缓存录制: ${streamId}`);
           await deleteJustStoppedCacheFile(streamId);
         }

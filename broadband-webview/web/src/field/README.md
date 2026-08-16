@@ -9,9 +9,9 @@ RTMP 改版阶段 4），服务 bb 视频监测页（Dashboard.vue 内的 LiveSe
 
 与 dualcom 原版的差异：
 - `api.js`：改为 `setApiBase()` 可注入前缀（standalone=/api，unified 壳=/api/broadband）；
-  删除 /api/v1/live-snapshots、/api/v1/devices（dualcom 8091 服务）相关函数——快照持久化首期不接入。
-- `useLiveStreams.js`：保留客户端抽帧预览/下载（liveFrameCapture），删除快照上传逻辑。
-- `LiveSection.vue`：隐藏"快照"子页签（LiveSnapshotsView 未复制）。
+  快照持久化改为宽带后端自建（/api/stream/live-snapshots，磁盘存储 server/data/live-snapshots/，与 dualcom 8091 快照体系物理分离）。
+- `useLiveStreams.js`：客户端抽帧预览 + 快照上传持久化（saveSnap/saveSnaps，走 bb 快照后端）。
+- `LiveSection.vue`：快照子页签完整保留（LiveSnapshotsView + 批量抓图选择模式）。
 - VideoPlayer 导入路径改为 `../components/VideoPlayer.vue`。
 - `api.js`：`liveStreams()` 固定携带 `?source=bb`（仅 RV1106 登记流）。
 - **bb 独有（dualcom 副本无）**：LiveCard 增加"设备控制"按钮（`stream.deviceId` 存在时显示，

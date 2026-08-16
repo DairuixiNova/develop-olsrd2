@@ -5,6 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const streamRoutes = require('./routes/stream');
 const liveStreamRoutes = require('./routes/liveStreams');
+const liveSnapshotsRoutes = require('./routes/liveSnapshots');
 const liveRecordingsRoutes = require('./routes/liveRecordings');
 const liveRecordWatchdog = require('./services/liveRecordWatchdog');
 const serverRoutes = require('./routes/server');
@@ -75,6 +76,8 @@ app.use((err, req, res, next) => {
 });
 
 // Routes
+// 注意：/live-snapshots 必须先于 /api/stream 挂载（避免被 stream 路由的 /:id 拦截）
+app.use('/api/stream/live-snapshots', liveSnapshotsRoutes);
 app.use('/api/stream', streamRoutes);
 app.use('/api/stream/live', liveStreamRoutes); // 直播流截图/录制/录制文件（挂载在 /live 列表路由之后）
 app.use('/api/stream/live-recordings', liveRecordingsRoutes); // 跨流录制文件聚合（列表/删除/导出）
