@@ -232,18 +232,8 @@
           </span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="360" class-name="op-col">
+      <el-table-column label="操作" width="400" class-name="op-col">
         <template #default="{ row }">
-          <el-button
-            size="small"
-            text
-            type="primary"
-            :disabled="live.autoPlay.value"
-            :title="live.autoPlay.value ? '自动播放已开启' : ''"
-            @click.stop="live.togglePlay(row)"
-          >
-            {{ live.isPlaying(row.streamId) ? '关闭' : '播放' }}
-          </el-button>
           <el-button size="small" text @click.stop="openFullscreen(row)">放大</el-button>
           <el-button
             size="small"
