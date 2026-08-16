@@ -139,6 +139,7 @@
         @record-files="live.openRecordFiles(s)"
         @rotate="live.cycleRotation(s.streamId)"
         @refresh="live.refreshPlayback(s)"
+        @device-control="openDeviceControl(s)"
       />
     </div>
 
@@ -210,6 +211,7 @@
           >
             {{ live.recordingMap.value[row.streamId] ? '停止录制' : '录制' }}
           </el-button>
+          <el-button v-if="row.deviceId" size="small" text type="primary" @click.stop="openDeviceControl(row)">设备控制</el-button>
           <el-button size="small" text @click.stop="live.saveSnap(row)">抓取快照</el-button>
           <el-button size="small" text @click.stop="live.openRecordFiles(row)">文件</el-button>
         </template>
@@ -247,6 +249,9 @@
       :stream="recordFilesStream"
       @update:model-value="live.recordFilesVisible.value = $event"
     />
+
+    <!-- 单设备控制（MQTT 下发：启停/重启/参数配置） -->
+    <DeviceControlDialog v-model="dcVisible" :device="dcDevice" />
     </template>
 
     <!-- 录制文件聚合视图 -->
@@ -259,10 +264,12 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Search, Refresh, Camera, QuestionFilled } from '@element-plus/icons-vue';
 import { useLiveStreams } from './useLiveStreams';
+import { api } from './api';
 import LiveCard from './LiveCard.vue';
 import LiveFullscreenDialog from './LiveFullscreenDialog.vue';
 import LiveRecordFilesDialog from './LiveRecordFilesDialog.vue';
 import LiveRecordingsView from './LiveRecordingsView.vue';
+import DeviceControlDialog from '../components/DeviceControlDialog.vue';
 import EmptyState from './EmptyState.vue';
 import { formatBandwidth, formatDevice } from './format';
 
@@ -325,6 +332,35 @@ const fsStream = computed(() => live.streams.value.find((s) => s.streamId === fs
 
 const recordFilesStream = computed(() =>
   live.streams.value.find((s) => s.streamId === live.recordFilesStreamId.value) || null);
+
+// ---------- 单设备控制（MQTT 下发） ----------
+const dcVisible = ref(false);
+const dcDevice = ref(null);
+
+async function openDeviceControl(stream) {
+  if (!stream.deviceId) {
+    ElMessage.warning('该流未关联 MQTT 设备，无法控制');
+    return;
+  }
+  // 从设备列表取权威记录（zone/online/ip），列表缺失时回退到流字段
+  let dev = null;
+  try {
+    const sensors = await api.cameraSensors();
+    dev = (sensors || []).find((d) => d.device_id === stream.deviceId) || null;
+  } catch (_) {
+    // 忽略：回退到流字段
+  }
+  dcDevice.value = {
+    device_id: stream.deviceId,
+    zone: dev?.zone ?? stream.deviceZone ?? 1,
+    ip: dev?.ip || stream.deviceIp || '-',
+    online: dev ? !!dev.online : !!stream.deviceOnline,
+    streamOnline: dev ? !!dev.streamOnline : !!stream.online,
+    streamId: stream.streamId,
+    streamName: stream.name
+  };
+  dcVisible.value = true;
+}
 
 function openFullscreen(stream) {
   // 全屏期间该流由对话框独占播放，卡片播放器让位（避免同一流双连接、带宽×2）

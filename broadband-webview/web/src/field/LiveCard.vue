@@ -75,6 +75,16 @@
       </span>
       <div class="lc-actions">
         <el-button
+          v-if="stream.deviceId"
+          size="small"
+          type="primary"
+          plain
+          title="设备控制（启动/停止/重启/参数配置，经 MQTT 下发）"
+          @click="$emit('device-control')"
+        >
+          <el-icon><Setting /></el-icon>
+        </el-button>
+        <el-button
           size="small"
           :type="recording ? 'danger' : 'default'"
           :title="recording ? '停止录制' : '开始录制'"
@@ -123,7 +133,7 @@
 
 <script setup>
 import { computed } from 'vue';
-import { Camera, Download, FullScreen, VideoCamera, FolderOpened, RefreshRight, Refresh } from '@element-plus/icons-vue';
+import { Camera, Download, FullScreen, VideoCamera, FolderOpened, RefreshRight, Refresh, Setting } from '@element-plus/icons-vue';
 import VideoPlayer from '../components/VideoPlayer.vue';
 import RotatableMedia from './RotatableMedia.vue';
 import { formatBandwidth, formatDevice } from './format';
@@ -141,7 +151,7 @@ const props = defineProps({
   playerKey: { type: Number, default: 0 },     // 变化即重挂 VideoPlayer（刷新画面）
   autoRefreshSec: { type: Number, default: 0 }, // 播放中周期自动重连（秒，0=关闭）
 });
-defineEmits(['toggle-play', 'fullscreen', 'toggle-record', 'snap', 'download-snap', 'record-files', 'rotate', 'select', 'refresh']);
+defineEmits(['toggle-play', 'fullscreen', 'toggle-record', 'snap', 'download-snap', 'record-files', 'rotate', 'select', 'refresh', 'device-control']);
 
 const fmtBandwidth = (bps) => formatBandwidth(bps);
 const displayName = computed(() => formatDevice(props.deviceNames?.[props.stream.name], props.stream.name));

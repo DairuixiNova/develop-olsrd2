@@ -29,6 +29,9 @@ export const api = {
   // ---------- 现场直播（rtmp_push，宽带后端 /api/stream/live） ----------
   liveStreams() { return http.get(`${apiBase}/stream/live`, { timeout: 5000 }).then(unwrap); },
 
+  // ---------- 摄像头设备（MQTT 在线状态/区域，供设备控制） ----------
+  cameraSensors() { return http.get(`${apiBase}/camera-sensor/list`, { timeout: 5000 }).then(unwrap); },
+
   // ---------- 自动录制开关（服务器持久化，所有前端页面共用同一状态） ----------
   liveAutoRecordConfig() {
     return http.get(`${apiBase}/stream/live/auto-record`, { timeout: 5000 }).then(unwrap);

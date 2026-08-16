@@ -13,3 +13,7 @@ RTMP 改版阶段 4），服务 bb 视频监测页（Dashboard.vue 内的 LiveSe
 - `useLiveStreams.js`：保留客户端抽帧预览/下载（liveFrameCapture），删除快照上传逻辑。
 - `LiveSection.vue`：隐藏"快照"子页签（LiveSnapshotsView 未复制）。
 - VideoPlayer 导入路径改为 `../components/VideoPlayer.vue`。
+- **bb 独有（dualcom 副本无）**：LiveCard 增加"设备控制"按钮（`stream.deviceId` 存在时显示，
+  emit `device-control`）；LiveSection 挂 `../components/DeviceControlDialog.vue`，经
+  `api.cameraSensors()` 取 MQTT 设备记录（zone/online）后打开——每张卡片直达该设备的
+  启停/重启/参数配置（MQTT 下发）。

@@ -114,12 +114,12 @@ async function collectPushedStreams() {
   }
 }
 
-/** MQTT 设备表：device_id -> { online, ip } */
+/** MQTT 设备表：device_id -> { online, ip, zone } */
 function deviceIndex() {
   const idx = {};
   for (const s of cameraSensorStore.getAllSensors()) {
     if (s && s.device_id) {
-      idx[s.device_id] = { online: !!s.online, ip: s.ip || null };
+      idx[s.device_id] = { online: !!s.online, ip: s.ip || null, zone: s.zone ?? 0 };
     }
   }
   return idx;
@@ -139,7 +139,7 @@ function deviceIdOf(streamId) {
   return /^cam_(\w+)$/.test(streamId) ? RegExp.$1 : null;
 }
 
-/** 增强一条推流记录：叠加登记名与 MQTT 设备状态 */
+/** 增强一条推流记录：叠加登记名与 MQTT 设备状态（zone 供前端设备控制命令使用） */
 function enrich(entry, registry, devices) {
   const reg = registry[entry.streamId] || {};
   const devId = deviceIdOf(entry.streamId);
@@ -150,6 +150,7 @@ function enrich(entry, registry, devices) {
     deviceId: devId,
     deviceOnline: dev ? dev.online : null,
     deviceIp: dev ? dev.ip : null,
+    deviceZone: dev ? dev.zone : null,
     host: reg.host || (dev ? dev.ip : null)
   };
 }
