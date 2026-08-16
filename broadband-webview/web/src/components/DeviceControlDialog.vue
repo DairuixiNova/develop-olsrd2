@@ -96,8 +96,8 @@
         <div class="section-title">修改配置</div>
         <el-form :model="configForm" label-width="100px" :disabled="!canSendCommand">
           <el-form-item label="分辨率">
-            <!-- R1：设备端 VI/ISP 输出尺寸固定（RV1106 传感器模式 1920x1080），
-                 在线改分辨率会破坏编码管线（板端实测），当前仅显示、不允许修改 -->
+            <!-- 设备端 VI/ISP 输出尺寸固定（RV1106 传感器模式 1920x1080），
+                 在线改分辨率会破坏编码管线，当前仅显示、不允许修改 -->
             <div class="resolution-readonly">
               <el-select v-model="configForm.resolution" style="width: 200px" disabled>
                 <el-option :value="'2304x1296'" label="2304x1296 (4MP)" />
@@ -106,27 +106,22 @@
                 <el-option :value="'640x480'" label="640x480 (VGA)" />
                 <el-option :value="'640x360'" label="640x360" />
               </el-select>
-              <span class="fps-hint">设备端 ISP 输出固定，分辨率暂不支持在线修改</span>
             </div>
           </el-form-item>
           <el-form-item label="码率(kbps)">
             <el-input-number
               v-model="configForm.bitrate"
               :min="256"
-              :max="8192"
+              :max="4096"
               :step="256"
             />
           </el-form-item>
           <el-form-item label="编码">
-            <!-- R1：H265 切换板端实测失败（VENC 重建后 VI→VENC 重绑被 MPP 拒绝，
-                 重建会瘫痪编码管线），当前固定 H264，仅显示不允许修改 -->
-            <div class="resolution-readonly">
-              <el-select v-model="configForm.encode" placeholder="编码格式" disabled>
-                <el-option value="H264" label="H264" />
-                <el-option value="H265" label="H265（实验性，暂不支持）" />
-              </el-select>
-              <span class="fps-hint">设备端暂固定 H264（H265 切换板端验证未通过）</span>
-            </div>
+            <!-- H265 切换板端验证未通过（VENC 重建后 VI→VENC 重绑被 MPP 拒绝），
+                 当前固定 H264，仅显示不允许修改 -->
+            <el-select v-model="configForm.encode" style="width: 200px" disabled>
+              <el-option value="H264" label="H264" />
+            </el-select>
           </el-form-item>
           <el-form-item label="GOP(I帧间隔)">
             <el-input-number
@@ -136,7 +131,7 @@
             />
           </el-form-item>
           <el-form-item label="FPS">
-            <!-- R1：设备端帧率由传感器固定（30fps），SDK 无 VI 帧率调节接口，
+            <!-- 设备端帧率由传感器固定（30fps），SDK 无 VI 帧率调节接口，
                  仅显示当前值、不允许修改，避免"假成功" -->
             <div class="fps-readonly">
               <el-input-number
@@ -145,7 +140,6 @@
                 :max="30"
                 disabled
               />
-              <span class="fps-hint">设备端由传感器固定 30fps，暂不支持修改</span>
             </div>
           </el-form-item>
         </el-form>
@@ -626,12 +620,8 @@ watch(dialogVisible, (val) => {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-
-      .fps-hint {
-        font-size: 12px;
-        color: #8a93c9;
-      }
     }
+
   }
 }
 
