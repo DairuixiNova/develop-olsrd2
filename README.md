@@ -73,11 +73,44 @@ unified-webview/src/
 - Windows 或 Linux（ARM64 / x64）
 - Linux 首次安装还需 `curl` 与 `dpkg-deb`（NanoMQ 安装脚本依赖，见下）
 
+### 环境准备（自动安装 Node/npm）
+
+脚本会自动检测当前 node/npm 版本：满足要求（node >= 24 且 npm >= 12）直接跳过，不满足则按系统自动安装，全程无需手工配置：
+
+**Windows**（无需管理员权限：安装到当前用户目录，仅修改当前用户 PATH）：
+
+```bat
+scripts\setup\setup-node.cmd            :: 双击运行，或在命令行执行
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup\setup-node.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup\setup-node.ps1 -Check   :: 仅检查版本
+```
+
+**Linux**（默认安装到 `~/.local/nodejs`，**无需 sudo**；自动写入 `~/.bashrc` / `~/.profile` / `~/.zshrc` 的 PATH）：
+
+```bash
+bash scripts/setup/setup-node.sh            # 用户目录安装（推荐，无权限问题）
+bash scripts/setup/setup-node.sh --system   # Debian/Ubuntu 系统级安装（NodeSource 源，会提示输入 sudo 密码）
+bash scripts/setup/setup-node.sh --check    # 仅检查版本
+```
+
+> **Linux 权限说明**：默认用户目录安装不需要任何 root 权限；`--system` 模式会先执行 `sudo -v` 校验权限再开始安装，避免下载到一半才发现没权限；非 Debian/Ubuntu 发行版不支持 `--system`，请用默认模式。
+
+> **镜像说明**：Node 安装包与 npm 全局安装默认走国内 npmmirror（与项目 `.npmrc` 一致），镜像不可用时自动回退官方源；可用环境变量 `NODE_INSTALL_DIR` / `NPM_REGISTRY` / `NODE_MIRROR` 自定义安装目录、npm 镜像与 Node 下载镜像。
+
+安装完成后**新开一个终端**确认版本，即可继续：
+
+```bash
+node -v && npm -v    # 应显示 v24.x.x / 12.x.x
+npm ci
+npm start
+```
+
 ### 安装与启动
 
 ```bash
 # 在根目录安装所有依赖（npm workspaces）
 # 首次安装 / 换设备 / CI 一律使用 npm ci（严格按 package-lock.json 安装，不会改写锁文件）
+# 版本不满足时 npm 会报英文 EBADENGINE，可按上文「环境准备」安装/升级 node/npm 后重试
 npm ci
 
 # 只有当主动升级依赖时才用 npm install，并连同 package-lock.json 一起提交：
@@ -103,12 +136,13 @@ npm start dc     # dualcom 现场采集 + 统一前端
 
 ### 安装镜像源
 
-**项目已默认使用国内镜像**：根目录 `.npmrc` 配置了 `registry=https://registry.npmmirror.com`（并配合 `replace-registry-host` 自动改写 lockfile 中的官方源地址），**本机与 ARM 板部署（deploy_arm.sh 会随包带上 .npmrc）均无需任何手动设置**。`npm ci` / `npm install` / `npm audit` 全部自动走镜像。
+**项目已默认使用国内镜像**：根目录 `.npmrc` 配置了 `registry=https://registry.npmmirror.com`（并配合 `replace-registry-host` 自动改写 lockfile 中的官方源地址），**本机与 ARM 板部署（deploy_arm.sh 会随包带上 .npmrc）均无需任何手动设置**。`npm ci` / `npm install` 自动走镜像。
 
-需要临时切回官方源时：
+需要临时切回官方源时（**`npm audit` 必须走官方源**：npmmirror 未实现安全审计接口，会报 `404 NOT_IMPLEMENTED`）：
 
 ```bash
 npm ci --registry=https://registry.npmjs.org
+npm audit --registry=https://registry.npmjs.org   # 安全检查必须指定官方源
 ```
 
 ### 局域网设备访问 HTTPS
@@ -244,17 +278,17 @@ npm run build        # 生产构建
 | 消息队列 | NanoMQ 0.20.8 (MQTT) |
 | 包管理 | npm workspaces (monorepo) + package-lock.json 锁定 |
 
-> 依赖统一升级至当前最新稳定版本（`npm audit` 保持 0 漏洞），升级流程见「开发注意事项」。
+> 依赖统一升级至当前最新稳定版本（`npm audit --registry=https://registry.npmjs.org` 保持 0 漏洞），升级流程见「开发注意事项」。
 
 ## 开发注意事项
 
 ### 依赖安装与版本管理
 
 - **必须在根目录执行 `npm ci`（或 `npm install`）**，不要在各子目录单独安装。项目使用 npm workspaces，依赖统一安装在根目录 `node_modules`。换设备后若发现 `package-lock.json` 出现大量改动，说明用了 `npm install` 重新解析了版本，请改用 `npm ci` 并丢弃该改动。
-- **Node/npm 版本固定**：`package.json` 声明了 `engines`（node >= 24、npm >= 12）与 `packageManager`（npm@12.0.2），`.npmrc` 开启 `engine-strict`；建议配合 corepack（`corepack enable`）或 volta 自动使用固定版本。
-- **依赖安全**：提交前运行 `npm audit`（当前为 0 漏洞）。升级依赖用 `npm install <包名>` 后连同 lockfile 一起提交；禁止在换设备/CI 时用 `npm install` 全量重解析。
-- **Linux 部署注意**：仓库内置 ZLMediaKit 与 mkcert 的 Linux/Windows 二进制，但 **NanoMQ 仅内置 Windows 版**——Linux 上首次运行前必须执行 `bash scripts/install_nanomq_linux.sh`（自动下载解包对应架构的 NanoMQ 0.20.8，依赖 `curl` 与 `dpkg-deb`）。
-- **ARM 板部署（`deploy_arm.sh`）**：会自动安装 **Node.js 最新 LTS（24.x）** 与 **npm 最新版（12.x）**（NodeSource 源安装 Node 后执行 `npm install -g npm@latest` 升级，与根 `engines` 要求一致）；若目标机已就绪（node >= 24 且 npm >= 12）则跳过安装。部署时的 `npm ci` 同样受项目 `.npmrc` 默认镜像源加速。
+- **Node/npm 版本固定**：`package.json` 声明了 `engines`（node >= 24、npm >= 12）与 `packageManager`（npm@12.0.2），`.npmrc` 开启 `engine-strict`；建议配合 corepack（`corepack enable`）或 volta 自动使用固定版本。版本不满足时 npm 会报错（EBADENGINE，含 Required/Actual 对照），按「环境准备」安装/升级即可。
+- **依赖安全**：提交前运行 `npm audit --registry=https://registry.npmjs.org`（当前为 0 漏洞；默认镜像 npmmirror 未实现 audit 接口，必须指定官方源）。升级依赖用 `npm install <包名>` 后连同 lockfile 一起提交；禁止在换设备/CI 时用 `npm install` 全量重解析。
+- **Linux 部署注意**：仓库内置 ZLMediaKit 与 mkcert 的 Linux/Windows 二进制，但 **NanoMQ 仅内置 Windows 版**——Linux 上首次运行前必须执行 `bash scripts/install_nanomq_linux.sh`（自动下载解包对应架构的 NanoMQ 0.20.8，依赖 `curl` 与 `dpkg-deb`）。新机器可先运行 `bash scripts/setup/setup-node.sh` 自动装好 node/npm 再继续。
+- **ARM 板部署（`deploy_arm.sh`）**：会自动安装 **Node.js 最新 LTS（24.x）** 与 **npm 最新版（12.x）**（NodeSource 源安装 Node 后执行 `npm install -g npm@latest` 升级，与根 `engines` 要求一致）；若目标机已就绪（node >= 24 且 npm >= 12）则跳过安装。也可在板上直接执行 `bash scripts/setup/setup-node.sh --system` 完成同样的系统级安装。部署时的 `npm ci` 同样受项目 `.npmrc` 默认镜像源加速。
 
 ### 架构约定
 
