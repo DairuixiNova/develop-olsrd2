@@ -19,6 +19,9 @@ const DEFAULT_CONFIG = {
   // dc_record（dualcom 用户录制）按设计不变量绝不清理，无需配置
   cacheRetentionDays: 1,
 
+  // 直播快照（server/data/live-snapshots/）保留天数：0 表示永久保存，默认 30 天
+  snapshotRetentionDays: 30,
+
   // 磁盘空间预警阈值（字节），默认 1GB
   diskSpaceThreshold: 1024 * 1024 * 1024,
 

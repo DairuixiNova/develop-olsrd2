@@ -68,7 +68,9 @@ router.post('/control', (req, res) => {
   try {
     const { zone, device_id, cmd, params } = req.body;
 
-    if (!zone || !cmd) {
+    // 修复（2026-08-16 复盘）：zone 合法值含 0（设备未上报时的默认值），
+    // 原 !zone 判定会把 0 当缺失返回 400。只拒绝 undefined/null/空串。
+    if (zone === undefined || zone === null || zone === '' || !cmd) {
       return res.status(400).json({
         success: false,
         error: 'zone and cmd are required'

@@ -199,7 +199,7 @@
             :src="live.snapshotMap.value[row.streamId].dataUrl"
             class="ls-thumb"
             alt=""
-            @click.stop="live.snapShot(row.streamId)"
+            @click.stop="live.snapShot(row)"
           />
           <div v-else class="ls-thumb ls-thumb-fallback" @click.stop="live.snapShot(row.streamId)">
             <el-icon><Camera /></el-icon>
@@ -333,7 +333,7 @@ const subViewOptions = [
   { label: '快照', value: 'snapshots' },
 ];
 
-const fmtDevice = (s) => formatDevice(live.deviceNames.value?.[s.name], s.name);
+const fmtDevice = (s) => formatDevice(live.deviceNames.value?.[s.deviceId] || s.name, s.streamId);
 
 const viewOptions = [
   { label: '网格', value: 'grid' },

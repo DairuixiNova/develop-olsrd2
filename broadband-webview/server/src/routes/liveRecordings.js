@@ -228,12 +228,19 @@ router.post('/files/export', async (req, res) => {
 
     const resolved = [];
     let totalBytes = 0;
+    const source = parseSource(req.query);
     for (const item of targets) {
       const streamId = parseId(item?.streamId);
       const seg = String(item?.path || '').split('/');
       if (!streamId || seg.length !== 2) continue;
       const [dir, name] = seg;
       if (!parseId(dir) || !parseId(name)) continue;
+      // 来源校验（与 /files/delete 一致，2026-08-16 复盘补漏）：只能导出当前视角
+      // （bb/dualcom）所属流的文件，防止 ids 分支跨视角导出 dc_record 等文件
+      try {
+        const isBb = await isBbStream(streamId);
+        if ((source === 'bb' && !isBb) || (source !== 'bb' && isBb)) continue;
+      } catch (_) { continue; }
       try {
         const app = await appForStream(streamId);
         const abs = await resolveRecordFilePath(streamId, dir, name, app);

@@ -241,12 +241,78 @@ async function checkDiskSpaceAndCleanup() {
   return { success: true, freeSpace, deleted: deletedCount, freed: freedBytes, aboveThreshold: freeSpace >= config.diskSpaceThreshold };
 }
 
+/**
+ * 直播快照清理（2026-08-16 复盘补漏：live-snapshots 此前永不回收）
+ *
+ * 扫描 server/data/live-snapshots/<streamId>/<epoch>_<rand>.jpg，
+ * 删除 mtime 超过 snapshotRetentionDays 的文件（0 = 永久保存），
+ * 随后清理变空的流目录。只动快照目录，绝不触碰录制目录。
+ */
+const SNAP_ROOT = path.join(__dirname, '../data/live-snapshots');
+
+async function cleanupSnapshots() {
+  const config = cleanupConfig.getConfig();
+  const retentionDays = config.snapshotRetentionDays;
+  if (retentionDays === 0) {
+    log('快照保留天数=永久保存（0），跳过快照清理');
+    return { deleted: 0, freed: 0 };
+  }
+  const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+  let deleted = 0;
+  let freed = 0;
+
+  let streamDirs;
+  try {
+    streamDirs = await fsPromises.readdir(SNAP_ROOT, { withFileTypes: true });
+  } catch (_) {
+    return { deleted: 0, freed: 0 }; // 目录不存在/不可读，视为无快照
+  }
+
+  for (const sd of streamDirs) {
+    if (!sd.isDirectory()) continue;
+    const streamDir = path.join(SNAP_ROOT, sd.name);
+    let files;
+    try {
+      files = await fsPromises.readdir(streamDir, { withFileTypes: true });
+    } catch (_) {
+      continue;
+    }
+    let removedAny = false;
+    for (const f of files) {
+      if (!f.isFile() || !f.name.toLowerCase().endsWith('.jpg')) continue;
+      const abs = path.join(streamDir, f.name);
+      try {
+        const st = await fsPromises.stat(abs);
+        if (st.mtimeMs < cutoff) {
+          await fsPromises.unlink(abs);
+          deleted++;
+          freed += st.size;
+          removedAny = true;
+        }
+      } catch (_) { /* 文件已被删除等，忽略 */ }
+    }
+    if (removedAny) {
+      // 流目录已空则一并删除，避免残留空目录
+      try {
+        const rest = await fsPromises.readdir(streamDir);
+        if (rest.length === 0) await fsPromises.rmdir(streamDir);
+      } catch (_) { /* 忽略 */ }
+    }
+  }
+
+  if (deleted > 0) {
+    log(`快照清理完成: 删除 ${deleted} 个过期快照，释放 ${formatBytes(freed)}（保留期 ${retentionDays} 天）`);
+  }
+  return { deleted, freed };
+}
+
 async function runCleanupTask() {
   log('开始执行清理任务...');
   try {
     const expiredResult = await cleanupExpiredFiles();
     const diskResult = await checkDiskSpaceAndCleanup();
-    return { expired: expiredResult, disk: diskResult, timestamp: new Date().toISOString() };
+    const snapResult = await cleanupSnapshots();
+    return { expired: expiredResult, disk: diskResult, snapshots: snapResult, timestamp: new Date().toISOString() };
   } catch (e) {
     log(`清理任务异常: ${e.message}`, 'ERROR');
     return { error: e.message, timestamp: new Date().toISOString() };
@@ -346,6 +412,7 @@ module.exports = {
   stopDaemon,
   runCleanupTask,
   cleanupExpiredFiles,
+  cleanupSnapshots,
   checkDiskSpaceAndCleanup,
   getDaemonStatus,
   listDateDirs,

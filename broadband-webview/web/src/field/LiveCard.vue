@@ -154,7 +154,7 @@ const props = defineProps({
 defineEmits(['toggle-play', 'fullscreen', 'toggle-record', 'snap', 'download-snap', 'record-files', 'rotate', 'select', 'refresh', 'device-control']);
 
 const fmtBandwidth = (bps) => formatBandwidth(bps);
-const displayName = computed(() => formatDevice(props.deviceNames?.[props.stream.name], props.stream.name));
+const displayName = computed(() => formatDevice(props.deviceNames?.[props.stream.deviceId] || props.stream.name, props.stream.streamId));
 </script>
 
 <style scoped lang="scss">

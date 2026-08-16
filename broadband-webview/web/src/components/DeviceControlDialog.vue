@@ -196,12 +196,6 @@ const configForm = ref({
   fps: 30
 });
 
-// 解析分辨率字符串为宽高
-function parseResolution(res) {
-  const [width, height] = res.split('x').map(Number);
-  return { width, height };
-}
-
 // MQTT连接状态（简化处理，实际应从API获取）
 const mqttConnected = computed(() => {
   // 这里假设设备在线就意味着MQTT连接正常
@@ -350,7 +344,6 @@ async function sendSingleReconfig() {
   if (!props.device) return;
 
   sendingCmd.value = 'reconfig';
-  const { width, height } = parseResolution(configForm.value.resolution);
   try {
     const res = await axios.post(
       `${apiPrefix}/camera-sensor/control`,
@@ -359,12 +352,8 @@ async function sendSingleReconfig() {
         device_id: props.device.device_id,
         cmd: 'reconfig',
         params: {
-          width,
-          height,
           bitrate: configForm.value.bitrate,
-          encode: configForm.value.encode,
-          gop: configForm.value.gop,
-          fps: configForm.value.fps
+          gop: configForm.value.gop
         }
       },
       { timeout: 5000 }
@@ -392,7 +381,6 @@ async function sendBatchReconfig() {
   if (props.devices.length === 0) return;
 
   sendingCmd.value = 'reconfig';
-  const { width, height } = parseResolution(configForm.value.resolution);
   const results = [];
   const promises = props.devices.map(device => {
     return axios.post(
@@ -402,12 +390,8 @@ async function sendBatchReconfig() {
         device_id: device.device_id,
         cmd: 'reconfig',
         params: {
-          width,
-          height,
           bitrate: configForm.value.bitrate,
-          encode: configForm.value.encode,
-          gop: configForm.value.gop,
-          fps: configForm.value.fps
+          gop: configForm.value.gop
         }
       },
       { timeout: 5000 }

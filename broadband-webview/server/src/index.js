@@ -47,7 +47,8 @@ const PORT = process.env.PORT || 8080;
 
 // 中间件
 app.use(cors());
-app.use(express.json({ limit: '1mb' }));
+// 8mb：快照上传为 base64 JSON（单张上限 4MB → 体约 5.3MB），1mb 会提前 413
+app.use(express.json({ limit: '8mb' }));
 
 // 请求日志中间件
 app.use((req, res, next) => {
@@ -68,6 +69,16 @@ app.use((req, res, next) => {
 
 // 全局错误处理中间件
 app.use((err, req, res, next) => {
+  // body-parser 类错误按 4xx 返回（修复 2026-08-16 复盘：此前一律 500，
+  // 快照超过 json limit 时前端拿到误导性的 500）
+  if (err.type === 'entity.too.large') {
+    log(`请求体过大: ${err.message}`, 'WARN');
+    return res.status(413).json({ success: false, error: '请求体超过大小限制' });
+  }
+  if (err.type === 'entity.parse.failed') {
+    log(`JSON 解析失败: ${err.message}`, 'WARN');
+    return res.status(400).json({ success: false, error: '请求体不是合法 JSON' });
+  }
   log(`服务器错误: ${err.message}\n${err.stack}`, 'ERROR');
   res.status(500).json({
     success: false,
