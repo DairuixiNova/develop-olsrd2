@@ -1,0 +1,18 @@
+/* field 直播模块设计令牌（复制自 dualcom FieldCollect.vue）
+ * 提升到 :root：append-to-body 弹窗传送后仍可继承这些变量。
+ * 注意：本目录为 dualcom-webview/web/src/field/ 的副本，两处改动需同步（见 README.md）。 */
+
+:root {
+  --fc-bg: #0a0e27;
+  --fc-panel: #14183e;
+  --fc-card: #1a1f4e;
+  --fc-border: #2a2f5a;
+  --fc-text: #e6e6e6;
+  --fc-muted: #8b8fa3;
+  --fc-accent: #00d4ff;
+  --fc-purple: #7b61ff;
+  --fc-success: #00c853;
+  --fc-danger: #ff5252;
+  --fc-warn: #f7ba2a;
+  --fc-pink: #ff6ec7;
+}

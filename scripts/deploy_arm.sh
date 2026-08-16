@@ -64,6 +64,7 @@ EXCLUDE_PATTERN=(
     --exclude='mqtt-webview/nanomq/logs'
     --exclude='mqtt-webview/mqtt-collector/data'
     --exclude='tmp'
+    --exclude='.npm-cache'
     --exclude='.env'
     --exclude='.env.local'
     --exclude='.env.*.local'
@@ -98,13 +99,39 @@ else
 fi
 echo "[1/5] 完成"
 
-# 安装 Node.js 24.x
-echo "[2/5] 安装 Node.js 24.x..."
-NODE_INSTALLED_CHECK="test -d /opt/node/bin && test -f /opt/node/bin/node"
+# 安装 Node.js 最新 LTS（24.x）并升级 npm 到最新版（12.x）
+# 版本要求与根 package.json engines 一致：node >= 24、npm >= 12
+echo "[2/5] 安装 Node.js 最新 LTS 与最新 npm..."
+# 就绪检查脚本（在目标机执行；输出 READY 表示 node>=24 且 npm>=12 已满足）
+CHECK_SCRIPT='
+node_bin=""
+for c in /opt/node/bin/node /usr/bin/node; do
+  if test -x "$c"; then node_bin="$c"; break; fi
+done
+if test -z "$node_bin"; then echo "NO_NODE"; exit 1; fi
+if ! "$node_bin" -e "process.exit(parseInt(process.versions.node)>=24?0:1)" 2>/dev/null; then echo "OLD_NODE"; exit 1; fi
+npm_bin="$(dirname "$node_bin")/npm"
+if ! test -x "$npm_bin"; then npm_bin="$(command -v npm 2>/dev/null)"; fi
+if test -z "$npm_bin" || ! test "$("$npm_bin" -v 2>/dev/null | cut -d. -f1)" -ge 12; then echo "OLD_NPM"; exit 1; fi
+echo "READY"
+'
+INSTALL_CMD='curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && apt-get install -y nodejs && npm install -g npm@latest && echo "[+] Node: $(node -v) / npm: $(npm -v)"'
 if [[ -n "$SSH_USER_HOST" ]]; then
-    ssh "$SSH_USER_HOST" "$NODE_INSTALLED_CHECK" && echo "[*] Node.js 已安装，跳过" || ssh "$SSH_USER_HOST" "echo '$PASSWORD' | sudo -S bash -c 'curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && apt-get install -y nodejs && echo \"[+] Node.js installed\"'"
+    READY=$(ssh "$SSH_USER_HOST" "bash -s" <<< "$CHECK_SCRIPT" 2>/dev/null || echo "FAIL")
+    if [[ "$READY" == "READY" ]]; then
+        echo "[*] Node >= 24 与 npm >= 12 已就绪，跳过安装"
+    else
+        echo "[*] 未满足版本要求（$READY），开始安装..."
+        ssh "$SSH_USER_HOST" "echo '$PASSWORD' | sudo -S bash -c '$INSTALL_CMD'"
+    fi
 else
-    $NODE_INSTALLED_CHECK && echo "[*] Node.js 已安装，跳过" || echo 'luckfox' | sudo -S bash -c 'curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && apt-get install -y nodejs && echo "[+] Node.js installed"'
+    READY=$(bash -c "$CHECK_SCRIPT" 2>/dev/null || echo "FAIL")
+    if [[ "$READY" == "READY" ]]; then
+        echo "[*] Node >= 24 与 npm >= 12 已就绪，跳过安装"
+    else
+        echo "[*] 未满足版本要求（$READY），开始安装..."
+        echo 'luckfox' | sudo -S bash -c "$INSTALL_CMD"
+    fi
 fi
 echo "[2/5] 完成"
 
@@ -117,12 +144,13 @@ else
 fi
 echo "[3/5] 完成"
 
-# 安装 npm 依赖
+# 安装 npm 依赖（npm ci 严格按 package-lock.json 安装，避免板子上重解析改写锁文件）
+# 镜像源已由项目 .npmrc 默认配置为国内镜像（随打包文件带到目标机，无需额外设置）
 echo "[4/5] 安装 npm 依赖..."
 if [[ -n "$SSH_USER_HOST" ]]; then
-    ssh "$SSH_USER_HOST" "export PATH=/opt/node/bin:\$PATH && cd $SSH_PATH && npm install"
+    ssh "$SSH_USER_HOST" "export PATH=/opt/node/bin:\$PATH && cd $SSH_PATH && npm ci --no-audit --no-fund"
 else
-    export PATH=/opt/node/bin:$PATH && cd "$SSH_PATH" && npm install
+    export PATH=/opt/node/bin:$PATH && cd "$SSH_PATH" && npm ci --no-audit --no-fund
 fi
 echo "[4/5] 完成"
 
@@ -135,7 +163,7 @@ const viteRoot = 'node_modules/vite/bin/vite.js';
 const viteUnified = 'unified-webview/node_modules/vite/bin/vite.js';
 if (!existsSync(viteRoot) && !existsSync(viteUnified)) {
     console.error('[!] vite 未正确安装');
-    console.error('[!] 尝试运行: npm install --force');
+    console.error('[!] 尝试运行: npm ci --force（或先检查 lockfile 与 package.json 是否同步）');
     process.exit(1);
 }
 console.log('[+] vite 验证通过');
@@ -147,7 +175,7 @@ const viteRoot = 'node_modules/vite/bin/vite.js';
 const viteUnified = 'unified-webview/node_modules/vite/bin/vite.js';
 if (!existsSync(viteRoot) && !existsSync(viteUnified)) {
     console.error('[!] vite 未正确安装');
-    console.error('[!] 尝试运行: npm install --force');
+    console.error('[!] 尝试运行: npm ci --force（或先检查 lockfile 与 package.json 是否同步）');
     process.exit(1);
 }
 console.log('[+] vite 验证通过');

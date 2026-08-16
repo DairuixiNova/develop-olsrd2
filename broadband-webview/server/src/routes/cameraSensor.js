@@ -3,10 +3,9 @@ const router = express.Router();
 const { getAllSensors, getStats, getDeviceConfig } = require('../services/cameraSensorStore');
 const { isMqttConnected, publishControl } = require('../services/cameraSensorMqtt');
 const cameraSensorStream = require('../services/cameraSensorStream');
-const zlmediakit = require('../services/zlmediakit');
 
 /**
- * GET /api/camera-sensor/list - 获取所有设备列表
+ * GET /api/camera-sensor/list - 获取所有设备列表（含推流在线状态）
  */
 router.get('/list', async (req, res) => {
   try {
@@ -15,11 +14,9 @@ router.get('/list', async (req, res) => {
     // 获取所有 MQTT 自动创建的流状态
     const streamStatuses = await cameraSensorStream.getAllStreamStatuses();
 
-    // 关联 camera sensor 和 RTSP 流状态
+    // 关联 camera sensor 和推流状态（RTMP 化后：streamOnline = rtmp_push 流在线）
     const sensorsWithStreamStatus = sensors.map(sensor => {
       const streamInfo = streamStatuses[sensor.ip] || {};
-      // streamOnline: 流存在且在 ZLMediaKit 中在线
-      // hasStream: 是否已创建流配置
       const streamOnline = !!streamInfo.online;
       const hasStream = !!streamInfo.exists;
       const streamId = streamInfo.streamId || null;
@@ -71,7 +68,9 @@ router.post('/control', (req, res) => {
   try {
     const { zone, device_id, cmd, params } = req.body;
 
-    if (!zone || !cmd) {
+    // 修复（2026-08-16 复盘）：zone 合法值含 0（设备未上报时的默认值），
+    // 原 !zone 判定会把 0 当缺失返回 400。只拒绝 undefined/null/空串。
+    if (zone === undefined || zone === null || zone === '' || !cmd) {
       return res.status(400).json({
         success: false,
         error: 'zone and cmd are required'
@@ -138,30 +137,6 @@ router.get('/config/:device_id', (req, res) => {
   } catch (error) {
     console.error('Error getting device config:', error);
     res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-/**
- * GET /api/camera-sensor/rtsp-status - 获取 RTSP 服务状态
- */
-router.get('/rtsp-status', async (req, res) => {
-  try {
-    const result = await zlmediakit.getServerInfo();
-    res.json({
-      success: true,
-      data: {
-        online: true,
-        info: result
-      }
-    });
-  } catch (error) {
-    res.json({
-      success: true,
-      data: {
-        online: false,
-        error: error.message
-      }
-    });
   }
 });
 

@@ -2,7 +2,6 @@
 export { default as ErrorDisplay } from './components/ErrorDisplay.vue';
 export { default as StatsPanel } from './components/StatsPanel.vue';
 export { default as VideoPlayer } from './components/VideoPlayer.vue';
-export { default as StreamCard } from './components/StreamCard.vue';
 export { default as StreamManageDialog } from './components/StreamManageDialog.vue';
 
 // 导出视图

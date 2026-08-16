@@ -301,10 +301,18 @@ const displayName = computed(() => formatDevice(props.deviceNames?.[props.stream
     }
 
     .lc-actions {
+      flex: 1 1 100%;             // 固定独占一行：按钮组始终在名称/统计下方整行右对齐，
+                                  // 避免与名称/统计挤行导致按钮被拆成两行（现场采集页换行问题）
       display: flex;
       gap: 4px;
-      flex-wrap: wrap;            // 按钮较多时换行显示，避免横向溢出导致"播放"按钮被截断
+      flex-wrap: wrap;            // 极端窄卡仍可换行，但整组右对齐
       justify-content: flex-end;
+
+      // R4 修复：Element Plus 的 .el-button + .el-button { margin-left:12px } 会与
+      // gap 叠加造成 ~84px 冗余宽度，把末尾按钮挤到第二行。统一归零、间距只由 gap 控制。
+      :deep(.el-button + .el-button) {
+        margin-left: 0;
+      }
     }
   }
 }

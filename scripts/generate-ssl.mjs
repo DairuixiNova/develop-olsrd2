@@ -1,7 +1,7 @@
 // 生成受浏览器信任的开发用 SSL 证书（依赖 mkcert）
 // 使用: node scripts/generate-ssl.mjs
 import { execSync } from 'child_process';
-import { existsSync, mkdirSync, writeFileSync, chmodSync } from 'fs';
+import { existsSync, mkdirSync, writeFileSync, chmodSync, readFileSync } from 'fs';
 import { networkInterfaces, platform, arch } from 'os';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -104,7 +104,7 @@ try {
   const caLocation = mkcert('-CAROOT').trim();
   const caCert = join(caLocation, 'rootCA.pem');
   if (existsSync(caCert)) {
-    writeFileSync(join(sslDir, 'ca.pem'), execSync(`type "${caCert}"`, { encoding: 'utf8', shell: true }));
+    writeFileSync(join(sslDir, 'ca.pem'), readFileSync(caCert));
     console.log('[generate-ssl] CA 根证书已导出 → ssl/ca.pem');
   }
 } catch {

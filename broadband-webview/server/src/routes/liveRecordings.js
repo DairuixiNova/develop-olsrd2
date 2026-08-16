@@ -10,8 +10,10 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const archiver = require('archiver');
+// archiver v8 起为纯 ESM 包且改用类 API（archiver('zip') 工厂函数已移除）
+const { ZipArchive } = require('archiver');
 const zlmediakit = require('../services/zlmediakit');
+const { isBbStream, appForStream } = require('../services/streamRegistry');
 const {
   parseId,
   resolveRecordRoot,
@@ -23,10 +25,15 @@ const {
 const router = express.Router();
 
 const CACHE_TTL_MS = 10000;
-let cache = { at: 0, files: null }; // files: [{streamId, streamName, name, path, size, modifiedAt}]
+let cache = new Map(); // source -> { at, files }
 
-// ---------- 流枚举（在线 rtmp_push + 磁盘录制目录，覆盖已下线流） ----------
-async function listLiveStreamIds() {
+/** 推流来源视角：'bb' = 仅 RV1106 登记流；默认（'dualcom'）= 排除 bb 登记流 */
+function parseSource(q) {
+  return String(q?.source || 'dualcom').toLowerCase() === 'bb' ? 'bb' : 'dualcom';
+}
+
+// ---------- 流枚举（在线 rtmp_push + 磁盘录制目录，覆盖已下线流；按来源过滤） ----------
+async function listLiveStreamIds(source) {
   const ids = new Set();
   const names = new Map();
 
@@ -42,7 +49,7 @@ async function listLiveStreamIds() {
 
   // 直接读录制根目录（确定性推导，不依赖在线流）发现全部流（含离线流）
   try {
-    const recordRoot = findLiveRecordRoot();
+    const recordRoot = findLiveRecordRoot(source === 'bb' ? 'bb_record' : 'dc_record');
     if (recordRoot && fs.existsSync(recordRoot)) {
       for (const entry of fs.readdirSync(recordRoot, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
@@ -57,19 +64,27 @@ async function listLiveStreamIds() {
     console.warn('[liveRecordings] 扫描录制根目录失败:', e.message);
   }
 
-  return { ids: [...ids], names };
+  // 来源过滤：bb 视角只留登记流；dualcom 视角排除登记流（互不混显）
+  const out = [];
+  for (const id of ids) {
+    const isBb = await isBbStream(id);
+    if (source === 'bb' ? isBb : !isBb) out.push(id);
+  }
+  return { ids: out, names };
 }
 
 /** 聚合全部流的录制文件（10s 内存缓存，避免筛选/翻页反复打 ZLM） */
-async function buildAllFiles(force = false) {
+async function buildAllFiles(source, force = false) {
   const now = Date.now();
-  if (!force && cache.files && now - cache.at < CACHE_TTL_MS) return cache.files;
+  const c = cache.get(source);
+  if (!force && c && c.files && now - c.at < CACHE_TTL_MS) return c.files;
 
-  const { ids, names } = await listLiveStreamIds();
+  const { ids, names } = await listLiveStreamIds(source);
   const out = [];
+  const app = source === 'bb' ? 'bb_record' : 'dc_record';
   for (const id of ids) {
     try {
-      const { rootPath, files } = await collectMp4RecordFiles(id);
+      const { rootPath, files } = await collectMp4RecordFiles(id, app);
       const root = resolveRecordRoot(rootPath);
       for (const f of files) {
         let size = null;
@@ -93,7 +108,7 @@ async function buildAllFiles(force = false) {
     }
   }
 
-  cache = { at: now, files: out };
+  cache.set(source, { at: now, files: out });
   return out;
 }
 
@@ -127,8 +142,9 @@ function applyFilters(files, f) {
 // ---------- GET /files ----------
 router.get('/files', async (req, res) => {
   try {
+    const source = parseSource(req.query);
     const f = parseFilters(req.query);
-    const all = applyFilters(await buildAllFiles(), f);
+    const all = applyFilters(await buildAllFiles(source), f);
     const total = all.length;
     const list = all
       .slice((f.page - 1) * f.pageSize, f.page * f.pageSize)
@@ -162,13 +178,23 @@ router.post('/files/delete', async (req, res) => {
       failed.push({ streamId: item?.streamId, path: item?.path, error: '非法文件路径' });
       continue;
     }
+    // 来源校验：只能删除当前视角（bb/dualcom）所属流的文件
+    {
+      const isBb = await isBbStream(streamId);
+      const source = parseSource(req.query);
+      if ((source === 'bb' && !isBb) || (source !== 'bb' && isBb)) {
+        failed.push({ streamId, path: item?.path, error: '该流不属于当前来源视角' });
+        continue;
+      }
+    }
     const [dir, name] = seg;
     if (!parseId(dir) || !parseId(name)) {
       failed.push({ streamId, path: `${dir}/${name}`, error: '非法文件路径' });
       continue;
     }
     try {
-      const abs = await resolveRecordFilePath(streamId, dir, name);
+      const app = await appForStream(streamId);
+      const abs = await resolveRecordFilePath(streamId, dir, name, app);
       await fs.promises.unlink(abs);
       deleted.push({ streamId, path: `${dir}/${name}` });
     } catch (e) {
@@ -176,7 +202,7 @@ router.post('/files/delete', async (req, res) => {
     }
   }
 
-  cache = { at: 0, files: null }; // 删除后失效缓存
+  cache.clear(); // 删除后失效缓存
   res.json({ success: true, data: { deleted: deleted.length, failed } });
 });
 
@@ -191,7 +217,7 @@ router.post('/files/export', async (req, res) => {
       if (!body.ids.length) return res.status(400).json({ success: false, error: '没有可导出的内容' });
       targets = body.ids;
     } else if (body.filters) {
-      targets = applyFilters(await buildAllFiles(), parseFilters(body.filters)).map((x) => ({ streamId: x.streamId, path: x.path }));
+      targets = applyFilters(await buildAllFiles(parseSource(req.query)), parseFilters(body.filters)).map((x) => ({ streamId: x.streamId, path: x.path }));
     } else {
       return res.status(400).json({ success: false, error: '没有可导出的内容' });
     }
@@ -202,14 +228,22 @@ router.post('/files/export', async (req, res) => {
 
     const resolved = [];
     let totalBytes = 0;
+    const source = parseSource(req.query);
     for (const item of targets) {
       const streamId = parseId(item?.streamId);
       const seg = String(item?.path || '').split('/');
       if (!streamId || seg.length !== 2) continue;
       const [dir, name] = seg;
       if (!parseId(dir) || !parseId(name)) continue;
+      // 来源校验（与 /files/delete 一致，2026-08-16 复盘补漏）：只能导出当前视角
+      // （bb/dualcom）所属流的文件，防止 ids 分支跨视角导出 dc_record 等文件
       try {
-        const abs = await resolveRecordFilePath(streamId, dir, name);
+        const isBb = await isBbStream(streamId);
+        if ((source === 'bb' && !isBb) || (source !== 'bb' && isBb)) continue;
+      } catch (_) { continue; }
+      try {
+        const app = await appForStream(streamId);
+        const abs = await resolveRecordFilePath(streamId, dir, name, app);
         const st = fs.statSync(abs);
         totalBytes += st.size;
         resolved.push({ streamId, dir, name, abs, size: st.size });
@@ -226,7 +260,7 @@ router.post('/files/export', async (req, res) => {
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(zipName)}`);
 
-    const archive = archiver('zip', { zlib: { level: 6 } });
+    const archive = new ZipArchive({ zlib: { level: 6 } });
     const used = new Map();
     archive.on('warning', (err) => console.warn('[liveRecordings] 打包警告:', err.message));
     archive.on('error', (err) => {

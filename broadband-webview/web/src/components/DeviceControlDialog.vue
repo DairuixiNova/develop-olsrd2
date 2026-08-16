@@ -26,10 +26,10 @@
                 size="small"
                 disable-transitions
               >
-                RTSP {{ device.streamOnline ? '在线' : '离线' }}
+                推流 {{ device.streamOnline ? '在线' : '离线' }}
               </el-tag>
               <el-tag v-else type="danger" size="small" disable-transitions>
-                RTSP 离线
+                推流离线
               </el-tag>
             </div>
           </div>
@@ -96,26 +96,31 @@
         <div class="section-title">修改配置</div>
         <el-form :model="configForm" label-width="100px" :disabled="!canSendCommand">
           <el-form-item label="分辨率">
-            <el-select v-model="configForm.resolution" style="width: 200px">
-              <el-option :value="'2304x1296'" label="2304x1296 (4MP)" />
-              <el-option :value="'1920x1080'" label="1920x1080 (FHD)" />
-              <el-option :value="'1280x720'" label="1280x720 (HD)" />
-              <el-option :value="'640x480'" label="640x480 (VGA)" />
-              <el-option :value="'640x360'" label="640x360" />
-            </el-select>
+            <!-- 设备端 VI/ISP 输出尺寸固定（RV1106 传感器模式 1920x1080），
+                 在线改分辨率会破坏编码管线，当前仅显示、不允许修改 -->
+            <div class="resolution-readonly">
+              <el-select v-model="configForm.resolution" style="width: 200px" disabled>
+                <el-option :value="'2304x1296'" label="2304x1296 (4MP)" />
+                <el-option :value="'1920x1080'" label="1920x1080 (FHD)" />
+                <el-option :value="'1280x720'" label="1280x720 (HD)" />
+                <el-option :value="'640x480'" label="640x480 (VGA)" />
+                <el-option :value="'640x360'" label="640x360" />
+              </el-select>
+            </div>
           </el-form-item>
           <el-form-item label="码率(kbps)">
             <el-input-number
               v-model="configForm.bitrate"
               :min="256"
-              :max="8192"
+              :max="4096"
               :step="256"
             />
           </el-form-item>
           <el-form-item label="编码">
-            <el-select v-model="configForm.encode" placeholder="编码格式">
+            <!-- H265 切换板端验证未通过（VENC 重建后 VI→VENC 重绑被 MPP 拒绝），
+                 当前固定 H264，仅显示不允许修改 -->
+            <el-select v-model="configForm.encode" style="width: 200px" disabled>
               <el-option value="H264" label="H264" />
-              <el-option value="H265" label="H265" />
             </el-select>
           </el-form-item>
           <el-form-item label="GOP(I帧间隔)">
@@ -126,11 +131,16 @@
             />
           </el-form-item>
           <el-form-item label="FPS">
-            <el-input-number
-              v-model="configForm.fps"
-              :min="1"
-              :max="30"
-            />
+            <!-- 设备端帧率由传感器固定（30fps），SDK 无 VI 帧率调节接口，
+                 仅显示当前值、不允许修改，避免"假成功" -->
+            <div class="fps-readonly">
+              <el-input-number
+                v-model="configForm.fps"
+                :min="1"
+                :max="30"
+                disabled
+              />
+            </div>
           </el-form-item>
         </el-form>
       </div>
@@ -179,12 +189,6 @@ const configForm = ref({
   gop: 60,
   fps: 30
 });
-
-// 解析分辨率字符串为宽高
-function parseResolution(res) {
-  const [width, height] = res.split('x').map(Number);
-  return { width, height };
-}
 
 // MQTT连接状态（简化处理，实际应从API获取）
 const mqttConnected = computed(() => {
@@ -334,7 +338,6 @@ async function sendSingleReconfig() {
   if (!props.device) return;
 
   sendingCmd.value = 'reconfig';
-  const { width, height } = parseResolution(configForm.value.resolution);
   try {
     const res = await axios.post(
       `${apiPrefix}/camera-sensor/control`,
@@ -343,12 +346,8 @@ async function sendSingleReconfig() {
         device_id: props.device.device_id,
         cmd: 'reconfig',
         params: {
-          width,
-          height,
           bitrate: configForm.value.bitrate,
-          encode: configForm.value.encode,
-          gop: configForm.value.gop,
-          fps: configForm.value.fps
+          gop: configForm.value.gop
         }
       },
       { timeout: 5000 }
@@ -376,7 +375,6 @@ async function sendBatchReconfig() {
   if (props.devices.length === 0) return;
 
   sendingCmd.value = 'reconfig';
-  const { width, height } = parseResolution(configForm.value.resolution);
   const results = [];
   const promises = props.devices.map(device => {
     return axios.post(
@@ -386,12 +384,8 @@ async function sendBatchReconfig() {
         device_id: device.device_id,
         cmd: 'reconfig',
         params: {
-          width,
-          height,
           bitrate: configForm.value.bitrate,
-          encode: configForm.value.encode,
-          gop: configForm.value.gop,
-          fps: configForm.value.fps
+          gop: configForm.value.gop
         }
       },
       { timeout: 5000 }
@@ -620,6 +614,14 @@ watch(dialogVisible, (val) => {
     .el-form-item {
       margin-bottom: 16px;
     }
+
+    .fps-readonly,
+    .resolution-readonly {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
   }
 }
 

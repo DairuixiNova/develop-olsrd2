@@ -213,13 +213,17 @@ class ZLMediaKitService {
    *   与 ZLM 的全局 MP4 缓存录制（app=live，enable_mp4=1 自动录所有推流）解耦，
    *   否则 isRecording 恒为 true，前端 REC 徽标永远亮着。
    */
-  startRecordStream(streamId, app = 'live') {
-    return this.requestRawJson('get', '/index/api/startRecord', {
+  startRecordStream(streamId, app = 'live', customizedPath = null) {
+    const params = {
       type: 1,
       vhost: '__defaultVhost__',
       app,
       stream: streamId
-    });
+    };
+    // customized_path：保存目录前缀（ZLM 实际追加 record/<app>/<stream>/<date>/<file>），
+    // 用于按设备来源分离落盘（RV1106 → www/record/bb_record，dualcom → dc_record）
+    if (customizedPath) params.customized_path = customizedPath;
+    return this.requestRawJson('get', '/index/api/startRecord', params);
   }
 
   /** 停止录制，返回 ZLM 原始 JSON */
@@ -279,49 +283,10 @@ class ZLMediaKitService {
     return this.request('get', '/index/api/getServerInfo');
   }
 
-  async openRtpServer(streamId, rtspUrl) {
-    return this.request('post', '/index/api/addStreamProxy', {
-      vhost: '__defaultVhost__',
-      app: config.stream.app,
-      stream: streamId,
-      url: rtspUrl,
-      enable_hls: 1,
-      enable_mp4: 1,
-      enable_rtmp: 1
-    });
-  }
-
-  async closeStream(streamId) {
-    return this.request('post', '/index/api/close_streams', {
-      stream: streamId,
-      app: config.stream.app,
-      vhost: '__defaultVhost__',
-      schema: 'rtsp'
-    });
-  }
-
-  async delStreamProxy(streamId) {
-    const key = `__defaultVhost__/${config.stream.app}/${streamId}`;
-    return this.request('post', '/index/api/delStreamProxy', {
-      key,
-      stream: streamId,
-      app: config.stream.app,
-      vhost: '__defaultVhost__'
-    });
-  }
-
-  async getStreamInfo(streamId) {
-    return this.request('get', '/index/api/getRtpInfo', { stream: streamId });
-  }
-
   getHlsUrl(streamId) {
     // 相对路径：经前端 Vite 代理（/live → 8082）访问，
     // 避免返回 http://127.0.0.1:8082 导致局域网客户端不可达
     return `/live/${streamId}/hls.m3u8`;
-  }
-
-  getRtspUrl(streamId) {
-    return `rtsp://${zlmediakit.host}:554/${config.stream.app}/${streamId}`;
   }
 
   getWebrtcUrl(streamId) {

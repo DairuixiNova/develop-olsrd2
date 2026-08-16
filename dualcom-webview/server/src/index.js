@@ -18,6 +18,7 @@ const imagesRoutes = require('./routes/images');
 const videosRoutes = require('./routes/videos');
 const liveSnapshotsRoutes = require('./routes/liveSnapshots');
 const metaRoutes = require('./routes/meta');
+const storageCleaner = require('./services/cleaner');
 
 const LOG_DIR = path.join(__dirname, '../../log');
 
@@ -100,9 +101,13 @@ app.listen(config.videoPort, '0.0.0.0', () => {
   log(`dualcom 视频服务已启动: http://0.0.0.0:${config.videoPort} (POST /api/v1/videos)`);
 });
 
+// 上传存储清理器（按保留期回收 images/videos/snapshots 过期月份目录，嵌入式磁盘治理）
+storageCleaner.start();
+
 // 优雅关闭
 function shutdown() {
   log('正在关闭...');
+  storageCleaner.stop();
   db.closeDb();
   process.exit(0);
 }

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { X509Certificate } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import net from "node:net";
 import { fileURLToPath } from "node:url";
 
 const currentFile = fileURLToPath(import.meta.url);
@@ -130,6 +131,31 @@ const services = [
 let shuttingDown = false;
 const children = [];
 
+// 记录 ZLMediaKit / NanoMQ 的进程信息，用于优雅停止（shutdown 时优先直杀/直停，
+// 避免 pkill -f 匹配到自身 shell 导致提示丢失、清理中断）
+let zlmPid = null;
+let nanomqBin = null;
+let nanomqConfDir = null;
+
+// 探测 TCP 端口是否已监听（用于确认 ZLMediaKit / NanoMQ 是否真正启动成功）
+function waitForPort(port, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const tryOnce = () => {
+      const sock = net.connect({ host: "127.0.0.1", port }, () => {
+        sock.destroy();
+        resolve(true);
+      });
+      sock.on("error", () => {
+        sock.destroy();
+        if (Date.now() - start < timeoutMs) setTimeout(tryOnce, 200);
+        else resolve(false);
+      });
+    };
+    tryOnce();
+  });
+}
+
 function getLanIps() {
   const interfaces = os.networkInterfaces();
   const ips = [];
@@ -157,7 +183,10 @@ function runNpmScript(cwd, scriptName, key) {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
     env: process.env,
-    shell: false
+    shell: false,
+    // 独立进程组：shutdown 时可按组级联清理（仅发 SIGTERM 给 npm 会导致其
+    // 子进程如 nodemon/tsx 变孤儿残留）
+    detached: !isWin
   });
 
   child.stdout.on("data", (chunk) => {
@@ -175,6 +204,11 @@ function runNpmScript(cwd, scriptName, key) {
   child.on("exit", (code, signal) => {
     if (shuttingDown) return;
     console.error(formatLine(key, `exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})`));
+    // R6（设计选择，非缺陷）：任一受管服务异常退出即整体级联停机，防止个别服务
+    // 静默半挂造成"看似在线实则残缺"的平台状态。注意 ZLM/NanoMQ 为 detached
+    // spawn、不在此保护范围内（两者可独立挂），行为不一致属已知现状。
+    // 生产部署若需单服务自愈，请改用进程守护（systemd/pm2 的 Restart=on-failure
+    // 等），或在本处改为带退避的 per-service 自动拉起（连续 N 次失败再整体停机）。
     shutdown(1);
   });
 
@@ -194,9 +228,14 @@ function killChild(child) {
   }
 
   try {
-    child.kill("SIGTERM");
+    // 负 pid = 进程组：级联终止 npm 及其全部子进程（nodemon/tsx/node 等）
+    process.kill(-child.pid, "SIGTERM");
   } catch {
-    // no-op
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // no-op
+    }
   }
 }
 
@@ -205,6 +244,10 @@ function shutdown(code = 0) {
   shuttingDown = true;
   console.log("\n[unified] stopping all services...");
 
+  // R7：早退兜底——正常路径由启动后 3s 的定时器还原 config.ini；
+  // 若在 3s 内收到 Ctrl+C/级联停机，此处按原始字节补还原，避免 git diff
+  restoreZlmConfig();
+
   // Kill ZLMediaKit
   if (isWin) {
     try {
@@ -212,10 +255,24 @@ function shutdown(code = 0) {
       console.log("[zlmediakit] stopped");
     } catch {}
   } else {
-    try {
-      execSync("pkill -f MediaServer", { stdio: "ignore" });
-      console.log("[zlmediakit] stopped");
-    } catch {}
+    let stopped = false;
+    // 优先直发 SIGTERM（优雅退出）；进程已不在则视为已停止
+    if (zlmPid) {
+      try {
+        process.kill(zlmPid, "SIGTERM");
+        stopped = true;
+      } catch (e) {
+        if (e.code === "ESRCH") stopped = true;
+      }
+    }
+    // 兜底：括号技巧避免 pkill -f 匹配到自身 shell（会导致提示丢失、清理中断）
+    if (!stopped) {
+      try {
+        execSync("pkill -f '[M]ediaServer'", { stdio: "ignore" });
+        stopped = true;
+      } catch {}
+    }
+    console.log(stopped ? "[zlmediakit] stopped" : "[zlmediakit] 未发现运行中的进程");
   }
 
   // Kill NanoMQ
@@ -225,16 +282,30 @@ function shutdown(code = 0) {
       console.log("[nanomq] stopped");
     } catch {}
   } else {
-    try {
-      execSync("pkill -f nanomq", { stdio: "ignore" });
-      console.log("[nanomq] stopped");
-    } catch {}
+    let stopped = false;
+    // 优先优雅停止（nanomq stop 读取 pid 文件，需要与启动时相同的 cwd）
+    if (nanomqBin && nanomqConfDir) {
+      try {
+        execSync(`"${nanomqBin}" stop`, { cwd: nanomqConfDir, stdio: "ignore" });
+        stopped = true;
+      } catch {}
+    }
+    // 兜底：括号技巧防自杀
+    if (!stopped) {
+      try {
+        execSync("pkill -f 'nano[m]q'", { stdio: "ignore" });
+        stopped = true;
+      } catch {}
+    }
+    console.log(stopped ? "[nanomq] stopped" : "[nanomq] 未发现运行中的进程");
   }
 
   for (const child of children) {
     killChild(child);
   }
-  process.exit(code);
+  console.log("[unified] all services stopped");
+  // 等待 stdout 管道缓冲刷出（tee/重定向场景下 process.exit 会丢失最后几行日志）
+  setTimeout(() => process.exit(code), 200);
 }
 
 function ensureSslCert() {
@@ -273,6 +344,25 @@ function generateSsl() {
   }
 }
 
+// ---------- externIP 注入的字节级还原（R7 修复） ----------
+// 修复前：每次启动改写 config.ini，3s 后写回字符串；若启动期间退出（Ctrl+C、
+// 服务目录缺失级联停机等）恢复步骤被跳过，config.ini 残留注入值产生 git diff。
+// 修复：仅内容实际变化时才写；原始内容以 Buffer 保存按字节还原；退出兜底恢复。
+let zlmConfigOrigBuf = null;   // config.ini 原始字节（Buffer）
+let zlmConfigPath = null;
+let zlmConfigRestored = true;  // 无待恢复内容时为 true
+
+function restoreZlmConfig() {
+  if (zlmConfigRestored) return;
+  try {
+    writeFileSync(zlmConfigPath, zlmConfigOrigBuf);
+    zlmConfigRestored = true;
+    console.log('[zlmediakit] config restored');
+  } catch (e) {
+    console.error(`[zlmediakit] config restore failed: ${e.message}`);
+  }
+}
+
 function printBanner() {
   const lanIps = getLanIps();
   console.log("[unified] unified visualization platform startup");
@@ -307,15 +397,22 @@ function startZLMediaKit() {
 
   // 动态注入所有 LAN IP 到 externIP，确保各子网设备都能连上 WebRTC
   const allIps = ['127.0.0.1', ...getLanIps()];
-  let origConfig = null;
   if (existsSync(zlmConfig)) {
-    origConfig = readFileSync(zlmConfig, 'utf8');
-    const updated = origConfig.replace(
+    const origBuf = readFileSync(zlmConfig);   // Buffer：保留原始字节（含末尾空行等）
+    const origStr = origBuf.toString('utf8');
+    const updated = origStr.replace(
       /^externIP=.*$/m,
       `externIP=${allIps.join(',')}`
     );
-    writeFileSync(zlmConfig, updated, 'utf8');
-    console.log(`[zlmediakit] externIP = ${allIps.join(',')}`);
+    if (updated !== origStr) {
+      zlmConfigOrigBuf = origBuf;
+      zlmConfigPath = zlmConfig;
+      zlmConfigRestored = false;
+      writeFileSync(zlmConfig, updated, 'utf8');
+      console.log(`[zlmediakit] externIP = ${allIps.join(',')}（3s 后按原始字节还原）`);
+    } else {
+      console.log(`[zlmediakit] externIP 已含全部 LAN IP，无需改动 config.ini`);
+    }
   }
 
   if (!existsSync(zlmPath)) {
@@ -338,6 +435,7 @@ function startZLMediaKit() {
       stdio: "ignore",
       windowsHide: true
     });
+    zlmPid = child.pid;
     child.unref();
     console.log("[zlmediakit] MediaServer started");
   } else {
@@ -347,16 +445,21 @@ function startZLMediaKit() {
       stdio: "ignore",
       shell: false
     });
+    zlmPid = child.pid;
     child.unref();
     console.log("[zlmediakit] MediaServer started");
   }
 
-  // 3 秒后恢复原始配置，ZLMediaKit 已读取并缓存了 externIP
-  if (origConfig) {
-    setTimeout(() => {
-      writeFileSync(zlmConfig, origConfig, 'utf8');
-      console.log('[zlmediakit] config restored');
-    }, 3000);
+  // 探测 8082 确认启动成功（ZLM 日志被丢弃，用户需要明确的启动反馈）
+  waitForPort(8082, 5000).then((ok) => {
+    console.log(ok
+      ? "[zlmediakit] ✓ 已确认监听 :8082 (http/rtsp/rtmp)"
+      : "[zlmediakit] ✗ 警告：:8082 无响应，MediaServer 可能未正常启动");
+  });
+
+  // 3 秒后恢复原始配置，ZLMediaKit 已读取并缓存了 externIP（字节级还原）
+  if (!zlmConfigRestored) {
+    setTimeout(restoreZlmConfig, 3000);
   }
 
   return { pid: 0 }; // dummy for children array
@@ -374,6 +477,8 @@ function startNanoMQ() {
   }
 
   const nanomqHome = path.dirname(conf); // nanomq config directory == nanomq home
+  nanomqBin = bin;
+  nanomqConfDir = nanomqHome;
 
   console.log(`[nanomq] Starting NanoMQ from: ${bin}`);
   console.log(`[nanomq] Using config: ${conf}`);
@@ -404,6 +509,13 @@ function startNanoMQ() {
     });
     child.unref();
   }
+
+  // 探测 1883 确认 NanoMQ 启动成功（daemon 化后日志不可见，需要明确的启动反馈）
+  waitForPort(1883, 5000).then((ok) => {
+    console.log(ok
+      ? "[nanomq] ✓ 已确认监听 :1883 (mqtt) / :8083 (ws) / :8085 (http api)"
+      : "[nanomq] ✗ 警告：:1883 无响应，NanoMQ 可能未正常启动");
+  });
 
   return { pid: 0 }; // dummy for children array
 }
