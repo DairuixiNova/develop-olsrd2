@@ -26,10 +26,10 @@
                 size="small"
                 disable-transitions
               >
-                RTSP {{ device.streamOnline ? '在线' : '离线' }}
+                推流 {{ device.streamOnline ? '在线' : '离线' }}
               </el-tag>
               <el-tag v-else type="danger" size="small" disable-transitions>
-                RTSP 离线
+                推流离线
               </el-tag>
             </div>
           </div>

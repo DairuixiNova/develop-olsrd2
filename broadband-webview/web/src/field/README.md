@@ -1,0 +1,15 @@
+# field 直播模块（双副本同步说明）
+
+本目录从 `visualization-project/dualcom-webview/web/src/field/` **复制**而来（2026-08-16，
+RTMP 改版阶段 4），服务 bb 视频监测页（Dashboard.vue 内的 LiveSection）。
+
+**改动需同步**：dualcom 现场采集页（FieldCollect）与本目录各自持有副本，
+任何直播 UI/逻辑改动应评估是否需要在两处同步（或推动抽取公共组件包，
+见 tmp/docs/rtmp-migration-plan.md 阶段 6 可选增强）。
+
+与 dualcom 原版的差异：
+- `api.js`：改为 `setApiBase()` 可注入前缀（standalone=/api，unified 壳=/api/broadband）；
+  删除 /api/v1/live-snapshots、/api/v1/devices（dualcom 8091 服务）相关函数——快照持久化首期不接入。
+- `useLiveStreams.js`：保留客户端抽帧预览/下载（liveFrameCapture），删除快照上传逻辑。
+- `LiveSection.vue`：隐藏"快照"子页签（LiveSnapshotsView 未复制）。
+- VideoPlayer 导入路径改为 `../components/VideoPlayer.vue`。

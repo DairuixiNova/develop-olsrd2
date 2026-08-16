@@ -6,14 +6,14 @@
         <el-button @click="$router.push('/')" text>
           <span>&larr; 返回大屏</span>
         </el-button>
-        <h1 class="title">流媒体管理</h1>
+        <h1 class="title">设备登记</h1>
       </div>
       <el-button type="primary" @click="showAddDialog = true">
-        添加摄像头
+        添加登记
       </el-button>
     </header>
 
-    <!-- 摄像头列表 -->
+    <!-- 登记列表 -->
     <div class="stream-list">
       <el-table
         :data="streams"
@@ -21,11 +21,10 @@
         style="width: 100%"
         :row-class-name="tableRowClassName"
       >
-        <el-table-column prop="name" label="名称" min-width="120" />
-        <el-table-column prop="host" label="IP地址" width="150" />
-        <el-table-column prop="port" label="端口" width="100" />
-        <el-table-column prop="path" label="路径" min-width="120" />
-        <el-table-column label="状态" width="100">
+        <el-table-column prop="id" label="推流ID" min-width="140" />
+        <el-table-column prop="name" label="名称" min-width="140" />
+        <el-table-column prop="host" label="设备IP" width="150" />
+        <el-table-column label="推流状态" width="100">
           <template #default="{ row }">
             <span class="status-indicator" :class="row.online ? 'online' : 'offline'"></span>
             {{ row.online ? '在线' : '离线' }}
@@ -36,25 +35,8 @@
             {{ row.readerCount || 0 }}
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" width="100" fixed="right">
           <template #default="{ row }">
-            <el-button
-              type="info"
-              size="small"
-              :icon="Refresh"
-              :loading="row.refreshing"
-              :disabled="row.online || row.refreshing"
-              @click="refreshStream(row)"
-            >
-              刷新
-            </el-button>
-            <el-button
-              :type="row.enabled ? 'warning' : 'success'"
-              size="small"
-              @click="toggleStream(row)"
-            >
-              {{ row.enabled ? '停用' : '启用' }}
-            </el-button>
             <el-button
               type="danger"
               size="small"
@@ -67,29 +49,25 @@
       </el-table>
 
       <div v-if="streams.length === 0" class="empty-state">
-        <p>暂无摄像头配置</p>
+        <p>暂无登记设备（设备 MQTT 上线后自动登记）</p>
       </div>
     </div>
 
-    <!-- 添加摄像头弹窗 -->
+    <!-- 添加登记弹窗 -->
     <el-dialog
       v-model="showAddDialog"
-      title="添加摄像头"
+      title="添加登记"
       width="500px"
     >
       <el-form :model="streamForm" label-width="80px">
+        <el-form-item label="推流ID">
+          <el-input v-model="streamForm.id" placeholder="如：cam_28751（需与设备推流一致）" />
+        </el-form-item>
         <el-form-item label="名称">
           <el-input v-model="streamForm.name" placeholder="如：大门摄像头" />
         </el-form-item>
-        <el-form-item label="IP地址">
-          <el-input v-model="streamForm.host" placeholder="如：192.168.1.100" />
-        </el-form-item>
-        <el-form-item label="端口">
-          <el-input-number v-model="streamForm.port" :min="1" :max="65535" />
-          <span class="form-tip">RTSP端口，默认554</span>
-        </el-form-item>
-        <el-form-item label="路径">
-          <el-input v-model="streamForm.path" placeholder="如：/stream" />
+        <el-form-item label="设备IP">
+          <el-input v-model="streamForm.host" placeholder="可选，如：192.168.1.100" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -105,7 +83,6 @@
 <script setup>
 import { ref, inject, onMounted, onUnmounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Refresh } from '@element-plus/icons-vue';
 import axios from 'axios';
 
 const setError = inject('setError');
@@ -118,29 +95,28 @@ const submitting = ref(false);
 let pollInterval = null;
 
 const streamForm = ref({
+  id: '',
   name: '',
-  host: '',
-  port: 554,
-  path: '/stream'
+  host: ''
 });
 
 async function fetchStreams() {
   try {
     const res = await axios.get(`${apiPrefix}/stream`);
     if (res.data.success) {
-      streams.value = res.data.data.map(s => ({ ...s, refreshing: false }));
+      streams.value = res.data.data;
     } else {
-      setError({ title: '获取摄像头列表失败', message: res.data.error || '未知错误' });
+      setError({ title: '获取登记列表失败', message: res.data.error || '未知错误' });
     }
   } catch (e) {
     const errMsg = e.response?.data?.error || e.message;
-    setError({ title: '获取摄像头列表失败', message: errMsg });
+    setError({ title: '获取登记列表失败', message: errMsg });
   }
 }
 
 async function addStream() {
-  if (!streamForm.value.name || !streamForm.value.host) {
-    ElMessage.warning('请填写名称和IP地址');
+  if (!streamForm.value.id) {
+    ElMessage.warning('请填写推流ID（如 cam_28751）');
     return;
   }
 
@@ -150,42 +126,23 @@ async function addStream() {
     if (res.data.success) {
       ElMessage.success('添加成功');
       showAddDialog.value = false;
-      streamForm.value = { name: '', host: '', port: 554, path: '/stream' };
+      streamForm.value = { id: '', name: '', host: '' };
       fetchStreams();
     } else {
-      setError({ title: '添加摄像头失败', message: res.data.error || '未知错误' });
+      setError({ title: '添加登记失败', message: res.data.error || '未知错误' });
     }
   } catch (e) {
     const errMsg = e.response?.data?.error || e.message;
-    setError({ title: '添加摄像头失败', message: errMsg });
+    setError({ title: '添加登记失败', message: errMsg });
   } finally {
     submitting.value = false;
-  }
-}
-
-async function toggleStream(stream) {
-  try {
-    const res = await axios.put(`${apiPrefix}/stream/${stream.id}`, {
-      enabled: !stream.enabled
-    });
-    if (res.data.success) {
-      ElMessage.success(stream.enabled ? '已停用' : '已启用');
-    } else {
-      setError({ title: '操作失败', message: res.data.error || '流启动失败，请检查摄像头连接' });
-    }
-    // 操作后始终刷新数据，确保状态同步
-    fetchStreams();
-  } catch (e) {
-    const errMsg = e.response?.data?.error || e.message;
-    setError({ title: '操作失败', message: errMsg });
-    fetchStreams();
   }
 }
 
 async function deleteStream(stream) {
   try {
     await ElMessageBox.confirm(
-      `确定要删除摄像头 "${stream.name}" 吗？`,
+      `确定要删除登记 "${stream.name || stream.id}" 吗？`,
       '删除确认',
       { type: 'warning' }
     );
@@ -199,25 +156,6 @@ async function deleteStream(stream) {
       const errMsg = e.response?.data?.error || e.message;
       setError({ title: '删除失败', message: errMsg });
     }
-  }
-}
-
-async function refreshStream(stream) {
-  if (stream.online || stream.refreshing) return;
-
-  try {
-    stream.refreshing = true;
-    const res = await axios.post(`${apiPrefix}/stream/${stream.id}/start`);
-    if (res.data.success) {
-      ElMessage.success(`"${stream.name}" 刷新成功`);
-    } else {
-      ElMessage.error(res.data.error || '刷新失败');
-    }
-  } catch (e) {
-    ElMessage.error(`刷新失败: ${e.message}`);
-  } finally {
-    stream.refreshing = false;
-    fetchStreams();
   }
 }
 
@@ -286,12 +224,6 @@ onUnmounted(() => {
     background: #ff5252;
     box-shadow: 0 0 8px #ff5252;
   }
-}
-
-.form-tip {
-  margin-left: 12px;
-  color: #8b8fa3;
-  font-size: 12px;
 }
 
 .empty-state {
