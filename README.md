@@ -162,8 +162,8 @@ npm ci --registry=https://registry.npmjs.org
 
 ### broadband-webview（宽带——视频监控）
 
-- **`server/`**：Express API 服务，负责与 ZLMediaKit 交互，管理 RTSP 拉流代理、录像、摄像头 MQTT 自动发现；另提供直播流辅助接口 `/api/stream/live/:id/{snap, record/start, record/stop, record/status, record-files, record-files/download}`（供现场采集直播页签使用，ZLM secret 仅服务端持有）
-- **`web/`**：Vue 3 前端，视频播放器、流管理、录像控制等界面
+- **`server/`**：Express API 服务（RTMP 推流架构）：设备 MQTT 上线自动登记（streams.json），主接口 `/api/stream/live` 过滤 ZLM `rtmp_push` 流并叠加设备在线状态；录像统一 type=1（自动录制开关 + 录制看门狗 + www/record/live 按天清理）；另提供直播流辅助接口 `/api/stream/live/:id/{snap, record/start, record/stop, record/status, record-files, record-files/download}`（ZLM secret 仅服务端持有）
+- **`web/`**：Vue 3 前端，视频监测页（复用 dualcom field 直播组件 LiveSection：网格/列表、WebRTC/FLV/HLS 播放、录制、录制文件、画面旋转）、设备登记等界面
 - **`zlmediakit/`**：ZLMediaKit 流媒体服务二进制文件（支持 RTSP/RTMP/HLS/WebRTC）
 
 ### narrowband-webview（窄带——传感器监测）
@@ -186,7 +186,7 @@ npm ci --registry=https://registry.npmjs.org
   - 现场直播：流名搜索与排序、卡片进入可视区自动抓取首帧画面（浏览器端经 WebRTC/FLV 链路解码抽帧，不依赖板载 ffmpeg；周期刷新由"自动画面预览"开关控制）、"自动播放"开关（获取到流即自动播放，新流出现也会自动播）、一键"全部录制/全部停止录制"（顺序执行 + 结果汇总）、一键录制单路（ZLM startRecord/stopRecord，停止后点击「录制文件」即可查看/下载/播放历史录制，文件存于 ZLM 录制目录）、单路放大与全屏、网格/列表视图、画面旋转兜底（FLV/WebRTC 无旋转元数据时手动 0°/90°/180°/270°）；后端不可达时显示中文异常提示（横幅 + 统计卡"直播服务异常" + "数据可能已过期"徽标）
   - 竖屏适配：照片/录像卡片按真实宽高比（EXIF/MP4 旋转矩阵已由缩略图管线与浏览器扶正）自适应容器 + 完整显示不裁剪；直播按推流宽高自适应，播放与快照均 contain 显示
   - 直播鉴权：所有 ZLM 管理调用（截图/录制/录制文件）经宽带后端 `/api/stream/live/:id/*` 中转，`secret` 只存在服务端；统一前端 `/index/api` 代理仅放行 WebRTC 播放端点
-  - 注意：如日后在宽带-录像管理页启用录像配置（hook 会搬运 live 下的 MP4），直播页「录制文件」列表将不再看到被搬走的文件，两者保持默认互不干扰即可
+  - 注意：录像已统一为 type=1 体系（www/record/live），宽带与直播页共用同一录制文件视图；`dc_record`（现场采集显式录制）与 `live`（自动/手动录制）互不干扰
   - 统计区：6 项统计卡（可点击跳转并套用快捷筛选）+ 近 7 日上传趋势图；5s 增量自动刷新，选择/编辑期间改为浮标提示
 - **接口摘要**：`GET/POST/DELETE /api/v1/images|videos`、`PUT /:id`（备注/标签）、`GET /:id/download`、`POST /batch-delete|batch-tag|export`（ZIP 流式，限额+单并发）、`GET /api/v1/devices|tags`、`POST/DELETE /api/v1/tags`、`GET /api/v1/stats`、`GET /api/v1/stats/daily`
 - **对接的 dualcom 安卓端无需改动**：现场设备在 app"上传进度"页的齿轮里把服务器 IP 填为平台 IP 即可（图片 8091、视频 8092、直播 RTMP 1935 由 app 内部固定）
