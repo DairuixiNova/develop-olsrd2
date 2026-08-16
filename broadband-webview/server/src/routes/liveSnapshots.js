@@ -66,8 +66,13 @@ function resolveSnapFile(id) {
   if (seg.length !== 2) return null;
   const [streamId, name] = seg;
   if (!parseId(streamId) || !parseId(name)) return null;
+  // 安全修复（2026-08-16 复盘）：parseId 允许 "." 导致 ".." 可通过校验，
+  // 且旧校验的 base 由用户可控的 streamId 派生，可上探到 SNAP_ROOT 的父目录
+  // （server/data/ 下的 streams.json / live_config.json 可被读/删/导出）。
+  // 1) 显式拒绝 "." / ".." 段；2) 越界校验改用固定根 SNAP_ROOT。
+  if (streamId === '.' || streamId === '..' || name === '.' || name === '..') return null;
   const abs = path.resolve(SNAP_ROOT, streamId, name);
-  const base = path.resolve(SNAP_ROOT, streamId) + path.sep;
+  const base = path.resolve(SNAP_ROOT) + path.sep;
   if (!abs.startsWith(base)) return null;
   return abs;
 }

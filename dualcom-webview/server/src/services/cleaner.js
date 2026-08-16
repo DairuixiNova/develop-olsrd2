@@ -24,19 +24,27 @@ const db = require('../db');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const INTERVAL_MS = DAY_MS;
 
+// 保留天数解析（安全修复 2026-08-16 复盘）：parseInt 结果必须校验，
+// 否则环境变量配成非数字（如 "abc"）会得到 NaN → cutoffMonth 返回 "NaN-NaN"，
+// 字符串比较把所有月份目录判为过期 → 全量删除用户上传数据。
+function retentionDays(raw, def) {
+  const v = parseInt(String(raw ?? ''), 10);
+  return Number.isFinite(v) && v >= 0 ? v : def;
+}
+
 // kind -> { 表名, 默认保留天数 }（0 = 永久保留）
 const KIND_RULES = {
   images: {
     table: 'images',
-    retentionDays: parseInt(process.env.DUALCOM_STORAGE_RETENTION_DAYS || '90', 10),
+    retentionDays: retentionDays(process.env.DUALCOM_STORAGE_RETENTION_DAYS, 90),
   },
   videos: {
     table: 'videos',
-    retentionDays: parseInt(process.env.DUALCOM_STORAGE_RETENTION_DAYS || '90', 10),
+    retentionDays: retentionDays(process.env.DUALCOM_STORAGE_RETENTION_DAYS, 90),
   },
   snapshots: {
     table: 'live_snapshots',
-    retentionDays: parseInt(process.env.DUALCOM_SNAPSHOT_RETENTION_DAYS || '30', 10),
+    retentionDays: retentionDays(process.env.DUALCOM_SNAPSHOT_RETENTION_DAYS, 30),
   },
 };
 
