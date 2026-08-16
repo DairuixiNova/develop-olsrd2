@@ -126,11 +126,17 @@
             />
           </el-form-item>
           <el-form-item label="FPS">
-            <el-input-number
-              v-model="configForm.fps"
-              :min="1"
-              :max="30"
-            />
+            <!-- R1：设备端帧率由传感器固定（30fps），SDK 无 VI 帧率调节接口，
+                 仅显示当前值、不允许修改，避免"假成功" -->
+            <div class="fps-readonly">
+              <el-input-number
+                v-model="configForm.fps"
+                :min="1"
+                :max="30"
+                disabled
+              />
+              <span class="fps-hint">设备端由传感器固定 30fps，暂不支持修改</span>
+            </div>
           </el-form-item>
         </el-form>
       </div>
@@ -619,6 +625,17 @@ watch(dialogVisible, (val) => {
 
     .el-form-item {
       margin-bottom: 16px;
+    }
+
+    .fps-readonly {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+
+      .fps-hint {
+        font-size: 12px;
+        color: #8a93c9;
+      }
     }
   }
 }

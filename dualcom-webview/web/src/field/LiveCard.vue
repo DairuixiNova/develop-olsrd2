@@ -307,6 +307,12 @@ const displayName = computed(() => formatDevice(props.deviceNames?.[props.stream
       gap: 4px;
       flex-wrap: wrap;            // 极端窄卡仍可换行，但整组右对齐
       justify-content: flex-end;
+
+      // R4 修复：Element Plus 的 .el-button + .el-button { margin-left:12px } 会与
+      // gap 叠加造成 ~84px 冗余宽度，把末尾按钮挤到第二行。统一归零、间距只由 gap 控制。
+      :deep(.el-button + .el-button) {
+        margin-left: 0;
+      }
     }
   }
 }
