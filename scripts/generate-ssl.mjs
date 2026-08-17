@@ -1,7 +1,7 @@
 // 生成受浏览器信任的开发用 SSL 证书（依赖 mkcert）
 // 使用: node scripts/generate-ssl.mjs
 import { execSync } from 'child_process';
-import { existsSync, mkdirSync, writeFileSync, chmodSync } from 'fs';
+import { existsSync, mkdirSync, chmodSync, copyFileSync, rmSync } from 'fs';
 import { networkInterfaces, platform, arch } from 'os';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -10,6 +10,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = join(__dirname, '..');
 const sslDir = join(workspaceRoot, 'ssl');
 const toolsDir = join(__dirname, 'tools');
+const carootDir = join(sslDir, 'mkcert-caroot');
 
 // 查找本地 mkcert 二进制文件
 function findLocalMkcert() {
@@ -49,7 +50,55 @@ if (!mkcertLocal) {
 }
 
 function mkcert(...args) {
-  return execSync(`"${mkcertBin}" ${args.join(' ')}`, { stdio: 'pipe', encoding: 'utf8' });
+  return execSync(`"${mkcertBin}" ${args.join(' ')}`, {
+    stdio: 'pipe',
+    encoding: 'utf8',
+    env: { ...process.env, CAROOT: carootDir },
+  });
+}
+
+// 获取 mkcert 默认 CA 根目录（不注入 CAROOT，用于迁移旧 CA）
+function getDefaultCaroot() {
+  try {
+    return execSync(`"${mkcertBin}" -CAROOT`, { stdio: 'pipe', encoding: 'utf8' }).trim();
+  } catch {
+    return null;
+  }
+}
+
+// 将 mkcert 的 CA 存放到工程目录（D 盘），避免占用 C 盘
+function ensureCaroot() {
+  if (!existsSync(carootDir)) mkdirSync(carootDir, { recursive: true });
+
+  const rootCA = join(carootDir, 'rootCA.pem');
+  const rootCAKey = join(carootDir, 'rootCA-key.pem');
+
+  // 已有 CA 则复用，保证局域网设备无需重新安装 CA
+  if (existsSync(rootCA) && existsSync(rootCAKey)) {
+    console.log(`[generate-ssl] 复用本地 CA: ${carootDir}`);
+    return;
+  }
+
+  // 从系统默认 CAROOT（通常在 C 盘）迁移旧 CA
+  const defaultCaroot = getDefaultCaroot();
+  if (defaultCaroot && defaultCaroot.toLowerCase() !== carootDir.toLowerCase()) {
+    const oldRootCA = join(defaultCaroot, 'rootCA.pem');
+    const oldRootCAKey = join(defaultCaroot, 'rootCA-key.pem');
+    if (existsSync(oldRootCA) && existsSync(oldRootCAKey)) {
+      copyFileSync(oldRootCA, rootCA);
+      copyFileSync(oldRootCAKey, rootCAKey);
+      console.log(`[generate-ssl] 已迁移 CA: ${defaultCaroot} → ${carootDir}`);
+      try {
+        rmSync(defaultCaroot, { recursive: true, force: true });
+        console.log(`[generate-ssl] 已清理旧 CA 目录: ${defaultCaroot}`);
+      } catch {
+        console.warn(`[generate-ssl] 旧 CA 目录清理失败（可手动删除）: ${defaultCaroot}`);
+      }
+      return;
+    }
+  }
+
+  console.log('[generate-ssl] 未找到旧 CA，将在此目录生成新 CA');
 }
 
 // 检测 mkcert
@@ -62,6 +111,9 @@ try {
   console.log('  下载: https://github.com/FiloSottile/mkcert');
   process.exit(1);
 }
+
+// 将 CA 迁移/初始化到工程目录（不占用 C 盘）
+ensureCaroot();
 
 // 安装/刷新本地 CA（非管理员也不会中断）
 console.log('[generate-ssl] 检查本地 CA...');
@@ -96,15 +148,14 @@ if (!existsSync(sslDir)) mkdirSync(sslDir, { recursive: true });
 console.log(`[generate-ssl] 为以下地址生成证书: ${hosts.join(', ')}`);
 execSync(
   `"${mkcertBin}" -key-file "${join(sslDir, 'key.pem')}" -cert-file "${join(sslDir, 'cert.pem')}" ${hosts.join(' ')}`,
-  { stdio: 'inherit', cwd: sslDir }
+  { stdio: 'inherit', cwd: sslDir, env: { ...process.env, CAROOT: carootDir } }
 );
 
 // 导出 CA 根证书
 try {
-  const caLocation = mkcert('-CAROOT').trim();
-  const caCert = join(caLocation, 'rootCA.pem');
+  const caCert = join(carootDir, 'rootCA.pem');
   if (existsSync(caCert)) {
-    writeFileSync(join(sslDir, 'ca.pem'), execSync(`type "${caCert}"`, { encoding: 'utf8', shell: true }));
+    copyFileSync(caCert, join(sslDir, 'ca.pem'));
     console.log('[generate-ssl] CA 根证书已导出 → ssl/ca.pem');
   }
 } catch {

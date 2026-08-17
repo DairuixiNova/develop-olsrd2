@@ -308,6 +308,16 @@ function ensureSslCert() {
       console.log(`[ssl] 证书还有 ${daysLeft} 天过期，自动续约...`);
       return generateSsl();
     }
+
+    // 检查证书 SAN 是否覆盖当前所有局域网 IP（换网络导致 IP 变化时浏览器会告警）
+    const missingIps = getLanIps().filter(
+      (ip) => !(cert.subjectAltName || "").includes(`IP Address:${ip}`)
+    );
+    if (missingIps.length > 0) {
+      console.log(`[ssl] 证书缺少局域网 IP ${missingIps.join(", ")}，重新签发...`);
+      return generateSsl();
+    }
+
     console.log(`[ssl] 证书有效，${daysLeft} 天后过期`);
   } catch {
     // 证书读取异常，也在 generate-ssl 中处理
