@@ -579,7 +579,9 @@ export async function registerHttpRoutes(app: FastifyInstance, deps: HttpDeps): 
   });
 
   // Handheld terminal list for page-restore (reads from persistent cache)
-  app.get("/api/handhelds", async (_request, reply) => {
+  // Note: renamed from /api/handhelds to /handhelds so it works under
+  // the /api/narrowband prefix without double /api/ in the path.
+  app.get("/handhelds", async (_request, reply) => {
     const handhelds = deps.cacheStore.listHandhelds();
     return { ok: true, handhelds };
   });

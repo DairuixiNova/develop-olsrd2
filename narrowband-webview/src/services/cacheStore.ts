@@ -313,8 +313,11 @@ export class NarrowbandCacheStore {
       if (!snap.nodes.find((n) => n.id === delta.nexthop)) {
         snap.nodes.push({ id: delta.nexthop, valid: delta.valid });
       }
-      if (!snap.nodes.find((n) => n.id === delta.dest)) {
-        snap.nodes.push({ id: delta.dest, valid: delta.valid });
+      const existingDest = snap.nodes.find((n) => n.id === delta.dest);
+      if (!existingDest) {
+        snap.nodes.push({ id: delta.dest, valid: delta.valid, node_type: delta.node_type });
+      } else if (delta.node_type !== undefined) {
+        existingDest.node_type = delta.node_type;
       }
     } else if (delta.op === "remove") {
       snap.links = snap.links.filter((l) => l.target !== delta.dest);

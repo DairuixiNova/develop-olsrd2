@@ -171,6 +171,32 @@ app.get("/assets/app.js", async (_request, reply) => {
   }
 });
 
+// 20260731: Generic handler for Vite hashed assets (e.g. index-Ba14bVk2.js)
+// The Vite production build uses ES modules with hashed filenames that
+// the old explicit routes cannot match.
+app.get("/assets/:file", async (request, reply) => {
+  try {
+    const { file } = request.params as { file: string };
+    // Sanitize: only allow word chars, dots, hyphens (prevent path traversal)
+    if (!/^[\w.-]+$/.test(file)) {
+      return reply.code(404).send("asset not found");
+    }
+    const filePath = path.join(frontendDir, "assets", file);
+    const data = await readFile(filePath);
+    if (config.staticNoStore) {
+      reply.header("Cache-Control", "no-store");
+    }
+    if (file.endsWith(".js")) {
+      return reply.type("application/javascript; charset=utf-8").send(data);
+    } else if (file.endsWith(".css")) {
+      return reply.type("text/css; charset=utf-8").send(data);
+    }
+    return reply.type("application/octet-stream").send(data);
+  } catch {
+    return reply.code(404).send("asset not found");
+  }
+});
+
 app.get(config.wsPath, { websocket: true }, (socket: WsSocket) => {
   hub.addClient(socket);
   const snapshotEvents = store.snapshot(100).filter((event) => !isRootSelfEvent(event) && isSensorTelemetryEvent(event));
@@ -190,6 +216,21 @@ app.get(config.wsPath, { websocket: true }, (socket: WsSocket) => {
       version: cacheStore.getTopologyVersion()
     }));
   }
+
+  //20260731新增：WS握手时发送手持终端列表，解决页面刷新后聊天设备列表清空
+  const handhelds = cacheStore.listHandhelds();
+  if (handhelds.length > 0) {
+    socket.send(JSON.stringify({
+      type: "handheld_snapshot",
+      handhelds: handhelds.map(h => ({
+        addr: h.addr,
+        mod: h.mod,
+        nodeType: h.nodeType,
+        online: h.online,
+        lastSeen: h.lastSeen
+      }))
+    }));
+  }
 });
 
 async function handleAcceptedEvent(event: ReturnType<typeof normalizeUnknown>): Promise<void> {
@@ -206,6 +247,17 @@ async function handleAcceptedEvent(event: ReturnType<typeof normalizeUnknown>): 
 }
 
 await registerHttpRoutes(app, { store, cacheStore, mqttBridge, stats, startedAt });
+
+// 20260731: Register under /api/narrowband prefix for production
+// same-origin frontend (vite proxy strips prefix in dev mode).
+await app.register(async (scopedApp) => {
+  await registerHttpRoutes(scopedApp, { store, cacheStore, mqttBridge, stats, startedAt });
+}, { prefix: '/api/narrowband' });
+
+// Backward compat: redirect old /api/handhelds → /handhelds
+app.get("/api/handhelds", async (_request, reply) => {
+  return reply.code(301).redirect("/handhelds");
+});
 
 function incrementCounter(name: CounterKey, delta = 1): void {
   const current = stats[name];
