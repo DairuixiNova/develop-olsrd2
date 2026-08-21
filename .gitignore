@@ -68,6 +68,34 @@ scripts/vcpkg/
 mqtt-webview/mqtt-collector/data/
 
 # ===========================================
+# dualcom-webview runtime data (SQLite + uploaded files)
+# ===========================================
+dualcom-webview/data/
+dualcom-webview/storage/
+# 测试期间手工备份的运行时数据，不入库
+dualcom-webview/data.bak-*/
+dualcom-webview/storage.bak-*/
+
+# ===========================================
+# 测试与调试产物（puppeteer 测试脚本、Chrome 缓存、DOM 快照）
+# ===========================================
+.pptr/
+.chrome-tmp/
+dualcom-dom-live.html
+
+# ===========================================
+# 测试脚本（本地联调用，不入库；统一放 scripts/test/）
+# scripts/test-* 为兜底：即使误放到 scripts/ 根目录也不会被提交
+# ===========================================
+scripts/test/
+scripts/test-*
+
+# ===========================================
+# Local npm cache (workspace-local, see npm install --cache)
+# ===========================================
+.npm-cache/
+
+# ===========================================
 # NanoMQ (Linux) - Installed via script, not tracked
 # ===========================================
 mqtt-webview/nanomq/linux/
@@ -76,3 +104,14 @@ mqtt-webview/nanomq/linux/
 # SSL certificates (sensitive data, not tracked)
 # ===========================================
 ssl/
+
+# ===========================================
+# ZLMediaKit 运行时产物与本地配置备份（Windows 开发机）
+# ===========================================
+broadband-webview/zlmediakit/**/ffmpeg/
+broadband-webview/zlmediakit/config/config.ini.bak-*
+
+# ===========================================
+# ZLMediaKit Linux 运行时数据（录制/HLS 等）
+# ===========================================
+broadband-webview/zlmediakit/linux/**/www/

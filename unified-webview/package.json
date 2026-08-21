@@ -19,7 +19,7 @@
     "mqtt": "^5.0.0",
     "rollup": "^4.60.1",
     "vue": "^3.5.13",
-    "vue-router": "^4.5.0"
+    "vue-router": "^5.2.0"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.0.6",

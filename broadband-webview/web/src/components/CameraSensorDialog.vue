@@ -18,8 +18,8 @@
           <div class="stat-value online">{{ mqttOnlineCount }} <span class="stat-dot online"></span></div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">RTSP在线</div>
-          <div class="stat-value info">{{ rtspOnlineCount }} <span class="stat-dot info"></span></div>
+          <div class="stat-label">推流在线</div>
+          <div class="stat-value info">{{ streamOnlineCount }} <span class="stat-dot info"></span></div>
         </div>
         <div class="stat-card">
           <div class="stat-label">异常设备</div>
@@ -99,7 +99,7 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="RTSP" width="100">
+          <el-table-column label="推流" width="100">
             <template #default="{ row }">
               <el-tag
                 v-if="row.online && row.streamOnline"
@@ -235,7 +235,7 @@ const filteredSensors = computed(() => {
 
 // 统计卡片数据
 const mqttOnlineCount = computed(() => sensors.value.filter(s => s.online).length);
-const rtspOnlineCount = computed(() => sensors.value.filter(s => s.online && s.streamOnline).length);
+const streamOnlineCount = computed(() => sensors.value.filter(s => s.online && s.streamOnline).length);
 const errorCount = computed(() => sensors.value.filter(s => !s.online || (s.online && !s.streamOnline)).length);
 
 // 最后更新时间文本

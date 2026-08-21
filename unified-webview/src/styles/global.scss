@@ -275,29 +275,71 @@ body {
   color: $text-secondary;
 }
 
-.el-button--primary {
-  background: $accent;
-  border-color: $accent;
-
-  &:hover {
-    background: color.adjust($accent, $lightness: 10%);
-    border-color: color.adjust($accent, $lightness: 10%);
-  }
+// 按钮统一可读：带类型按钮（含 plain 变体）默认态即为实心彩色底 + 白字，
+// 不再依赖 hover 才「变实/变白」；深色模式下 EP 的 plain 按钮默认是深色底 + 彩色字，辨识度差。
+// 说明：is-text/is-link 保持链接样式；EP 的 .is-plain.is-disabled 优先级更高，禁用态仍为变暗语义。
+// 注意：自定义属性内的 SCSS 变量必须用 #{$var} 插值（否则原样输出）。
+@mixin solid-button($color, $text: #fff) {
+  $hover: color.adjust($color, $lightness: 8%);
+  $active: color.adjust($color, $lightness: -8%);
+  --el-button-text-color: #{$text};
+  --el-button-bg-color: #{$color};
+  --el-button-border-color: #{$color};
+  --el-button-hover-text-color: #{$text};
+  --el-button-hover-bg-color: #{$hover};
+  --el-button-hover-border-color: #{$hover};
+  --el-button-active-text-color: #{$text};
+  --el-button-active-bg-color: #{$active};
+  --el-button-active-border-color: #{$active};
 }
 
-.el-button--success {
-  background: $success;
-  border-color: $success;
+.el-button--primary,
+.el-button--primary.is-plain {
+  @include solid-button($accent);
 }
 
-.el-button--warning {
-  background: $warning;
-  border-color: $warning;
+.el-button--success,
+.el-button--success.is-plain {
+  @include solid-button($success);
 }
 
-.el-button--danger {
-  background: $danger;
-  border-color: $danger;
+.el-button--warning,
+.el-button--warning.is-plain {
+  // 琥珀色底用深色文字（白字对比度不足，深字保证默认态可读）
+  @include solid-button($warning, #4a3000);
+}
+
+.el-button--danger,
+.el-button--danger.is-plain {
+  @include solid-button($danger);
+}
+
+.el-button--info,
+.el-button--info.is-plain {
+  @include solid-button($accent-secondary);
+}
+
+// 默认按钮：不透明面板底 + 亮字（不再透明/灰，文字默认态即清晰）
+// 覆盖两类：显式 type="default"（el-button--default）与未写 type 的裸按钮（如「刷新全部」），
+// text/link 链接按钮与带类型按钮除外。
+%default-button-solid {
+  --el-button-text-color: #{$text-primary};
+  --el-button-bg-color: #{$bg-secondary};
+  --el-button-border-color: #2a2f5a;
+  --el-button-hover-text-color: #{$accent};
+  --el-button-hover-bg-color: #{color.adjust($bg-secondary, $lightness: 6%)};
+  --el-button-hover-border-color: #{$accent};
+  --el-button-active-text-color: #{$accent};
+  --el-button-active-bg-color: #{color.adjust($bg-secondary, $lightness: -4%)};
+  --el-button-active-border-color: #{$accent};
+}
+
+.el-button--default {
+  @extend %default-button-solid;
+}
+
+.el-button:not(.is-text):not(.is-link):not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(.el-button--danger):not(.el-button--info):not(.el-button--default) {
+  @extend %default-button-solid;
 }
 
 .el-message-box {

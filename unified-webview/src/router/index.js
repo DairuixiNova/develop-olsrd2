@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from "vue-router";
 import { Dashboard as BroadbandDashboard } from "../modules/broadband";
 import { Dashboard as NarrowbandDashboard } from "../modules/narrowband";
 import { MqttDashboard } from "../modules/mqtt";
+import { FieldCollect } from "../modules/dualcom";
 
 const routes = [
   {
@@ -22,6 +23,11 @@ const routes = [
     path: "/mqtt",
     name: "MqttDashboard",
     component: MqttDashboard
+  },
+  {
+    path: "/dualcom",
+    name: "Dualcom",
+    component: FieldCollect
   }
 ];
 

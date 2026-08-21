@@ -1,3 +1,10 @@
+/**
+ * 摄像头传感器 ↔ 推流登记（RTMP 化后：登记制）
+ *
+ * 设备 MQTT 上线时仅登记条目（streams.json），不再调用 ZLM 代理接口。
+ * 流是否在线由 getMediaList 中 rtmp_push 流（cam_<device_id>）判断。
+ */
+
 const fs = require('fs');
 const path = require('path');
 const zlmediakit = require('./zlmediakit');
@@ -11,9 +18,6 @@ function setDependencies(store) {
   cameraSensorStore = store;
 }
 
-/**
- * 读取流配置
- */
 async function readStreams() {
   try {
     const dir = path.dirname(STREAMS_FILE);
@@ -25,9 +29,6 @@ async function readStreams() {
   }
 }
 
-/**
- * 保存流配置
- */
 async function saveStreams(streams) {
   const dir = path.dirname(STREAMS_FILE);
   await fs.promises.mkdir(dir, { recursive: true });
@@ -35,221 +36,120 @@ async function saveStreams(streams) {
 }
 
 /**
- * 生成唯一ID
- */
-function generateId() {
-  const uuid = require('crypto').randomUUID();
-  return 'cam_' + uuid.split('-')[0];
-}
-
-/**
- * 等待流建立
- */
-async function waitForStream(streamId, maxAttempts = 5, interval = 2000) {
-  for (let i = 0; i < maxAttempts; i++) {
-    await new Promise(resolve => setTimeout(resolve, interval));
-    try {
-      const result = await zlmediakit.getMediaList();
-      const mediaList = result.data || [];
-      const media = mediaList.find(m => m.stream === streamId);
-      if (media) {
-        return true;
-      }
-    } catch (e) {
-      console.warn(`[CameraSensorStream] 检查流状态失败 (尝试 ${i + 1}/${maxAttempts}):`, e.message);
-    }
-  }
-  return false;
-}
-
-/**
- * 根据设备IP查找已有流
- */
-async function findStreamByHost(host) {
-  const streams = await readStreams();
-  return streams.find(s => s.host === host);
-}
-
-/**
- * 创建设备对应的流媒体配置并开始拉流
+ * 设备上线：登记条目（幂等）。
+ * streamId 固定为 cam_<device_id>（与设备端推流 URL 一致）。
+ * 返回 { success, stream, created }；不再等待/创建 ZLM 拉流。
  */
 async function createStreamForDevice(deviceId, zone, ip) {
-  // 检查是否已存在
-  const existingStream = await findStreamByHost(ip);
-  if (existingStream) {
-    console.log(`[CameraSensorStream] 流已存在: ${existingStream.id} for ${ip}`);
-    // 确保流正在运行：先删除旧代理，稍等再重启
-    try {
-      await zlmediakit.delStreamProxy(existingStream.id);
-      // 等待 ZLMediaKit 完成异步清理
-      await new Promise(resolve => setTimeout(resolve, 800));
-    } catch (e) {
-      // 忽略
-    }
-    // 重试启动，处理 "already exists" 冲突
-    for (let retry = 0; retry < 3; retry++) {
-      try {
-        await zlmediakit.openRtpServer(existingStream.id, existingStream.rtspUrl);
-        const online = await waitForStream(existingStream.id, 5, 2000);
-        if (online) {
-          console.log(`[CameraSensorStream] 流恢复成功: ${existingStream.id}`);
-          return { success: true, stream: existingStream, created: false };
-        }
-        break;
-      } catch (e) {
-        if (e.message && e.message.includes('already exists') && retry < 2) {
-          console.log(`[CameraSensorStream] 流代理删除未完成，重试中... (${retry + 1}/3)`);
-          try { await zlmediakit.delStreamProxy(existingStream.id); } catch {}
-          await new Promise(resolve => setTimeout(resolve, 1500));
-          continue;
-        }
-        console.error(`[CameraSensorStream] 流恢复失败: ${e.message}`);
-        return { success: false, error: e.message };
-      }
-    }
-  }
-
-  // 创建新流
   const streamId = `cam_${deviceId}`;
-  const rtspUrl = `rtsp://${ip}:554/live/0`;
   const name = `camera-${zone}-${deviceId}`;
+
+  const streams = await readStreams();
+  const existing = streams.find((s) => s.id === streamId);
+
+  if (existing) {
+    // 更新展示字段（host 记录最近一次上报 IP）
+    if (ip) existing.host = ip;
+    if (!existing.name) existing.name = name;
+    existing.enabled = true;
+    await saveStreams(streams);
+    console.log(`[CameraSensorStream] 设备已登记: ${streamId} (${ip})`);
+    return { success: true, stream: existing, created: false };
+  }
 
   const newStream = {
     id: streamId,
     name,
-    host: ip,
-    port: 554,
-    path: '/live/0',
-    rtspUrl,
+    host: ip || '',
     enabled: true,
     createdAt: new Date().toISOString(),
-    source: 'mqtt_auto' // 标记为MQTT自动创建
+    source: 'mqtt_auto'
   };
-
-  try {
-    const streams = await readStreams();
-    streams.push(newStream);
-    await saveStreams(streams);
-
-    // 启动拉流
-    await zlmediakit.openRtpServer(streamId, rtspUrl);
-    const online = await waitForStream(streamId, 5, 2000);
-
-    if (online) {
-      console.log(`[CameraSensorStream] 流创建并启动成功: ${streamId} for ${ip}`);
-      return { success: true, stream: newStream, created: true };
-    } else {
-      console.warn(`[CameraSensorStream] 流创建成功但拉流超时: ${streamId}`);
-      return { success: true, stream: newStream, created: true, warning: '拉流超时' };
-    }
-  } catch (e) {
-    console.error(`[CameraSensorStream] 流创建失败: ${e.message}`);
-    // 如果创建失败，尝试从文件中移除
-    try {
-      const streams = await readStreams();
-      const filtered = streams.filter(s => s.id !== streamId);
-      await saveStreams(filtered);
-    } catch (err) {
-      // 忽略
-    }
-    return { success: false, error: e.message };
-  }
+  streams.push(newStream);
+  await saveStreams(streams);
+  console.log(`[CameraSensorStream] 设备登记完成: ${streamId} (${ip})`);
+  return { success: true, stream: newStream, created: true };
 }
 
 /**
- * 停止并删除设备对应的流
+ * 设备离线：登记条目保留（便于显示友好名），仅返回结果。
+ * 流本身随设备断推自动从 ZLM 消失，无需任何操作。
  */
 async function removeStreamForDevice(deviceId, ip) {
   const streamId = `cam_${deviceId}`;
+  console.log(`[CameraSensorStream] 设备离线，登记条目保留: ${streamId}`);
+  return { success: true, streamId };
+}
 
+/** 按 device_id 查登记条目 */
+async function findStreamByDeviceId(deviceId) {
+  const streams = await readStreams();
+  return streams.find((s) => s.id === `cam_${deviceId}`);
+}
+
+/** 按 host(设备IP) 查登记条目（历史兼容） */
+async function findStreamByHost(host) {
+  const streams = await readStreams();
+  return streams.find((s) => s.host === host);
+}
+
+/** 单次 getMediaList：device_id -> rtmp_push 流是否在线 */
+async function collectPushedStatus() {
   try {
-    // 从流列表中移除
-    const streams = await readStreams();
-    const stream = streams.find(s => s.id === streamId || s.host === ip);
-    if (stream) {
-      const filtered = streams.filter(s => s.id !== stream.id);
-      await saveStreams(filtered);
-
-      // 关闭ZLMediaKit中的流
-      try {
-        await zlmediakit.closeStream(stream.id);
-        await zlmediakit.delStreamProxy(stream.id);
-      } catch (e) {
-        // 忽略关闭错误
-      }
-
-      console.log(`[CameraSensorStream] 流已删除: ${stream.id}`);
-      return { success: true };
+    const result = await zlmediakit.getMediaList();
+    const mediaList = result.data || [];
+    const status = {};
+    for (const media of mediaList) {
+      if (media.originTypeStr !== 'rtmp_push') continue;
+      const id = media.stream;
+      if (!id || status[id]) continue;
+      status[id] = true;
     }
-    return { success: true, message: '流不存在' };
+    return status;
   } catch (e) {
-    console.error(`[CameraSensorStream] 删除流失败: ${e.message}`);
-    return { success: false, error: e.message };
+    console.error(`[CameraSensorStream] getMediaList 失败: ${e.message}`);
+    return {};
   }
 }
 
-/**
- * 获取设备对应的流状态
- */
+/** 获取某设备推流状态 */
 async function getStreamStatusByHost(host) {
-  try {
-    const streams = await readStreams();
-    const stream = streams.find(s => s.host === host);
-    if (!stream) {
-      return { exists: false };
-    }
+  const streams = await readStreams();
+  const stream = streams.find((s) => s.host === host);
+  if (!stream) return { exists: false };
+  const pushed = await collectPushedStatus();
+  return {
+    exists: true,
+    streamId: stream.id,
+    streamName: stream.name,
+    online: !!pushed[stream.id]
+  };
+}
 
-    // 检查ZLMediaKit中是否在线
-    const result = await zlmediakit.getMediaList();
-    const mediaList = result.data || [];
-    const media = mediaList.find(m => m.stream === stream.id || m.stream?.includes(host));
+/** 获取所有 MQTT 自动登记设备的推流状态（host -> 状态） */
+async function getAllStreamStatuses() {
+  const streams = await readStreams();
+  const mqttStreams = streams.filter((s) => s.source === 'mqtt_auto');
+  const pushed = await collectPushedStatus();
 
-    return {
+  const statuses = {};
+  for (const stream of mqttStreams) {
+    statuses[stream.host] = {
       exists: true,
       streamId: stream.id,
       streamName: stream.name,
-      online: !!media,
-      media: media || null
+      online: !!pushed[stream.id]
     };
-  } catch (e) {
-    console.error(`[CameraSensorStream] 获取流状态失败: ${e.message}`);
-    return { exists: false, error: e.message };
   }
-}
-
-/**
- * 获取所有摄像头传感器的流状态
- */
-async function getAllStreamStatuses() {
-  try {
-    const streams = await readStreams();
-    const mqttStreams = streams.filter(s => s.source === 'mqtt_auto');
-
-    const result = await zlmediakit.getMediaList();
-    const mediaList = result.data || [];
-
-    const statuses = {};
-    for (const stream of mqttStreams) {
-      const media = mediaList.find(m => m.stream === stream.id);
-      statuses[stream.host] = {
-        exists: true,
-        streamId: stream.id,
-        streamName: stream.name,
-        online: !!media
-      };
-    }
-
-    return statuses;
-  } catch (e) {
-    console.error(`[CameraSensorStream] 获取所有流状态失败: ${e.message}`);
-    return {};
-  }
+  return statuses;
 }
 
 module.exports = {
   setDependencies,
   createStreamForDevice,
   removeStreamForDevice,
+  findStreamByDeviceId,
+  findStreamByHost,
   getStreamStatusByHost,
   getAllStreamStatuses
 };
