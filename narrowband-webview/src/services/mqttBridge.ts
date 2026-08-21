@@ -3,6 +3,7 @@ import { config } from "../config.js";
 import type {
   CameraCommandDispatchInput,
   CameraStatusEntry,
+  ChatDeliveredMessage,
   CommandDispatchInput,
   CommandKind,
   CommandRecord,
@@ -12,7 +13,8 @@ import type {
   NormalizedEvent,
   TopologyDelta,
   TopologyMessage,
-  TopologySnapshot
+  TopologySnapshot,
+  ChatMessage
 } from "../types.js";
 import type { WsHub } from "./wsHub.js";
 import type { NarrowbandCacheStore } from "./cacheStore.js";
@@ -229,6 +231,8 @@ export class MqttBridge {
   private autoReqIdCursor = (Date.now() % REQ_ID_MAX) + 1;
   private readonly cameraAutoQueryAttempted = new Set<string>();
   private readonly onTelemetry?: (event: NormalizedEvent) => void;
+  private lastChatSendMs = new Map<string, number>();
+  private readonly CHAT_SEND_INTERVAL_MS = 3500;
 
   constructor(logger: BridgeLogger, hub: WsHub, cache: NarrowbandCacheStore, onTelemetry?: (event: NormalizedEvent) => void) {
     this.logger = logger;
@@ -273,7 +277,10 @@ export class MqttBridge {
         config.cameraCollectTopic,
         config.cameraStatusTopic,
         "sensor/topology/delta",
-        "sensor/topology/snapshot"
+        "sensor/topology/snapshot",
+        "sensor/chat/from/+",             // narrowband chat: handheld → frontend
+        "sensor/chat/delivered",          // narrowband chat delivery: root → frontend
+        "sensor/handheld/online"          // narrowband handheld presence: root → frontend
       ];
       for (const topic of topics) {
         this.client?.subscribe(topic, { qos: config.mqttSubscribeQos }, (error) => {
@@ -445,6 +452,10 @@ export class MqttBridge {
   }
 
   private async handleTopicMessage(topic: string, payload: Buffer): Promise<void> {
+    // DEBUG: log ALL incoming MQTT topics to confirm delivery
+    if (topic.startsWith("sensor/chat/") || topic.startsWith("sensor/topology/")) {
+      this.logger.info({ topic, len: payload.length }, "mqtt message received");
+    }
     if (topic === config.mqttCollectTopic) {
       this.handleCollectTopicMessage(topic, payload);
       return;
@@ -475,9 +486,145 @@ export class MqttBridge {
       return;
     }
 
+    if (topic.startsWith("sensor/chat/from/")) {
+      this.handleChatTopicMessage(topic, payload);
+      return;
+    }
+
+    if (topic === "sensor/chat/delivered") {
+      this.handleChatDeliveredMessage(topic, payload);
+      return;
+    }
+
+    if (topic === "sensor/handheld/online") {
+      this.handleHandheldOnlineMessage(topic, payload);
+      return;
+    }
+
     if (topic === config.cameraStatusTopic) {
       this.handleCameraStatusTopicMessage(topic, payload);
     }
+  }
+
+  /** Convert hex-format addr "80.30" → decimal "128.48" to match topology format */
+  private normalizeChatAddr(hexAddr: string): string {
+    const parts = hexAddr.split(".");
+    if (parts.length !== 2) return hexAddr;
+    const u0 = parseInt(parts[0], 16);
+    const u1 = parseInt(parts[1], 16);
+    if (isNaN(u0) || isNaN(u1)) return hexAddr;
+    return `${u0}.${u1}`;
+  }
+
+  private handleChatTopicMessage(topic: string, payload: Buffer): void {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
+    } catch {
+      this.logger.warn({ topic }, "ignore invalid chat payload json");
+      return;
+    }
+
+    const text = String(parsed.text ?? "").trim();
+    if (!text) {
+      return;
+    }
+
+    // STM22 sends hex-format addr (e.g. "80.30"), but topology uses
+    // decimal (e.g. "128.48"). Normalize to decimal for consistency.
+    const rawFrom = String(parsed.from ?? "?").trim();
+    const from = this.normalizeChatAddr(rawFrom);
+
+    const chatMsg: ChatMessage = {
+      type: "chat",
+      ts: Math.floor(Date.now() / 1000),
+      from,
+      to: `${((Number(config.mqttRegion) << 3) & 0xFF).toString(16).padStart(2, '0')}.01`,
+      text,
+      topic,
+      recvAt: Date.now()
+    };
+
+    this.hub.broadcast(chatMsg);
+    this.logger.info({ topic, from: from, rawFrom, text: text.slice(0, 40) }, "chat message relayed to frontend");
+  }
+
+  /** Handle chat delivery confirmation from root via MQTT.
+   *  Published by STM32 Handle_Chat_Ack when handheld ACKs a root-originated message. */
+  private handleChatDeliveredMessage(topic: string, payload: Buffer): void {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
+    } catch {
+      this.logger.warn({ topic }, "ignore invalid chat delivered json");
+      return;
+    }
+
+    const ts = typeof parsed.ts === "number" ? parsed.ts : Math.floor(Date.now() / 1000);
+    const to = String(parsed.to ?? "").trim();
+    const seq = typeof parsed.seq === "number" ? parsed.seq : -1;
+
+    if (!to || seq < 0) {
+      this.logger.warn({ topic, to, seq }, "chat delivered missing fields");
+      return;
+    }
+
+    const delivered: ChatDeliveredMessage = {
+      type: "chat_delivered",
+      ts,
+      to,
+      seq
+    };
+
+    this.hub.broadcast(delivered);
+    this.logger.info({ to, seq }, "chat delivery relayed to frontend");
+  }
+
+  /** Handle handheld online notification from STM32 root via MQTT.
+   *  Published by HANDHELD_ANNOUNCE handler with retries for reliability. */
+  private handleHandheldOnlineMessage(topic: string, payload: Buffer): void {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
+    } catch {
+      this.logger.warn({ topic }, "ignore invalid handheld online json");
+      return;
+    }
+
+    const addr = String(parsed.addr ?? "").trim();
+    const nodeType = typeof parsed.type === "number" ? parsed.type : 3;
+    if (!addr) {
+      this.logger.warn({ topic }, "handheld online missing addr");
+      return;
+    }
+
+    this.cache.upsertHandheld(addr, { nodeType });
+    this.hub.broadcast({ type: "handheld_online", addr, nodeType, ts: Math.floor(Date.now() / 1000) });
+    this.logger.info({ addr, nodeType }, "handheld online cached");
+  }
+
+  /** Publish a chat reply from frontend to handheld via MQTT.
+   *  Rate-limited per destination to prevent RF collision on mesh. */
+  async publishChatReply(targetAddr: string, text: string): Promise<void> {
+    if (!this.connected || !this.client) {
+      throw new Error("mqtt bridge offline");
+    }
+
+    // Per-destination rate limiting: ensure >= 3.5s between sends
+    const lastMs = this.lastChatSendMs.get(targetAddr) ?? 0;
+    const elapsed = Date.now() - lastMs;
+    if (elapsed < this.CHAT_SEND_INTERVAL_MS) {
+      const waitMs = this.CHAT_SEND_INTERVAL_MS - elapsed;
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+    }
+
+    const topic = `sensor/chat/to/${targetAddr}`;
+    await this.publish(topic, { text }, {
+      qos: config.mqttPublishQos,
+      retain: false
+    });
+    this.lastChatSendMs.set(targetAddr, Date.now());
+    this.logger.info({ topic, targetAddr, text: text.slice(0, 40) }, "chat reply published");
   }
 
   private async handleControlTopicMessage(topic: string, payload: Buffer): Promise<void> {
@@ -851,6 +998,10 @@ export class MqttBridge {
     }
 
     const msg = parsed as unknown as TopologyMessage;
+    const nodeTypeRaw = parsed.node_type as number | undefined;
+    const nodeType = typeof nodeTypeRaw === "number" ? nodeTypeRaw : undefined;
+    this.logger.info({ topic, op: (msg as TopologyDelta).op, dest: (msg as TopologyDelta).dest, nodeType },
+      "topology msg received");
     this.hub.broadcast(msg);
 
     //20260618新增：拓扑消息同步落盘，解决页面刷新后拓扑图清空问题
@@ -858,6 +1009,31 @@ export class MqttBridge {
       this.cache.saveTopologySnapshot(msg as TopologySnapshot);
     } else if (msg.type === "delta") {
       this.cache.saveTopologyDelta(msg as TopologyDelta);
+    }
+
+    // Track handheld presence from topology node_type field
+    if (msg.type === "delta" && nodeType === 3) {  // LORA_HANDHELD
+      const dest = String(parsed.dest ?? "").trim();
+      this.logger.info({ nodeType, dest, op: (msg as TopologyDelta).op }, "handheld delta received");
+      if (dest) {
+        const delta = msg as TopologyDelta;
+        if (delta.op === "add" || delta.op === "update") {
+          this.cache.upsertHandheld(dest, { nodeType });
+        } else if (delta.op === "remove") {
+          this.cache.markHandheldOffline(dest);
+        }
+      }
+    } else if (msg.type === "snapshot") {
+      // Snapshot has nodes[] array, each with id + node_type
+      const snap = msg as TopologySnapshot;
+      const nodes = Array.isArray(snap.nodes) ? snap.nodes : [];
+      for (const node of nodes) {
+        const nt = typeof node.node_type === "number" ? node.node_type : undefined;
+        if (nt === 3 && node.id) {
+          this.logger.info({ nodeType: nt, dest: node.id }, "handheld from snapshot");
+          this.cache.upsertHandheld(node.id, { nodeType: nt });
+        }
+      }
     }
   }
 

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { config } from "../config.js";
-import type { CameraStatusEntry, CommandRecord, NormalizedEvent, TopologyDelta, TopologySnapshot } from "../types.js";
+import type { CameraStatusEntry, CommandRecord, HandheldTerminal, NormalizedEvent, TopologyDelta, TopologySnapshot } from "../types.js";
 
 const TELEMETRY_FILE = "telemetry_nb.json";
 const COMMAND_LOG_FILE = "cmd_log_nb.json";
@@ -9,9 +9,10 @@ const COMMAND_PENDING_FILE = "cmd_pending_nb.json";
 const NODE_SNAPSHOT_FILE = "node_snapshot_nb.json";
 const CAMERA_STATUS_FILE = "camera_status_nb.json";
 const TOPOLOGY_FILE = "topology_nb.json";
+const HANDHELD_FILE = "handhelds_nb.json";
 const CAMERA_ID_PATTERN = /^\d{5}$/;
 
-type DirtyFlag = "telemetry" | "commandLogs" | "commandPending" | "nodeSnapshot" | "cameraStatus" | "topology";
+type DirtyFlag = "telemetry" | "commandLogs" | "commandPending" | "nodeSnapshot" | "cameraStatus" | "topology" | "handhelds";
 
 interface NodeSnapshotEntry {
   node: string;
@@ -91,6 +92,7 @@ export class NarrowbandCacheStore {
   private cameraStatus = new Map<string, CameraStatusEntry>();
   private topologySnapshot: TopologySnapshot | null = null;
   private topologyVersion = 0;
+  private handhelds = new Map<string, HandheldTerminal>();
   private flushTimer: NodeJS.Timeout | null = null;
   private cleanerTimer: NodeJS.Timeout | null = null;
   private readonly dirty: Record<DirtyFlag, boolean> = {
@@ -99,7 +101,8 @@ export class NarrowbandCacheStore {
     commandPending: false,
     nodeSnapshot: false,
     cameraStatus: false,
-    topology: false
+    topology: false,
+    handhelds: false
   };
 
   constructor() {
@@ -151,7 +154,8 @@ export class NarrowbandCacheStore {
     this.cameraStatus.clear();
     this.topologySnapshot = null;
     this.topologyVersion = 0;
-    this.markDirty("telemetry", "nodeSnapshot", "commandLogs", "commandPending", "cameraStatus", "topology");
+    this.handhelds.clear();
+    this.markDirty("telemetry", "nodeSnapshot", "commandLogs", "commandPending", "cameraStatus", "topology", "handhelds");
   }
 
   recordTelemetry(event: NormalizedEvent): void {
@@ -309,8 +313,11 @@ export class NarrowbandCacheStore {
       if (!snap.nodes.find((n) => n.id === delta.nexthop)) {
         snap.nodes.push({ id: delta.nexthop, valid: delta.valid });
       }
-      if (!snap.nodes.find((n) => n.id === delta.dest)) {
-        snap.nodes.push({ id: delta.dest, valid: delta.valid });
+      const existingDest = snap.nodes.find((n) => n.id === delta.dest);
+      if (!existingDest) {
+        snap.nodes.push({ id: delta.dest, valid: delta.valid, node_type: delta.node_type });
+      } else if (delta.node_type !== undefined) {
+        existingDest.node_type = delta.node_type;
       }
     } else if (delta.op === "remove") {
       snap.links = snap.links.filter((l) => l.target !== delta.dest);
@@ -327,6 +334,37 @@ export class NarrowbandCacheStore {
   //20260618新增：获取拓扑版本号，解决页面刷新后版本计数器回退问题
   getTopologyVersion(): number {
     return this.topologyVersion;
+  }
+
+  /** Update or insert a handheld terminal entry (from topology delta with node_type). */
+  upsertHandheld(addr: string, opts: { mod?: string; nodeType?: number; online?: boolean }): void {
+    const existing = this.handhelds.get(addr);
+    const now = Date.now();
+    const entry: HandheldTerminal = {
+      addr,
+      mod: opts.mod ?? existing?.mod,
+      nodeType: opts.nodeType ?? existing?.nodeType ?? 3,
+      online: opts.online ?? true,
+      lastSeen: now
+    };
+    this.handhelds.set(addr, entry);
+    this.markDirty("handhelds");
+  }
+
+  /** Mark a handheld offline (route removed). */
+  markHandheldOffline(addr: string): void {
+    const existing = this.handhelds.get(addr);
+    if (existing) {
+      existing.online = false;
+      existing.lastSeen = Date.now();
+      this.markDirty("handhelds");
+    }
+  }
+
+  /** List all known handheld terminals. */
+  listHandhelds(): HandheldTerminal[] {
+    return Array.from(this.handhelds.values())
+      .sort((a, b) => b.lastSeen - a.lastSeen);
   }
 
   private ensureDir(): void {
@@ -378,6 +416,13 @@ export class NarrowbandCacheStore {
       snapshotEntries
         .filter((entry) => isStorableTelemetryEvent(entry.event))
         .map((entry) => [entry.node, entry])
+    );
+
+    const handheldEntries = parseArrayOrFallback<HandheldTerminal>(this.safeLoad(HANDHELD_FILE), []);
+    this.handhelds = new Map(
+      handheldEntries
+        .filter((entry) => typeof entry.addr === "string" && entry.addr.length > 0)
+        .map((entry) => [entry.addr, { ...entry, online: false }])  // force offline on reload
     );
 
     const topologyRaw = this.safeLoad(TOPOLOGY_FILE);
@@ -449,6 +494,11 @@ export class NarrowbandCacheStore {
         this.safeSave(TOPOLOGY_FILE, null);
       }
       this.dirty.topology = false;
+    }
+
+    if (this.dirty.handhelds) {
+      this.safeSave(HANDHELD_FILE, Array.from(this.handhelds.values()));
+      this.dirty.handhelds = false;
     }
   }
 

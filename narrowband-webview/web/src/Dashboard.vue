@@ -338,16 +338,112 @@
       </div>
     </div>
 
+    <!-- 窄带消息面板（20260706：手持终端 ↔ 前端交互） -->
+    <div class="panel panel-span-2" style="margin-top: 20px;">
+      <div class="panel-head">
+        <h2 class="card-title">📨 窄带消息</h2>
+        <span class="muted" v-if="chatPeerOptions.length === 0">等待终端消息...</span>
+        <span class="muted" v-else>{{ chatPeerOptions.length }} 个对端</span>
+        <button class="btn btn-sm" v-if="chatSelectedPeer && filteredChatMessages.length > 0"
+                @click="clearCurrentChat" title="清空当前会话">🗑 清空</button>
+      </div>
+      <div class="chat-layout" v-if="chatPeerOptions.length > 0">
+        <!-- Peer list -->
+        <div class="chat-peer-list">
+          <div
+            v-for="peer in chatPeerOptions"
+            :key="peer.addr"
+            class="chat-peer-item"
+            :class="{ 'chat-peer-active': chatSelectedPeer === peer.addr }"
+            @click="selectChatPeer(peer.addr)"
+          >
+            <span class="chat-peer-addr">{{ peer.label }}</span>
+            <span class="chat-peer-preview">{{ peer.lastText }}</span>
+          </div>
+        </div>
+        <!-- Message area -->
+        <div class="chat-message-area">
+          <div class="chat-messages" ref="chatMessagesRef">
+            <div v-if="filteredChatMessages.length === 0" class="chat-empty">
+              选择左侧手持终端查看消息
+            </div>
+            <div
+              v-for="(msg, idx) in filteredChatMessages"
+              :key="`${msg.from}-${msg.ts}-${idx}`"
+              class="chat-bubble"
+              :class="msg.isReply ? 'chat-bubble-sent' : 'chat-bubble-recv'"
+            >
+              <div class="chat-bubble-meta">
+                <span v-if="msg.isReply">后端 → 手持终端 {{ msg.to }}</span>
+                <span v-else>{{ msg.from.endsWith('.01') ? '根节点' : '手持终端' }} {{ msg.from }}</span>
+                <span class="chat-bubble-time">{{ formatChatTime(msg.ts) }}</span>
+                <button class="chat-delete-btn" @click="deleteChatMessage(idx)"
+                        title="删除此消息">×</button>
+              </div>
+              <div class="chat-bubble-text">{{ msg.text }}</div>
+            </div>
+          </div>
+          <!-- Compose bar -->
+          <div class="chat-compose" v-if="chatSelectedPeer">
+            <input
+              v-model="chatInputText"
+              class="chat-input"
+              type="text"
+              placeholder="输入回复消息..."
+              @keyup.enter="sendChatReply"
+              :disabled="chatSending"
+              maxlength="500"
+            />
+            <button
+              class="btn"
+              @click="sendChatReply"
+              :disabled="chatSending || !chatInputText.trim()"
+            >
+              {{ chatSending ? '发送中...' : '发送' }}
+            </button>
+          </div>
+          <div class="chat-error" v-if="chatReplyError">{{ chatReplyError }}</div>
+        </div>
+      </div>
+      <div class="chat-empty-hint" v-else>
+        <p>暂无窄带消息。当手持终端通过 Mesh 网络向根节点发送消息后，消息将在此处显示。</p>
+        <p class="muted">消息路由：手持终端 → Mesh → 根节点 → MQTT → 前端</p>
+      </div>
+    </div>
+
     <!-- 网络拓扑面板（在content-grid外部，紧跟在快捷指令下方） -->
     <div class="panel panel-span-2" style="margin-top: 20px;">
       <div class="panel-head">
         <h2 class="card-title">网络拓扑</h2>
         <div class="panel-actions">
+          <span class="muted">根节点: {{ ROOT_NODE_ADDR }}</span>
           <span class="muted">版本:{{ topologyState.version }}</span>
-          <span class="muted">节点:{{ topologyState.nodes.length }} 链路:{{ topologyState.links.length }}</span>
+          <span class="muted">节点:{{ topologyTableRows.length }} 链路:{{ topologyState.links.length }}</span>
         </div>
       </div>
-      <div ref="chartTopologyRef" class="chart-container" style="height:280px;"></div>
+      <div class="table-wrap">
+        <table class="topology-table">
+          <thead>
+            <tr>
+              <th>节点地址</th>
+              <th>类型</th>
+              <th>距根跳数</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in topologyTableRows" :key="row.id">
+              <td>{{ row.id }}</td>
+              <td>{{ row.typeText }}</td>
+              <td>{{ row.costText }}</td>
+              <td><span class="status-badge" :class="row.statusClass">{{ row.statusText }}</span></td>
+            </tr>
+            <tr v-if="topologyTableRows.length === 0">
+              <td colspan="4" style="text-align: center; color: #8b8fa3;">暂无拓扑数据</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <div class="modal-mask" v-if="csvExportModalVisible">
@@ -374,10 +470,10 @@
 
           <label class="command-field" v-if="csvExportScope === 'region-node'">
             <span>导出节点</span>
-            <input v-model="csvExportNode" class="command-input" type="text" list="csv-node-options" placeholder="如 200.48" />
-            <datalist id="csv-node-options">
-              <option v-for="node in csvExportNodeOptions" :key="node" :value="node"></option>
-            </datalist>
+            <select v-model="csvExportNode" class="select">
+              <option value="">-- 请选择节点 --</option>
+              <option v-for="node in csvExportNodeOptions" :key="node" :value="node">{{ node }}</option>
+            </select>
           </label>
         </div>
         <div class="modal-actions">
@@ -575,11 +671,9 @@ const CHART_TOOLTIP_EDGE_PADDING = 8;
 const chartTempRef = ref(null);
 const chartHumiRef = ref(null);
 const chartLightRef = ref(null);
-const chartTopologyRef = ref(null);
 let chartTemp = null;
 let chartHumi = null;
 let chartLight = null;
-let chartTopology = null;
 
 const state = ref({
   events: [],
@@ -626,6 +720,13 @@ const cameraStates = ref(new Map());
 const cameraStatusMap = ref(new Map());
 const sensorRateProfiles = ref(new Map());
 const nodeRateProfiles = ref(new Map());
+//20260706: narrowband chat state
+const chatMessages = ref([]);
+const chatHandheldMap = ref(new Map());
+const chatSelectedPeer = ref('');
+const chatInputText = ref('');
+const chatSending = ref(false);
+const chatReplyError = ref('');
 const trendTypeFilter = ref('');
 const trendRegionFilter = ref('');
 const sensorRegionFilter = ref('all');
@@ -1003,6 +1104,74 @@ const topologyState = ref({
   version: 0,
   nodes: [],
   links: []
+});
+
+// 根节点固定地址（协议层 rootAddr = 0x01,0x30 = 1.48），通过网线连接电脑，不参与 Mesh 无线拓扑
+const ROOT_NODE_ADDR = '1.48';
+
+// 拓扑表格行数据：以节点为单位，展示「类型 / 距根跳数 / 状态」，
+// 替代原 ECharts 散点图，避免重复节点导致 graph 渲染崩溃（20260813）
+const topologyTableRows = computed(() => {
+  const nodeMap = new Map();
+  const sensorNodeIds = new Set(state.value.nodes.keys()); // 上传过传感器遥测的节点
+
+  // 1) 节点按 id 去重（顺带修复重复节点隐患）
+  topologyState.value.nodes.forEach((n) => {
+    if (nodeMap.has(n.id)) return;
+    nodeMap.set(n.id, {
+      id: n.id,
+      valid: n.valid === 1,
+      nodeType: Number(n.node_type) || 0,
+      cost: null,
+      linkValid: false
+    });
+  });
+
+  // 2) 匹配路由（两遍遍历，保证非自环 link 永远优先于自环 link）：
+  //    第一遍：非自环 link（source≠target），取 cost 最小
+  topologyState.value.links.forEach((l) => {
+    if (l.source === l.target) return;
+    const row = nodeMap.get(l.target);
+    if (!row) return;
+    if (row.cost === null || l.cost < row.cost) {
+      row.cost = l.cost;
+      row.linkValid = l.valid === 1;
+    }
+  });
+
+  //    第二遍：自环 link（cost=0）仅在节点仍无有效路由时标记为「直连根节点」
+  topologyState.value.links.forEach((l) => {
+    if (l.source !== l.target) return;
+    const row = nodeMap.get(l.target);
+    if (!row) return;
+    if (row.cost === null) {
+      row.cost = 0;
+      row.linkValid = l.valid === 1;
+    }
+  });
+
+  // 3) 生成显示字段并按「距根跳数升序 → 地址」排序
+  return Array.from(nodeMap.values())
+    .map((row) => {
+      // 类型：手持终端(3) > 传感器节点(有遥测) > 中继节点
+      const typeText = row.nodeType === 3 ? '手持终端' : (sensorNodeIds.has(row.id) ? '传感器节点' : '中继节点');
+      const costText = row.cost === null ? '-' : (row.cost === 0 ? '直连' : `${row.cost} 跳`);
+      let statusClass = 'status-stale';
+      let statusText = '离线';
+      if (row.valid && row.linkValid) {
+        statusClass = 'status-live';
+        statusText = '在线';
+      } else if (row.valid && !row.linkValid) {
+        statusText = '无路由';
+      }
+      return { ...row, typeText, costText, statusClass, statusText };
+    })
+    .sort((a, b) => {
+      const ca = a.cost === null ? 999 : a.cost;
+      const cb = b.cost === null ? 999 : b.cost;
+      if (ca !== cb) return ca - cb;
+      return String(a.id).localeCompare(String(b.id), 'zh-CN');
+    });
 });
 
 const filteredNodeSnapshotData = computed(() => {
@@ -2941,6 +3110,12 @@ async function clearHistory() {
     topologyState.value.nodes = [];
     topologyState.value.links = [];
     topologyState.value.version = 0;
+    // Clear narrowband chat messages
+    chatMessages.value = [];
+    chatHandheldMap.value = new Map();
+    chatSelectedPeer.value = '';
+    chatInputText.value = '';
+    chatReplyError.value = '';
     closeNodeDetailModal();
     closeCameraDetailModal();
 
@@ -3027,6 +3202,14 @@ function connectWs() {
         }
       } else if (data.type === 'delta') {
         handleTopologyDelta(data);
+      } else if (data.type === 'chat') {
+        handleChatMessage(data);
+      } else if (data.type === 'handheld_online') {
+        handleHandheldOnline(data);
+      } else if (data.type === 'chat_delivered') {
+        handleChatDelivered(data);
+      } else if (data.type === 'handheld_snapshot' && Array.isArray(data.handhelds)) {
+        handleHandheldSnapshot(data.handhelds);
       }
       updateCharts();
     } catch {
@@ -3206,24 +3389,6 @@ function initCharts() {
     if (existing) existing.dispose();
     chartLight = echarts.init(chartLightRef.value);
   }
-  if (chartTopologyRef.value) {
-    const existing = echarts.getInstanceByDom(chartTopologyRef.value);
-    if (existing) existing.dispose();
-    chartTopology = echarts.init(chartTopologyRef.value);
-    chartTopology.setOption({
-      title: { text: '网络拓扑', textStyle: { fontSize: 13, fontWeight: 'normal' } },
-      tooltip: { trigger: 'item' },
-      series: [{
-        type: 'graph',
-        layout: 'force',
-        animation: true,
-        data: [],
-        links: [],
-        label: { show: true, position: 'right', fontSize: 10 },
-        force: { repulsion: 120, edgeLength: 70 }
-      }]
-    });
-  }
   updateCharts();
 }
 
@@ -3245,67 +3410,6 @@ function updateCharts() {
   if (chartLight) {
     chartLight.setOption(buildChartOption('光照', '%', lightPoints, 0, 100, '#b45309', 'rgba(180, 83, 9, 0.2)'), true);
   }
-
-  updateTopologyChart();
-}
-
-function updateTopologyChart() {
-  if (!chartTopology) return;
-
-  // 获取有最近数据的活跃节点（发送过遥测数据的节点）
-  const activeNodes = new Set(state.value.nodes.keys());
-
-  // 获取直连根节点的节点（cost为0的链路两端节点）
-  const rootConnectedNodes = new Set();
-  topologyState.value.links.forEach((l) => {
-    if (l.cost === 0) {
-      rootConnectedNodes.add(String(l.source));
-      rootConnectedNodes.add(String(l.target));
-    }
-  });
-
-  const nodes = topologyState.value.nodes.map((n) => {
-    let color = '#d9d9d9'; // 默认灰色（无效节点）
-    if (n.valid === 1) {
-      const nodeIdStr = String(n.id);
-      if (rootConnectedNodes.has(nodeIdStr)) {
-        color = '#ffc107'; // 黄色：直连根节点的节点
-      } else if (activeNodes.has(nodeIdStr)) {
-        color = '#00d4ff'; // 青色：有最近数据的活跃节点
-      } else {
-        color = '#52c41a'; // 绿色：有效但暂无数据的节点
-      }
-    }
-    return {
-      name: String(n.id),
-      itemStyle: { color },
-      value: n.valid === 1 ? 1 : 0
-    };
-  });
-
-  const links = topologyState.value.links
-    .filter((l) => l.valid === 1)
-    .map((l) => ({
-      source: String(l.source),
-      target: String(l.target),
-      label: { show: true, formatter: String(l.cost), fontSize: 10, color: l.cost === 0 ? '#ffc107' : '#aaa' },
-      lineStyle: { color: l.cost === 0 ? '#ffc107' : '#4a9eff', width: 1.5 }
-    }));
-
-  chartTopology.setOption({
-    title: { text: `网络拓扑 (${topologyState.value.nodes.length}节点/${topologyState.value.links.length}链路)`, textStyle: { fontSize: 13, fontWeight: 'normal' }, top: 4 },
-    series: [{
-      type: 'graph',
-      layout: 'force',
-      animation: true,
-      data: nodes,
-      links: links,
-      roam: true,
-      label: { show: true, position: 'right', fontSize: 11, color: '#e8e8e8' },
-      force: { repulsion: 120, edgeLength: 80, initLayout: 'circular' },
-      lineStyle: { color: '#4a9eff', width: 1.5, curveness: 0.1 }
-    }]
-  }, true);
 }
 
 function handleTopologySnapshot(msg) {
@@ -3329,11 +3433,10 @@ function handleTopologySnapshot(msg) {
   }
 
   topologyState.value.version++;
-  updateTopologyChart();
 }
 
 function handleTopologyDelta(msg) {
-  const { op, dest, nexthop, cost, valid } = msg;
+  const { op, dest, nexthop, cost, valid, node_type } = msg;
   const links = topologyState.value.links;
 
   if (op === 'add' || op === 'update') {
@@ -3354,7 +3457,10 @@ function handleTopologyDelta(msg) {
       nodeMap.set(nexthop, { id: nexthop, valid });
     }
     if (!nodeMap.has(dest)) {
-      nodeMap.set(dest, { id: dest, valid });
+      nodeMap.set(dest, { id: dest, valid, node_type });
+    } else if (node_type !== undefined) {
+      // 更新已存在节点的 node_type（如普通节点后补报手持类型）
+      nodeMap.set(dest, { ...nodeMap.get(dest), node_type });
     }
     topologyState.value.nodes = Array.from(nodeMap.values());
 
@@ -3366,7 +3472,6 @@ function handleTopologyDelta(msg) {
   }
 
   topologyState.value.version++;
-  updateTopologyChart();
 }
 
 async function onNodeChange() {
@@ -3379,7 +3484,6 @@ const resizeHandler = () => {
   chartTemp?.resize();
   chartHumi?.resize();
   chartLight?.resize();
-  chartTopology?.resize();
 };
 
 async function applyTrendLayoutChange() {
@@ -3506,19 +3610,9 @@ watch([csvExportScope, csvExportNodeOptions], () => {
     return;
   }
 
-  if (!csvExportNode.value && csvExportNodeOptions.value.length > 0) {
-    csvExportNode.value = csvExportNodeOptions.value[0];
-    return;
-  }
-
   const normalizedNode = normalizeNodeAddrText(csvExportNode.value);
-  if (normalizedNode && csvExportNodeOptions.value.includes(normalizedNode)) {
-    csvExportNode.value = normalizedNode;
-    return;
-  }
-
-  if (csvExportNodeOptions.value.length > 0) {
-    csvExportNode.value = csvExportNodeOptions.value[0];
+  if (!normalizedNode || !csvExportNodeOptions.value.includes(normalizedNode)) {
+    csvExportNode.value = '';
   }
 }, { immediate: true });
 
@@ -3580,6 +3674,18 @@ onMounted(async () => {
   await refreshCameraStatus();
   connectWs();
 
+  // 20260731: Load cached handheld terminals so chat peer list
+  // survives page refresh (also populated by WS handheld_snapshot)
+  try {
+    const hhRes = await fetch('/api/narrowband/handhelds');
+    if (hhRes.ok) {
+      const hhData = await hhRes.json();
+      if (hhData.ok && Array.isArray(hhData.handhelds)) {
+        handleHandheldSnapshot(hhData.handhelds);
+      }
+    }
+  } catch { /* silent — WS events will fill in later */ }
+
   await nextTick();
   initCharts();
 
@@ -3604,9 +3710,236 @@ onUnmounted(() => {
   if (chartTemp) chartTemp.dispose();
   if (chartHumi) chartHumi.dispose();
   if (chartLight) chartLight.dispose();
-  if (chartTopology) chartTopology.dispose();
   window.removeEventListener('resize', resizeHandler);
 });
+
+// ===== Narrowband Chat (20260706) =====
+
+function handleChatMessage(msg) {
+  if (!msg || typeof msg.from !== 'string' || !msg.text) return;
+  const peer = msg.from;
+  const entry = {
+    ts: msg.ts || Math.floor(Date.now() / 1000),
+    from: peer,
+    to: msg.to || '',
+    text: msg.text,
+    isReply: false,
+    recvAt: msg.recvAt || Date.now()
+  };
+  chatMessages.value = [...chatMessages.value.slice(-199), entry];
+  // Update handheld map
+  const map = new Map(chatHandheldMap.value);
+  const existing = map.get(peer);
+  // Determine peer type from address: "xx.01" = root, otherwise handheld
+  const isRoot = peer.endsWith('.01') || peer.endsWith('.1');
+  map.set(peer, {
+    addr: peer,
+    label: isRoot ? `根节点 ${peer}` : `手持终端 ${peer}`,
+    lastText: msg.text.slice(0, 48),
+    lastTs: entry.ts,
+    count: (existing?.count || 0) + 1,
+    isRoot
+  });
+  chatHandheldMap.value = map;
+  // Auto-select if none selected
+  if (!chatSelectedPeer.value) {
+    chatSelectedPeer.value = peer;
+  }
+}
+
+/** Handle handheld_online WebSocket event from backend.
+ *  Triggered when STM32 root receives HANDHELD_ANNOUNCE and publishes
+ *  to MQTT sensor/handheld/online. Auto-populates chat peer list so
+ *  the frontend user can see and message the handheld without waiting
+ *  for an incoming chat. */
+function handleHandheldOnline(data) {
+  if (!data || !data.addr) return;
+  const addr = String(data.addr);
+  const map = new Map(chatHandheldMap.value);
+  if (!map.has(addr)) {
+    const isRoot = addr.endsWith('.01') || addr.endsWith('.1');
+    map.set(addr, {
+      addr,
+      label: isRoot ? `根节点 ${addr}` : `手持终端 ${addr}`,
+      lastText: '(在线)',
+      lastTs: data.ts || Math.floor(Date.now() / 1000),
+      count: 0,
+      isRoot
+    });
+    chatHandheldMap.value = map;
+  }
+}
+
+/** Handle chat_delivered WebSocket event from backend.
+ *  Triggered when STM32 root publishes to MQTT sensor/chat/delivered
+ *  after handheld ACKs a frontend-originated message. */
+function handleChatDelivered(data) {
+  if (!data || !data.to) return;
+  const to = String(data.to);
+  const map = new Map(chatHandheldMap.value);
+  for (const [addr, info] of map) {
+    if (addrToTargetId(addr) === to) {
+      map.set(addr, { ...info, deliveredCount: (info.deliveredCount || 0) + 1 });
+      break;
+    }
+  }
+  chatHandheldMap.value = map;
+}
+
+/** Handle handheld_snapshot WebSocket event (sent on WS connect).
+ *  Populates chat peer list from cached backend state so the list
+ *  survives page refresh. */
+function handleHandheldSnapshot(handhelds) {
+  const map = new Map(chatHandheldMap.value);
+  for (const h of handhelds) {
+    if (h.addr && !map.has(h.addr)) {
+      const isRoot = h.addr.endsWith('.01') || h.addr.endsWith('.1');
+      map.set(h.addr, {
+        addr: h.addr,
+        label: isRoot ? `根节点 ${h.addr}` : `手持终端 ${h.addr}`,
+        lastText: h.online ? '(在线)' : '(离线)',
+        lastTs: h.lastSeen ? Math.floor(h.lastSeen / 1000) : 0,
+        count: 0,
+        isRoot
+      });
+    }
+  }
+  chatHandheldMap.value = map;
+}
+
+/** Extract the MQTT target ID from dotted address "128.48" → "80" (hex).
+ *  Backend sends decimal dot-notation (e.g. "128.48" from hex "80.30"),
+ *  but STM32 root expects hex target ID (e.g. "80").
+ *  Same logic as src/views/Dashboard.vue toHandheldShortAddr. */
+function addrToTargetId(addr) {
+  if (!addr || typeof addr !== 'string') return '';
+  const dotIdx = addr.indexOf('.');
+  const firstPart = dotIdx > 0 ? addr.substring(0, dotIdx) : addr;
+  // Parse as decimal (backend normalized), then convert back to hex
+  const numVal = parseInt(firstPart, 10);
+  if (isNaN(numVal)) return firstPart.toUpperCase();
+  return numVal.toString(16).toUpperCase().padStart(2, '0');
+}
+
+async function sendChatReply() {
+  const text = chatInputText.value.trim();
+  const peer = chatSelectedPeer.value;
+  if (!text || !peer || chatSending.value) return;
+
+  chatSending.value = true;
+  chatReplyError.value = '';
+  // Extract low byte as target ID (matches STM32 convention)
+  const targetId = addrToTargetId(peer);
+  try {
+    const res = await fetch('/api/narrowband/chat/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetAddr: targetId, text })
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      chatReplyError.value = data.error || '发送失败';
+      return;
+    }
+    // Add sent message locally (show as "后端 → 手持终端")
+    const entry = {
+      ts: Math.floor(Date.now() / 1000),
+      from: '后端',
+      to: peer,
+      text,
+      isReply: true,
+      recvAt: Date.now()
+    };
+    chatMessages.value = [...chatMessages.value.slice(-199), entry];
+    chatInputText.value = '';
+  } catch (e) {
+    chatReplyError.value = e.message || '网络错误';
+  } finally {
+    chatSending.value = false;
+  }
+}
+
+const chatPeerOptions = computed(() => {
+  const list = [];
+  for (const [addr, info] of chatHandheldMap.value) {
+    const icon = info.isRoot ? '🖥' : '📱';
+    const delivered = info.deliveredCount ? ` ✓${info.deliveredCount}` : '';
+    list.push({ addr, label: `${icon} ${info.label}${delivered}`, lastText: info.lastText });
+  }
+  list.sort((a, b) => chatHandheldMap.value.get(b.addr)?.lastTs - chatHandheldMap.value.get(a.addr)?.lastTs);
+  return list;
+});
+
+const filteredChatMessages = computed(() => {
+  const peer = chatSelectedPeer.value;
+  if (!peer) return [];
+  return chatMessages.value.filter(m => m.from === peer || m.to === peer || (m.isReply && m.to === peer));
+});
+
+function selectChatPeer(addr) {
+  chatSelectedPeer.value = addr;
+  chatReplyError.value = '';
+}
+
+/** Delete a single chat message by index (in filtered view) */
+function deleteChatMessage(filteredIdx) {
+  // Map filtered index back to global chatMessages index
+  const peer = chatSelectedPeer.value;
+  if (!peer) return;
+  let globalIdx = -1;
+  let matchCount = 0;
+  for (let i = 0; i < chatMessages.value.length; i++) {
+    const m = chatMessages.value[i];
+    if (m.from === peer || m.to === peer || (m.isReply && m.to === peer)) {
+      if (matchCount === filteredIdx) { globalIdx = i; break; }
+      matchCount++;
+    }
+  }
+  if (globalIdx >= 0) {
+    const removed = chatMessages.value[globalIdx];
+    chatMessages.value = chatMessages.value.filter((_, i) => i !== globalIdx);
+    // Update handheld map count
+    const addr = removed.isReply ? removed.to : removed.from;
+    const map = new Map(chatHandheldMap.value);
+    const existing = map.get(addr);
+    if (existing && existing.count > 0) {
+      map.set(addr, { ...existing, count: existing.count - 1 });
+      if (existing.count <= 1) {
+        map.delete(addr);
+        if (chatSelectedPeer.value === addr) chatSelectedPeer.value = '';
+      }
+    }
+    chatHandheldMap.value = map;
+  }
+}
+
+/** Clear all messages for the currently selected peer */
+function clearCurrentChat() {
+  const peer = chatSelectedPeer.value;
+  if (!peer) return;
+  chatMessages.value = chatMessages.value.filter(m => {
+    if (m.isReply) return m.to !== peer;
+    return m.from !== peer;
+  });
+  chatHandheldMap.value.delete(peer);
+  chatHandheldMap.value = new Map(chatHandheldMap.value);
+  chatSelectedPeer.value = '';
+  chatInputText.value = '';
+  chatReplyError.value = '';
+}
+
+function formatChatTime(epochSec) {
+  if (!epochSec || epochSec <= 0) return '--:--';
+  const d = new Date(epochSec * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatChatDate(epochSec) {
+  if (!epochSec || epochSec <= 0) return '';
+  const d = new Date(epochSec * 1000);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
 </script>
 
 <style scoped lang="scss">
@@ -3638,5 +3971,155 @@ onUnmounted(() => {
 .ws-disconnected {
   background: rgba(255, 82, 82, 0.2) !important;
   color: #ff5252 !important;
+}
+
+/* ---- Narrowband Chat Panel (20260706) ---- */
+.chat-layout {
+  display: flex;
+  gap: 0;
+  height: 360px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.chat-peer-list {
+  width: 200px;
+  min-width: 160px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  overflow-y: auto;
+  background: rgba(0, 0, 0, 0.15);
+}
+.chat-peer-item {
+  padding: 10px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  transition: background 0.15s;
+}
+.chat-peer-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+.chat-peer-active {
+  background: rgba(0, 180, 255, 0.15) !important;
+  border-left: 3px solid #00b4d8;
+}
+.chat-peer-addr {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e0e0e0;
+  margin-bottom: 2px;
+}
+.chat-peer-preview {
+  display: block;
+  font-size: 11px;
+  color: #8b8fa3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-message-area {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-empty {
+  text-align: center;
+  color: #8b8fa3;
+  padding: 40px 0;
+  font-size: 13px;
+}
+.chat-bubble {
+  max-width: 80%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.chat-bubble-recv {
+  align-self: flex-start;
+  background: rgba(255, 255, 255, 0.1);
+  border-bottom-left-radius: 2px;
+}
+.chat-bubble-sent {
+  align-self: flex-end;
+  background: rgba(0, 180, 255, 0.2);
+  border-bottom-right-radius: 2px;
+}
+.chat-bubble-meta {
+  font-size: 10px;
+  color: #8b8fa3;
+  margin-bottom: 4px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chat-bubble-time {
+  flex-shrink: 0;
+}
+.chat-bubble-text {
+  color: #e8e8e8;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.chat-compose {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.1);
+}
+.chat-input {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.3);
+  color: #e0e0e0;
+  font-size: 13px;
+  outline: none;
+}
+.chat-input:focus {
+  border-color: #00b4d8;
+}
+.chat-input:disabled {
+  opacity: 0.5;
+}
+.chat-error {
+  padding: 4px 12px;
+  font-size: 11px;
+  color: #ff5252;
+}
+.chat-empty-hint {
+  padding: 24px;
+  text-align: center;
+  color: #8b8fa3;
+  font-size: 13px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.chat-empty-hint p {
+  margin: 4px 0;
+}
+.chat-delete-btn {
+  background: none;
+  border: none;
+  color: #8b8fa3;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.chat-bubble:hover .chat-delete-btn {
+  opacity: 1;
+}
+.chat-delete-btn:hover {
+  color: #ff5252;
 }
 </style>
