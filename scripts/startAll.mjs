@@ -1,5 +1,5 @@
 import { spawn, execSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { X509Certificate } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -254,10 +254,6 @@ function shutdown(code = 0) {
   shuttingDown = true;
   console.log("\n[unified] stopping all services...");
 
-  // R7：早退兜底——正常路径由启动后 3s 的定时器还原 config.ini；
-  // 若在 3s 内收到 Ctrl+C/级联停机，此处按原始字节补还原，避免 git diff
-  restoreZlmConfig();
-
   // Kill ZLMediaKit
   if (isWin) {
     try {
@@ -354,24 +350,12 @@ function generateSsl() {
   }
 }
 
-// ---------- externIP 注入的字节级还原（R7 修复） ----------
-// 修复前：每次启动改写 config.ini，3s 后写回字符串；若启动期间退出（Ctrl+C、
-// 服务目录缺失级联停机等）恢复步骤被跳过，config.ini 残留注入值产生 git diff。
-// 修复：仅内容实际变化时才写；原始内容以 Buffer 保存按字节还原；退出兜底恢复。
-let zlmConfigOrigBuf = null;   // config.ini 原始字节（Buffer）
-let zlmConfigPath = null;
-let zlmConfigRestored = true;  // 无待恢复内容时为 true
-
-function restoreZlmConfig() {
-  if (zlmConfigRestored) return;
-  try {
-    writeFileSync(zlmConfigPath, zlmConfigOrigBuf);
-    zlmConfigRestored = true;
-    console.log('[zlmediakit] config restored');
-  } catch (e) {
-    console.error(`[zlmediakit] config restore failed: ${e.message}`);
-  }
-}
+// ---------- externIP 环境变量注入（R8，替代 R7 的改写+还原） ----------
+// 此前：每次启动改写 config.ini 的 externIP，3s 后按字节还原（R7），启动瞬间
+// 仍会产生瞬时 git diff，且 3s 内被强杀会残留改动。
+// 现在：config.ini 固定为 externIP=$EXTERN_IP（ZLMediaKit 原生支持 "$" 环境变量
+// 扩展，PR #1786），启动时仅通过 spawn env 注入 EXTERN_IP，config.ini 永不改写，
+// 任何时刻（含强杀）都不会产生 git diff。
 
 function printBanner() {
   const lanIps = getLanIps();
@@ -407,25 +391,11 @@ function startZLMediaKit() {
   const zlmPath = getZlMediaKitPath();
   const zlmConfig = getZlMediaKitConfigPath();
 
-  // 动态注入所有 LAN IP 到 externIP，确保各子网设备都能连上 WebRTC
+  // 动态注入所有 LAN IP 到 EXTERN_IP 环境变量（config.ini 中 externIP=$EXTERN_IP，
+  // ZLMediaKit 启动/会话时按环境变量扩展），确保各子网设备都能连上 WebRTC。
+  // 不再改写 config.ini：启动全程（含强杀/异常退出）都不会产生 git diff。
   const allIps = ['127.0.0.1', ...getLanIps()];
-  if (existsSync(zlmConfig)) {
-    const origBuf = readFileSync(zlmConfig);   // Buffer：保留原始字节（含末尾空行等）
-    const origStr = origBuf.toString('utf8');
-    const updated = origStr.replace(
-      /^externIP=.*$/m,
-      `externIP=${allIps.join(',')}`
-    );
-    if (updated !== origStr) {
-      zlmConfigOrigBuf = origBuf;
-      zlmConfigPath = zlmConfig;
-      zlmConfigRestored = false;
-      writeFileSync(zlmConfig, updated, 'utf8');
-      console.log(`[zlmediakit] externIP = ${allIps.join(',')}（3s 后按原始字节还原）`);
-    } else {
-      console.log(`[zlmediakit] externIP 已含全部 LAN IP，无需改动 config.ini`);
-    }
-  }
+  const zlmEnv = { ...process.env, EXTERN_IP: allIps.join(',') };
 
   if (!existsSync(zlmPath)) {
     console.error(`[zlmediakit] MediaServer not found at: ${zlmPath}`);
@@ -439,13 +409,15 @@ function startZLMediaKit() {
 
   console.log(`[zlmediakit] Starting ZLMediaKit from: ${zlmPath}`);
   console.log(`[zlmediakit] Using config: ${zlmConfig}`);
+  console.log(`[zlmediakit] EXTERN_IP = ${allIps.join(',')}（经环境变量注入，不改写 config.ini）`);
 
   if (isWin) {
     // Windows: Spawn directly with windowsHide (no VBS needed)
     const child = spawn(zlmPath, ["-c", zlmConfig], {
       detached: true,
       stdio: "ignore",
-      windowsHide: true
+      windowsHide: true,
+      env: zlmEnv
     });
     zlmPid = child.pid;
     child.unref();
@@ -455,7 +427,8 @@ function startZLMediaKit() {
     const child = spawn(zlmPath, ["-c", zlmConfig], {
       detached: true,
       stdio: "ignore",
-      shell: false
+      shell: false,
+      env: zlmEnv
     });
     zlmPid = child.pid;
     child.unref();
@@ -468,11 +441,6 @@ function startZLMediaKit() {
       ? "[zlmediakit] ✓ 已确认监听 :8082 (http/rtsp/rtmp)"
       : "[zlmediakit] ✗ 警告：:8082 无响应，MediaServer 可能未正常启动");
   });
-
-  // 3 秒后恢复原始配置，ZLMediaKit 已读取并缓存了 externIP（字节级还原）
-  if (!zlmConfigRestored) {
-    setTimeout(restoreZlmConfig, 3000);
-  }
 
   return { pid: 0 }; // dummy for children array
 }

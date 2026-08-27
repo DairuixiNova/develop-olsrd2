@@ -318,7 +318,7 @@ npm run build        # 生产构建
 ### 架构约定
 
 - 统一前端 (`unified-webview`) **只做引用和代理**，开发新功能请在对应子项目中修改，统一前端会自动引用。
-- ZLMediaKit 的 `externIP` 配置由 `startAll.mjs` 在启动时动态注入所有局域网 IP，确保各子网设备 WebRTC 连通性；仅内容实际变化时才写入，且 3 秒后（含 Ctrl+C 早退）按原始字节还原 `config.ini`，不产生 git diff。
+- ZLMediaKit 的 `externIP` 通过环境变量注入：`config.ini` 固定为 `externIP=$EXTERN_IP`（ZLMediaKit 原生支持 `$` 环境变量扩展），`startAll.mjs` 启动 MediaServer 时注入 `EXTERN_IP=127.0.0.1,<全部局域网 IP>`，确保各子网设备 WebRTC 连通性。运行时**不改写 `config.ini`**（任何时刻、含强杀退出，均不产生 git diff）；替换 MediaServer 二进制时请保持支持 `$` 环境变量扩展（>= 2023-04，PR #1786）。
 - **级联停机设计（有意为之）**：`startAll.mjs` 中任一受管 Node 服务（宽带/窄带/mqtt-collector/dualcom/统一前端）异常退出，会整体停止全平台，防止个别服务静默半挂。注意 ZLM/NanoMQ 为 detached 启动、不在该保护范围内。生产/嵌入式部署若需要单服务自愈，请改用进程守护（systemd `Restart=on-failure` / pm2），或改造为"每服务带退避自动拉起、连续 N 次失败才整体停机"。
 - HTTPS 证书有效期为一年，`startAll.mjs` 会在到期前 7 天自动续签。也可手动运行 `npm run ssl` 强制续签（mkcert 的 CAROOT 默认为系统目录 `~/.local/share/mkcert`，可用环境变量 `CAROOT` 覆盖；Linux 下脚本会自动给随仓库的 mkcert 二进制补可执行权限）。
 - 窄带项目使用 TypeScript，开发时自动通过 `tsx watch` 热重载；宽带/dualcom 后端使用 nodemon 监听文件变化。
