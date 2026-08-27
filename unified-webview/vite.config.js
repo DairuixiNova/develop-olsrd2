@@ -3,10 +3,12 @@ import vue from "@vitejs/plugin-vue";
 import fs from "fs";
 import path from "path";
 
-const sslCert = path.resolve(__dirname, "../ssl/cert.pem");
-const sslKey = path.resolve(__dirname, "../ssl/key.pem");
+// 注意：本文件为 ESM（package.json type: module），不能用 __dirname，
+// 使用 import.meta.dirname（Node >= 20.11）以兼容 Vite 8 原生配置加载器
+const sslCert = path.resolve(import.meta.dirname, "../ssl/cert.pem");
+const sslKey = path.resolve(import.meta.dirname, "../ssl/key.pem");
 
-const BACKEND_PORTS = [8080, 8081, 8082, 8091, 8092];
+const BACKEND_PORTS = [8080, 8081, 8082, 8091, 8092, 8093];
 
 async function waitForBackends(maxWaitMs = 30000) {
   const start = Date.now();
@@ -37,7 +39,7 @@ export default defineConfig({
       name: "wait-for-backends",
       async configureServer(server) {
         // ZLMRTCClient.js 统一从 broadband 加载，不重复存放
-        const zlmjs = path.resolve(__dirname, "../broadband-webview/web/public/js/ZLMRTCClient.js");
+        const zlmjs = path.resolve(import.meta.dirname, "../broadband-webview/web/public/js/ZLMRTCClient.js");
         server.middlewares.use("/js/ZLMRTCClient.js", (_, res) => {
           res.setHeader("Content-Type", "application/javascript");
           res.end(fs.readFileSync(zlmjs));
@@ -131,6 +133,17 @@ export default defineConfig({
       "/api/v1/devices": {
         target: "http://127.0.0.1:8091",
         changeOrigin: true
+      },
+      // 宽带链路监测（mesh-collector :8093，临时功能模块）
+      "/api/mesh": {
+        target: "http://127.0.0.1:8093",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/mesh/, "")
+      },
+      "/ws/mesh": {
+        target: "ws://127.0.0.1:8093",
+        changeOrigin: true,
+        ws: true
       }
     }
   }

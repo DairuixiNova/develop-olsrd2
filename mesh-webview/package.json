@@ -1,0 +1,14 @@
+{
+  "name": "mesh-webview",
+  "version": "0.1.0",
+  "description": "链路状态可视化（Mesh 拓扑监测）— 临时功能模块，纯只读",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server/src/index.js"
+  },
+  "dependencies": {
+    "express": "^5.2.1",
+    "ws": "^8.18.3"
+  }
+}

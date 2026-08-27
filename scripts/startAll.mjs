@@ -17,7 +17,8 @@ const logFilter = {
   'nb': ['narrowband-server', 'unified-web'],
   'mqtt': ['nanomq', 'unified-web'],
   'dc': ['dualcom-server', 'unified-web'],
-  undefined: ['broadband-server', 'narrowband-server', 'nanomq', 'dualcom-server', 'unified-web']
+  'mesh': ['mesh-collector', 'unified-web'],
+  undefined: ['broadband-server', 'narrowband-server', 'nanomq', 'dualcom-server', 'mesh-collector', 'unified-web']
 };
 const allowedLogKeys = logFilter[mode] ?? logFilter[undefined];
 
@@ -46,6 +47,10 @@ const mqttCollectorCwd = resolveExistingPath([
 
 const dualcomWebCwd = resolveExistingPath([
   path.join(workspaceRoot, "dualcom-webview")
+]);
+
+const meshWebCwd = resolveExistingPath([
+  path.join(workspaceRoot, "mesh-webview")
 ]);
 
 const unifiedWebCwd = resolveExistingPath([
@@ -120,6 +125,11 @@ const services = [
     key: "dualcom-server",
     cwd: dualcomWebCwd,
     script: "dev"
+  },
+  {
+    key: "mesh-collector",
+    cwd: meshWebCwd,
+    script: "start"
   },
   {
     key: "unified-web",
@@ -216,7 +226,7 @@ function runNpmScript(cwd, scriptName, key) {
 }
 
 function killChild(child) {
-  if (!child || child.killed) return;
+  if (!child || child.killed || !child.pid) return; // pid 0 = ZLM/NanoMQ 占位，已单独处理
 
   if (process.platform === "win32") {
     try {
@@ -375,9 +385,11 @@ function printBanner() {
   console.log("[unified] mqtt-collector  : http://127.0.0.1:8090");
   console.log("[unified] dualcom images  : http://127.0.0.1:8091/api/v1/images");
   console.log("[unified] dualcom videos  : http://127.0.0.1:8092/api/v1/videos");
+  console.log("[unified] mesh-collector  : http://127.0.0.1:8093/api/mesh/status");
   console.log("[unified] unified frontend : https://127.0.0.1:5174/");
   console.log("[unified]   └── mqtt      : https://127.0.0.1:5174/mqtt");
   console.log("[unified]   └── dualcom   : https://127.0.0.1:5174/dualcom");
+  console.log("[unified]   └── mesh      : https://127.0.0.1:5174/mesh (宽带链路监测)");
   console.log("[unified] CA setup page   : http://127.0.0.1:5199/ (for HTTPS cert install)");
   if (lanIps.length > 0) {
     for (const ip of lanIps) {
@@ -550,6 +562,53 @@ function startCAService() {
 
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
+
+// ---------- 启动前端口预检 ----------
+// 已有平台实例在运行时直接明确提示退出，避免重复启动导致端口冲突、级联停机
+// 或 vite 静默换端口（5174→5175）造成"两套平台并存"的混乱
+const PLATFORM_PORTS = [
+  [5174, "统一前端 (vite)"],
+  [5199, "CA 证书分发"],
+  [8093, "宽带链路监测采集 (mesh-collector)"],
+  [8080, "宽带 API"],
+  [8081, "窄带 API"],
+  [8090, "MQTT 收集器"],
+  [8091, "dualcom 图片服务"],
+  [8092, "dualcom 视频服务"],
+  [8082, "ZLMediaKit 流媒体"],
+  [1883, "NanoMQ MQTT"],
+  [8085, "NanoMQ HTTP API"]
+];
+
+async function checkPortsInUse() {
+  const busy = [];
+  for (const [port, name] of PLATFORM_PORTS) {
+    const used = await new Promise((resolve) => {
+      const sock = net.connect({ host: "127.0.0.1", port }, () => {
+        sock.destroy();
+        resolve(true);
+      });
+      sock.on("error", () => {
+        sock.destroy();
+        resolve(false);
+      });
+    });
+    if (used) busy.push(`${name} (:${port})`);
+  }
+  return busy;
+}
+
+const portsInUse = await checkPortsInUse();
+if (portsInUse.length > 0) {
+  console.error("[unified] 启动前检查：以下平台端口已被占用，可能有平台实例已在运行：");
+  for (const item of portsInUse) console.error(`[unified]   - ${item}`);
+  console.error("[unified] 请先停止旧实例再启动：");
+  console.error("[unified]   方式1：在旧实例的启动终端按 Ctrl+C（优雅停止全部服务，推荐）");
+  console.error("[unified]   方式2：Windows 执行  netstat -ano | findstr :<端口> 找到 PID 后  taskkill /F /PID <pid>");
+  console.error("[unified]          Linux 执行  fuser -k <端口>/tcp");
+  console.error("[unified] 若确认占用方不是本平台（如单独开发的 dev server），请先停止它再启动。");
+  process.exit(1);
+}
 
 ensureSslCert();
 printBanner();
