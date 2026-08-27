@@ -551,6 +551,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue';
+import { ElMessageBox } from 'element-plus';
 import * as echarts from 'echarts';
 
 const MAX_EVENTS = 120;
@@ -2913,7 +2914,17 @@ async function confirmCsvExport() {
 }
 
 async function clearHistory() {
-  if (!confirm('确定要清空所有缓存数据吗？')) return;
+  // 2026-04 排查「Edge 无法最小化/任务栏橙闪」：原生 confirm 在窗口最小化时会触发
+  // 窗口恢复 + 任务栏闪烁，统一替换为页面内 ElMessageBox（不产生窗口级行为）
+  try {
+    await ElMessageBox.confirm('确定要清空所有缓存数据吗？', '清空缓存', {
+      type: 'warning',
+      confirmButtonText: '清空',
+      cancelButtonText: '取消',
+    });
+  } catch {
+    return; // 用户取消
+  }
 
   try {
     const res = await fetch('/api/narrowband/clear-history', {
@@ -3376,10 +3387,17 @@ async function onNodeChange() {
 }
 
 const resizeHandler = () => {
-  chartTemp?.resize();
-  chartHumi?.resize();
-  chartLight?.resize();
-  chartTopology?.resize();
+  // 2026-04：最小化时视口尺寸归零，ECharts resize 会抛异常（Cannot read properties of null），
+  // 隐藏/零尺寸时跳过并兜底，避免页面在最小化瞬间进入异常循环
+  if (document.hidden) return;
+  try {
+    chartTemp?.resize();
+    chartHumi?.resize();
+    chartLight?.resize();
+    chartTopology?.resize();
+  } catch {
+    /* ECharts 零尺寸/异常状态保护 */
+  }
 };
 
 async function applyTrendLayoutChange() {
@@ -3566,6 +3584,23 @@ watch([sensorDetailData, commandRows], () => {
   evaluateNodeConfigPendingExpectations();
 });
 
+// 2026-04 排查「Edge 无法最小化/任务栏橙闪」：页面隐藏（最小化）时暂停全部数据轮询，
+// 消除「最小化时刻 × 轮询/渲染活动」的竞态；恢复可见时立即刷新并恢复轮询。
+// 注意：必须定义在模块作用域（onMounted/onUnmounted 都要引用，闭包内定义会 ReferenceError）
+const onVisibilityChange = () => {
+  if (document.hidden) {
+    if (metricsInterval) { clearInterval(metricsInterval); metricsInterval = null; }
+    if (healthInterval) { clearInterval(healthInterval); healthInterval = null; }
+    if (commandHistoryInterval) { clearInterval(commandHistoryInterval); commandHistoryInterval = null; }
+    if (cameraStatusInterval) { clearInterval(cameraStatusInterval); cameraStatusInterval = null; }
+  } else {
+    if (!metricsInterval) { refreshMetrics(); metricsInterval = setInterval(refreshMetrics, 2000); }
+    if (!healthInterval) { refreshHealthDetail(); healthInterval = setInterval(refreshHealthDetail, 2500); }
+    if (!commandHistoryInterval) { fetchCommandHistory(); commandHistoryInterval = setInterval(fetchCommandHistory, 2500); }
+    if (!cameraStatusInterval) { refreshCameraStatus(); cameraStatusInterval = setInterval(refreshCameraStatus, 3000); }
+  }
+};
+
 onMounted(async () => {
   tickClock();
   clockInterval = setInterval(tickClock, 1000);
@@ -3589,6 +3624,7 @@ onMounted(async () => {
   cameraStatusInterval = setInterval(refreshCameraStatus, 3000);
 
   window.addEventListener('resize', resizeHandler);
+  document.addEventListener('visibilitychange', onVisibilityChange);
 });
 
 onUnmounted(() => {
@@ -3606,6 +3642,7 @@ onUnmounted(() => {
   if (chartLight) chartLight.dispose();
   if (chartTopology) chartTopology.dispose();
   window.removeEventListener('resize', resizeHandler);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
 });
 </script>
 

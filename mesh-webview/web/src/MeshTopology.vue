@@ -525,10 +525,9 @@ onMounted(() => {
   el.addEventListener("mousemove", onDomMouseMove);
   el.addEventListener("mouseleave", onDomMouseLeave);
   el.addEventListener("click", onDomClick);
-  window.addEventListener("resize", () => {
-    chart?.resize();
-    if (snap.value) renderChart(snap.value);
-  });
+  // 2026-04 修复：改用具名函数 onWindowResize（隐藏/零尺寸时跳过 ECharts resize），
+  // 且 onBeforeUnmount 能正确移除（原匿名监听器永远无法移除，卸载后仍触发）
+  window.addEventListener("resize", onWindowResize);
   document.addEventListener("visibilitychange", onVisibilityChange);
   meshClient.onSnapshot((s) => applySnapshot(s));
   // 首屏快速加载（不等 WS 握手）
@@ -541,6 +540,17 @@ onMounted(() => {
   meshClient.connect();
 });
 
+function onWindowResize() {
+  if (document.hidden) return; // 最小化/隐藏时视口为 0，跳过
+  const el = chartRef.value;
+  if (!el || el.clientWidth === 0 || el.clientHeight === 0) return; // 容器无尺寸时跳过
+  try {
+    chart?.resize();
+  } catch {
+    /* ECharts 零尺寸/异常状态保护 */
+  }
+  if (snap.value) renderChart(snap.value);
+}
 onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", onVisibilityChange);
   meshClient.dispose();
@@ -548,7 +558,7 @@ onBeforeUnmount(() => {
   el?.removeEventListener("mousemove", onDomMouseMove);
   el?.removeEventListener("mouseleave", onDomMouseLeave);
   el?.removeEventListener("click", onDomClick);
-  window.removeEventListener("resize", () => chart?.resize());
+  window.removeEventListener("resize", onWindowResize);
   delete window.__meshChart;
   chart?.dispose();
   chart = null;

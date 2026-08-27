@@ -960,12 +960,19 @@ async function fetchPrometheusMetrics() {
 }
 
 // 窗口大小变化时重绘图表
+// 2026-04：最小化时视口尺寸归零，ECharts resize 会抛异常（Cannot read properties of null），
+// 隐藏/零尺寸时跳过并兜底，避免页面在最小化瞬间进入异常循环
 function handleResize() {
-  messageChart?.resize()
-  statsChart?.resize()
-  connectionChart?.resize()
-  topicSubChart?.resize()
-  connectionTrendChart?.resize()
+  if (document.hidden) return
+  try {
+    messageChart?.resize()
+    statsChart?.resize()
+    connectionChart?.resize()
+    topicSubChart?.resize()
+    connectionTrendChart?.resize()
+  } catch {
+    /* ECharts 零尺寸/异常状态保护 */
+  }
 }
 
 // 处理设备状态图表刷新间隔变化
@@ -1253,6 +1260,36 @@ function formatDisconnectedTime(timestamp) {
   return date.toLocaleString('zh-CN')
 }
 
+// 定时获取指标 (每5秒更新；提取为具名函数，供定时器与可见性恢复复用)
+async function metricsTick() {
+  await Promise.all([
+    fetchPrometheusMetrics()
+  ])
+  // 定期刷新统计图表数据（从后端加载）
+  const now = Date.now()
+  const start = now - statsTimeRange.value
+  await loadStatsHistory(start, now)
+  updateChartsByTimeRange()
+  // 定期刷新客户端列表
+  await refreshClientsSilent(false)
+  // 定期刷新订阅列表
+  await refreshSubscriptionsSilent(false)
+  // 定期刷新主题列表
+  await fetchTopics(false)
+}
+
+// 2026-04 排查「Edge 无法最小化/任务栏橙闪」：页面隐藏（最小化）时暂停数据轮询，
+// 消除「最小化时刻 × 轮询/渲染活动」的竞态；恢复可见时立即刷新并恢复轮询。
+function onVisibilityChange() {
+  if (document.hidden) {
+    if (deviceChartTimer) { clearInterval(deviceChartTimer); deviceChartTimer = null }
+    if (metricsTimer) { clearInterval(metricsTimer); metricsTimer = null }
+  } else {
+    if (!deviceChartTimer) deviceChartTimer = setInterval(updateDeviceCharts, deviceRefreshInterval.value)
+    if (!metricsTimer) { metricsTick(); metricsTimer = setInterval(metricsTick, 5000) }
+  }
+}
+
 // 生命周期
 onMounted(async () => {
   // 初始化图表
@@ -1280,28 +1317,14 @@ onMounted(async () => {
   deviceChartTimer = setInterval(updateDeviceCharts, deviceRefreshInterval.value)
 
   // 定时获取指标 (每5秒更新)
-  metricsTimer = setInterval(async () => {
-    await Promise.all([
-      fetchPrometheusMetrics()
-    ])
-    // 定期刷新统计图表数据（从后端加载）
-    const now = Date.now()
-    const start = now - statsTimeRange.value
-    await loadStatsHistory(start, now)
-    updateChartsByTimeRange()
-    // 定期刷新客户端列表
-    await refreshClientsSilent(false)
-    // 定期刷新订阅列表
-    await refreshSubscriptionsSilent(false)
-    // 定期刷新主题列表
-    await fetchTopics(false)
-  }, 5000)
+  metricsTimer = setInterval(metricsTick, 5000)
   // 每秒更新时间
   updateTime()
   timeInterval = setInterval(updateTime, 1000)
 
   // 窗口大小变化
   window.addEventListener('resize', handleResize)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onUnmounted(() => {
@@ -1312,6 +1335,7 @@ onUnmounted(() => {
 
   // 移除事件监听
   window.removeEventListener('resize', handleResize)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 
   // 销毁图表
   messageChart?.dispose()
