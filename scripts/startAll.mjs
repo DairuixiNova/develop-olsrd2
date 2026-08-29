@@ -58,6 +58,24 @@ const unifiedWebCwd = resolveExistingPath([
   path.join(workspaceRoot, "unified-web")
 ]);
 
+// 生产/嵌入式模式判定（优先级从高到低）：
+//   1. 显式 UNIFIED_SERVE=preview → 生产模式
+//   2. 显式 UNIFIED_SERVE=dev     → 开发模式（显式覆盖标记文件）
+//   3. 未设置：项目根存在 .prod-mode 标记（deploy_arm.sh 部署时在板上创建）→ 生产模式
+//   4. 否则 → 开发模式
+// 生产模式下统一前端跑 `vite preview`（静态产物 + 代理），不跑 dev server，
+// 无源码转换/监听/依赖预构建，板上启动仅需秒级。详见 README。
+const PROD_MODE_MARKER = path.join(workspaceRoot, ".prod-mode");
+const isPreviewMode =
+  process.env.UNIFIED_SERVE === "preview" ||
+  (process.env.UNIFIED_SERVE !== "dev" && existsSync(PROD_MODE_MARKER));
+
+// 窄带生产模式走编译产物 `node dist/server.js`（避免板上 tsx watch）；
+// dist 不存在时回退 dev:integrated 并告警，保证开发机/未构建环境仍可启动
+const narrowbandScript = isPreviewMode
+  ? (existsSync(path.join(narrowbandServerCwd, "dist", "server.js")) ? "start" : "dev:integrated")
+  : "dev:integrated";
+
 // ZLMediaKit 路径
 function getZlMediaKitPath() {
   const isWin = process.platform === "win32";
@@ -114,7 +132,11 @@ const services = [
   {
     key: "narrowband-server",
     cwd: narrowbandServerCwd,
-    script: "dev:integrated"
+    script: narrowbandScript,
+    // 窄带生产模式走编译产物（node dist/server.js），其默认端口是 8080，
+    // 必须显式注入 HTTP_PORT=8081（dev:integrated 内部同样默认 8081），
+    // 否则会与宽带 API 抢 8080（Windows 下 SO_REUSEADDR 可让两者都"绑定成功"）
+    env: { HTTP_PORT: "8081" }
   },
   {
     key: "nanomq",
@@ -124,7 +146,8 @@ const services = [
   {
     key: "dualcom-server",
     cwd: dualcomWebCwd,
-    script: "dev"
+    // 生产模式用 start（node 直跑，无 nodemon 监听）；开发模式保留 dev（nodemon 热重启）
+    script: isPreviewMode ? "start" : "dev"
   },
   {
     key: "mesh-collector",
@@ -134,7 +157,7 @@ const services = [
   {
     key: "unified-web",
     cwd: unifiedWebCwd,
-    script: "dev"
+    script: isPreviewMode ? "preview" : "dev"
   }
 ];
 
@@ -184,7 +207,7 @@ function formatLine(key, line) {
   return `[${key}] ${line}`;
 }
 
-function runNpmScript(cwd, scriptName, key) {
+function runNpmScript(cwd, scriptName, key, extraEnv = {}) {
   const isWin = process.platform === "win32";
   const command = isWin ? (process.env.ComSpec || "cmd.exe") : "npm";
   const args = isWin ? ["/c", "npm.cmd", "run", scriptName] : ["run", scriptName];
@@ -192,7 +215,7 @@ function runNpmScript(cwd, scriptName, key) {
   const child = spawn(command, args, {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
-    env: process.env,
+    env: { ...process.env, ...extraEnv },
     shell: false,
     // 独立进程组：shutdown 时可按组级联清理（仅发 SIGTERM 给 npm 会导致其
     // 子进程如 nodemon/tsx 变孤儿残留）
@@ -384,6 +407,16 @@ function printBanner() {
   if (mode) {
     console.log(`[unified] log filter mode: ${mode} (showing: ${allowedLogKeys.join(', ')})`);
   }
+  if (isPreviewMode) {
+    const modeSource = process.env.UNIFIED_SERVE === "preview"
+      ? "环境变量 UNIFIED_SERVE=preview 指定"
+      : "检测到 .prod-mode 标记文件（deploy_arm.sh 部署时创建）";
+    console.log(`[unified] 生产模式（${modeSource}）：统一前端以 vite preview 运行（静态产物，需先构建 unified-webview/dist）`);
+    console.log("[unified] 如需临时切回开发模式（含 HMR）: UNIFIED_SERVE=dev npm start");
+    if (!existsSync(path.join(narrowbandServerCwd, "dist", "server.js"))) {
+      console.warn("[unified] 警告: narrowband-webview/dist/server.js 不存在，窄带回退 dev:integrated (tsx watch) 运行");
+    }
+  }
   console.log();
 }
 
@@ -549,21 +582,23 @@ const PLATFORM_PORTS = [
 ];
 
 async function checkPortsInUse() {
-  const busy = [];
-  for (const [port, name] of PLATFORM_PORTS) {
-    const used = await new Promise((resolve) => {
-      const sock = net.connect({ host: "127.0.0.1", port }, () => {
-        sock.destroy();
-        resolve(true);
+  // 并行探测全部端口（loopback 上拒绝极快，串行反而增加无谓延迟）
+  const results = await Promise.all(
+    PLATFORM_PORTS.map(async ([port, name]) => {
+      const used = await new Promise((resolve) => {
+        const sock = net.connect({ host: "127.0.0.1", port }, () => {
+          sock.destroy();
+          resolve(true);
+        });
+        sock.on("error", () => {
+          sock.destroy();
+          resolve(false);
+        });
       });
-      sock.on("error", () => {
-        sock.destroy();
-        resolve(false);
-      });
-    });
-    if (used) busy.push(`${name} (:${port})`);
-  }
-  return busy;
+      return used ? `${name} (:${port})` : null;
+    })
+  );
+  return results.filter(Boolean);
 }
 
 const portsInUse = await checkPortsInUse();
@@ -589,8 +624,10 @@ if (zlmChild) children.push(zlmChild);
 const nanomqChild = startNanoMQ();
 if (nanomqChild) children.push(nanomqChild);
 
-// Wait for services to start before launching other services
-await new Promise(resolve => setTimeout(resolve, 3000));
+// 等待 ZLMediaKit(8082)/NanoMQ(1883) 就绪后再拉起其余服务：
+// 并行探测（各自 5s 上限）替代固定 3s 等待——ZLM 启动快的机器更早拉起服务，
+// 嵌入式板上 ZLM 慢时也能等到真正就绪而非盲目等待
+await Promise.all([waitForPort(8082, 5000), waitForPort(1883, 5000)]);
 
 for (const service of services) {
   if (!existsSync(service.cwd)) {
@@ -600,7 +637,7 @@ for (const service of services) {
   }
 
   console.log(formatLine(service.key, `starting npm run ${service.script} in ${service.cwd}`));
-  const child = runNpmScript(service.cwd, service.script, service.key);
+  const child = runNpmScript(service.cwd, service.script, service.key, service.env);
   children.push(child);
 }
 

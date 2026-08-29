@@ -8,7 +8,8 @@
     "dev": "vite",
     "dev:phase4": "node tools/runPhase4Dev.mjs",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "dev:prod": "vite build && vite preview"
   },
   "dependencies": {
     "axios": "^1.6.0",

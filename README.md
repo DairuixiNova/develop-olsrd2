@@ -139,6 +139,17 @@ npm start mesh   # 宽带链路监测 + 统一前端（只显示 mesh 相关日�
 > 本机无 olsrd2 时页面显示"数据源不可用"。
 ```
 
+**生产/嵌入式模式（板上默认）**：`deploy_arm.sh` 部署时会在板上创建 `.prod-mode` 标记，此后板上 `npm start` 默认即以生产模式启动——统一前端跑 `vite preview` 静态产物（不启动 dev server），前端秒级启动：
+
+```bash
+npm start                                  # 板上默认生产模式（.prod-mode 标记自动生效）
+UNIFIED_SERVE=dev npm start                # 临时切回开发模式（dev server，含 HMR）
+```
+
+- 生产模式需要 `unified-webview/dist`（`deploy_arm.sh` 部署时会自动构建并随包传输；本地手动构建：`cd unified-webview && npm run build`）
+- 该模式下无 HMR/源码转换/文件监听，窄带与 dualcom 均以 `node` 直跑（无 nodemon/tsx watch），适合资源受限设备
+- 开发机没有 `.prod-mode` 标记，`npm start` 行为不变（dev server，含 HMR）；开发机模拟生产模式可用 `UNIFIED_SERVE=preview npm start`
+
 启动后访问：**`https://127.0.0.1:5174`**（本机）或 **`https://<局域网IP>:5174`**（局域网设备）
 
 首次启动会自动生成 HTTPS 证书（基于 mkcert，二进制随仓库提供于 `scripts/tools/mkcert/`，缺失时可从 https://github.com/FiloSottile/mkcert 下载），证书存储在 `ssl/` 目录（`cert.pem` / `key.pem` / `ca.pem`）。
@@ -314,6 +325,13 @@ npm run build        # 生产构建
 - **依赖安全**：提交前运行 `npm audit`（当前为 0 漏洞；默认腾讯云源支持 audit，无需切官方源）。升级依赖用 `npm install <包名>` 后连同 lockfile 一起提交；禁止在换设备/CI 时用 `npm install` 全量重解析。
 - **Linux 部署注意**：仓库内置 ZLMediaKit 与 mkcert 的 Linux/Windows 二进制，但 **NanoMQ 仅内置 Windows 版**——Linux 上首次运行前必须执行 `bash scripts/install_nanomq_linux.sh`（自动下载解包对应架构的 NanoMQ 0.20.8，依赖 `curl` 与 `dpkg-deb`）。新机器可先运行 `bash scripts/setup/setup-node.sh` 自动装好 node/npm 再继续。
 - **ARM 板部署（`deploy_arm.sh`）**：会自动安装 **Node.js 最新 LTS（24.x）** 与 **npm 最新版（12.x）**（NodeSource 源安装 Node 后执行 `npm install -g npm@latest` 升级，与根 `engines` 要求一致）；若目标机已就绪（node >= 24 且 npm >= 12）则跳过安装。64 位 Debian/Ubuntu 类系统（x64/arm64）也可在板上直接执行 `bash scripts/setup/setup-node.sh --system` 完成同样的系统级安装。**注意 32 位 ARM 板（armv7l，如 RV1106）：Node.js 24 官方已不再发布 32 位二进制，且 buildroot 系统无 apt，无法用本脚本安装**——需在 SDK 中自行构建 Node 或预置到 `/opt/node`（`deploy_arm.sh` 会优先使用 `/opt/node/bin/node`）。部署时的 `npm ci` 同样受项目 `.npmrc` 默认镜像源加速。
+
+### 启动性能与 Vite 优化
+
+- **后端等待不再阻塞前端启动**：统一前端的 Vite 配置在 `configureServer` 中以 post-hook 形式探测后端就绪。现在 5174 在 Vite 自身就绪后立即开放，各页面已有的"后端不可达"横幅/自动重试会自动过渡到正常状态。
+- **依赖预构建清单化**：`optimizeDeps.include` 显式声明 vue/element-plus/echarts 等常用依赖，冷启动（如 `npm ci` 后首次运行）的预构建时长确定、可预期，避免波动；缓存位于 `unified-webview/node_modules/.vite`。
+- **strictPort**：5174 被占用时 Vite 直接报错退出，不再静默换端口。
+- **嵌入式板默认生产模式**：`deploy_arm.sh` 部署后板上 `npm start` 即生产模式（`.prod-mode` 标记自动生效，见「快速开始」），板上不要跑 dev server——dev 模式的源码转换/依赖预构建/文件监听在 ARM 上开销极大；临时调试用 `UNIFIED_SERVE=dev npm start` 切回。
 
 ### 架构约定
 
