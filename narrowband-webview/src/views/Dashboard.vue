@@ -132,6 +132,36 @@
         </ul>
       </div>
 
+      <!-- 手持终端面板 -->
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="card-title">手持终端</h2>
+          <span class="muted">在线:{{ Array.from(handhelds.values()).filter(h => h.online).length }}/{{ handhelds.size }}</span>
+        </div>
+        <div class="table-wrap" style="max-height:240px;">
+          <table>
+            <thead>
+              <tr><th>地址</th><th>状态</th><th>最后消息</th><th>送达</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="[key, hh] in Array.from(handhelds.entries()).sort((a, b) => b[1].lastSeen - a[1].lastSeen)" :key="key">
+                <td>{{ hh.displayAddr }}<span class="muted" style="font-size:0.75rem;margin-left:4px;">({{ hh.addr }})</span></td>
+                <td><span class="status-badge" :class="hh.online ? 'status-online' : 'status-offline'">{{ hh.online ? '在线' : '离线' }}</span></td>
+                <td style="max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ hh.lastMsg || '-' }}</td>
+                <td>{{ hh.delivered.size > 0 ? hh.delivered.size + '条' : '-' }}</td>
+              </tr>
+              <tr v-if="handhelds.size === 0">
+                <td colspan="4" style="text-align:center;color:#8b8fa3;">等待手持终端上线...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="handhelds.size > 0" style="padding:8px 12px;border-top:1px solid #2a2d3a;display:flex;gap:6px;">
+          <input v-model="chatReplyText" class="input" placeholder="回复消息..." style="flex:1;" @keyup.enter="sendChatReply(Array.from(handhelds.values()).find(h => h.online)?.displayAddr || '')" />
+          <button class="btn" @click="sendChatReply(Array.from(handhelds.values()).find(h => h.online)?.displayAddr || '')">发送</button>
+        </div>
+      </div>
+
       <!-- 网络拓扑面板 -->
       <div class="panel">
         <div class="panel-head">
@@ -223,6 +253,28 @@ const topologyState = ref({
   nodes: [] as Array<{ id: string; valid: number; lastSeen?: number }>,
   links: [] as Array<{ source: string; target: string; cost: number; valid: number }>
 });
+
+// Handheld terminal tracking (Map for O(1) lookup by addr)
+const handhelds = ref<Map<string, {
+  addr: string;
+  displayAddr: string;
+  mod: string;
+  online: boolean;
+  lastSeen: number;
+  lastMsg?: string;
+  delivered: Set<number>;
+}>>(new Map());
+const chatReplyText = ref('');
+
+/** Convert Rime addr "128.48" (decimal) → short hex addr "80" for chat API */
+function toHandheldShortAddr(dest: string): string {
+  const parts = dest.split('.');
+  if (parts.length === 2) {
+    const u0 = parseInt(parts[0], 10);
+    if (!isNaN(u0)) return u0.toString(16).toUpperCase().padStart(2, '0');
+  }
+  return dest;
+}
 
 const recentEvents = computed(() => {
   return state.value.events.slice().reverse().slice(0, 40);
@@ -594,7 +646,7 @@ async function loadTopology() {
     const data = await res.json();
     if (data && data.nodes && data.nodes.length > 0) {
       handleTopologySnapshot(data);
-      //20260618新增：使用后端持久化的版本号，解决刷新后版本计数器回退问题
+      handleTopologyNodeTypeFromSnapshot(data);
       if (typeof data.version === 'number' && data.version > topologyState.value.version) {
         topologyState.value.version = data.version;
       }
@@ -602,6 +654,115 @@ async function loadTopology() {
   } catch {
     // ignore init errors; topology will be restored via WS or next MQTT snapshot
   }
+}
+
+/** Load handheld terminal list from persistent cache (page refresh recovery) */
+async function fetchHandhelds() {
+  try {
+    const res = await fetch(`${apiBase.narrowband}/handhelds`);
+    if (!res.ok) return;
+    const data = await res.json() as { ok: boolean; handhelds: Array<Record<string, unknown>> };
+    if (!data.ok || !Array.isArray(data.handhelds)) return;
+    const now = Date.now();
+    for (const h of data.handhelds) {
+      const addr = String(h.addr ?? '').trim();
+      if (!addr) continue;
+      if (!handhelds.value.has(addr)) {
+        handhelds.value.set(addr, {
+          addr, displayAddr: toHandheldShortAddr(addr),
+          mod: String(h.mod ?? ''), online: false,
+          lastSeen: typeof h.lastSeen === 'number' ? h.lastSeen : now,
+          delivered: new Set()
+        });
+      }
+    }
+    if (data.handhelds.length > 0) handhelds.value = new Map(handhelds.value);
+  } catch { /* silent */ }
+}
+
+/** Track handheld from topology delta when node_type == 3 */
+function handleTopologyNodeType(delta: Record<string, unknown>) {
+  const nodeType = typeof delta.node_type === 'number' ? delta.node_type : undefined;
+  if (nodeType !== 3) return;
+  const dest = String(delta.dest ?? '').trim();
+  if (!dest) return;
+  const existing = handhelds.value.get(dest);
+  const now = Date.now();
+  if (delta.op === 'add' || delta.op === 'update') {
+    if (existing) { existing.online = true; existing.lastSeen = now; }
+    else {
+      handhelds.value.set(dest, {
+        addr: dest, displayAddr: toHandheldShortAddr(dest),
+        mod: '', online: true, lastSeen: now, delivered: new Set()
+      });
+    }
+    handhelds.value = new Map(handhelds.value);
+  } else if (delta.op === 'remove') {
+    if (existing) { existing.online = false; existing.lastSeen = now; handhelds.value = new Map(handhelds.value); }
+  }
+}
+
+/** Track nodes from snapshot with node_type == 3 */
+function handleTopologyNodeTypeFromSnapshot(snapshot: Record<string, unknown>) {
+  const nodes = snapshot.nodes as Array<Record<string, unknown>> | undefined;
+  if (!nodes) return;
+  const now = Date.now(); let changed = false;
+  for (const node of nodes) {
+    const nt = typeof node.node_type === 'number' ? node.node_type : undefined;
+    if (nt !== 3) continue;
+    const id = String(node.id ?? '').trim(); if (!id) continue;
+    const existing = handhelds.value.get(id);
+    if (existing) { existing.online = true; existing.lastSeen = now; }
+    else {
+      handhelds.value.set(id, {
+        addr: id, displayAddr: toHandheldShortAddr(id),
+        mod: '', online: true, lastSeen: now, delivered: new Set()
+      });
+    }
+    changed = true;
+  }
+  if (changed) handhelds.value = new Map(handhelds.value);
+}
+
+/** Handle incoming chat message from handheld */
+function handleChatMessage(msg: Record<string, unknown>) {
+  const from = String(msg.from ?? '').trim();
+  const text = String(msg.text ?? '').trim();
+  if (!from || !text) return;
+  const existing = handhelds.value.get(from);
+  if (existing) { existing.lastMsg = text; existing.lastSeen = Date.now(); existing.online = true; }
+  else {
+    handhelds.value.set(from, {
+      addr: from, displayAddr: toHandheldShortAddr(from),
+      mod: '', online: true, lastSeen: Date.now(), lastMsg: text, delivered: new Set()
+    });
+  }
+  handhelds.value = new Map(handhelds.value);
+}
+
+/** Handle chat delivery confirmation */
+function handleChatDelivered(msg: Record<string, unknown>) {
+  const to = String(msg.to ?? '').trim();
+  const seq = typeof msg.seq === 'number' ? msg.seq : -1;
+  if (!to || seq < 0) return;
+  for (const [addr, hh] of handhelds.value.entries()) {
+    if (hh.displayAddr === to || addr === to || hh.addr === to) {
+      hh.delivered.add(seq); handhelds.value = new Map(handhelds.value); break;
+    }
+  }
+}
+
+/** Send chat reply to handheld */
+async function sendChatReply(displayAddr: string) {
+  const text = chatReplyText.value.trim();
+  if (!text) return;
+  try {
+    const res = await fetch(`${apiBase.narrowband}/chat/send`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetAddr: displayAddr, text })
+    });
+    if (res.ok) chatReplyText.value = '';
+  } catch { /* silent */ }
 }
 
 function connectWs() {
@@ -640,12 +801,19 @@ function connectWs() {
         consumeEvent(data.data);
       } else if (data.type === 'snapshot' && data.nodes && data.links) {
         handleTopologySnapshot(data);
-        //20260618新增：WS握手快照携带后端版本号时，使用其覆盖前端计数器
+        handleTopologyNodeTypeFromSnapshot(data);
         if (typeof data.version === 'number' && data.version > topologyState.value.version) {
           topologyState.value.version = data.version;
         }
       } else if (data.type === 'delta') {
         handleTopologyDelta(data);
+        handleTopologyNodeType(data);
+      } else if (data.type === 'chat') {
+        handleChatMessage(data);
+      } else if (data.type === 'chat_delivered') {
+        handleChatDelivered(data);
+      } else if (data.type === 'handheld_online') {
+        handleTopologyNodeType({ node_type: data.nodeType, dest: data.addr, op: 'update' });
       }
       updateCharts();
     } catch {
@@ -939,6 +1107,7 @@ onMounted(async () => {
     await refreshMetrics();
     await refreshHealthDetail();
     connectWs();
+    fetchHandhelds();
     metricsInterval = setInterval(refreshMetrics, 2000);
   }
   if (!healthInterval) {
@@ -963,6 +1132,7 @@ onActivated(() => {
     refreshMetrics();
     refreshHealthDetail();
     connectWs();
+    fetchHandhelds();
     metricsInterval = setInterval(refreshMetrics, 2000);
   }
   if (!healthInterval) {
@@ -1012,4 +1182,7 @@ onUnmounted(() => {
   background: rgba(255, 82, 82, 0.2) !important;
   color: #ff5252 !important;
 }
+.status-online { background: rgba(0, 200, 83, 0.15); color: #00c853; }
+.status-offline { background: rgba(255, 82, 82, 0.15); color: #ff5252; }
+.input { background: #1a1d2e; border: 1px solid #2a2d3a; border-radius: 4px; color: #e0e0e0; padding: 6px 10px; font-size: 0.85rem; }
 </style>
