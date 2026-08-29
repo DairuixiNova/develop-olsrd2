@@ -3,6 +3,7 @@ import { Dashboard as BroadbandDashboard } from "../modules/broadband";
 import { Dashboard as NarrowbandDashboard } from "../modules/narrowband";
 import { MqttDashboard } from "../modules/mqtt";
 import { FieldCollect } from "../modules/dualcom";
+import { MeshTopology } from "../modules/mesh";
 
 const routes = [
   {
@@ -28,6 +29,11 @@ const routes = [
     path: "/dualcom",
     name: "Dualcom",
     component: FieldCollect
+  },
+  {
+    path: "/mesh",
+    name: "MeshTopology",
+    component: MeshTopology
   }
 ];
 

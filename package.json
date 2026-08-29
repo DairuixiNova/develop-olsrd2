@@ -16,7 +16,8 @@
     "mqtt-webview/frontend",
     "mqtt-webview/mqtt-collector",
     "unified-webview",
-    "dualcom-webview"
+    "dualcom-webview",
+    "mesh-webview"
   ],
   "scripts": {
     "start": "node scripts/startAll.mjs",

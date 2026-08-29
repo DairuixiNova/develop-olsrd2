@@ -47,9 +47,15 @@ EXCLUDE_PATTERN=(
     --exclude='node_modules'
     --exclude='.git'
     --exclude='*/log'
-    --exclude='*/dist'
+    # 各子项目独立前端的 dist 均不部署（板上用不到独立 dev 页面）；
+    # unified-webview/dist 是统一前端的生产产物，随包传输（生产模式下板上不再跑 dev server）
+    --exclude='broadband-webview/web/dist'
+    --exclude='mqtt-webview/frontend/dist'
+    --exclude='narrowband-webview/web/dist'
     --exclude='*/dist-srv'
     --exclude='*/.vite'
+    # 生产模式标记由本脚本在目标机上创建，不随包传输（避免本机误创建的标记被传播）
+    --exclude='.prod-mode'
     --exclude='*.log'
     --exclude='*.log.*'
     --exclude='broadband-webview/log'
@@ -78,6 +84,15 @@ echo " 可视化平台部署脚本"
 echo "=========================================="
 echo "目标: ${SSH_USER_HOST:-$SSH_PATH}"
 echo ""
+
+# 每次部署前在本机重新构建统一前端产物，保证随包传输的 dist 与当前源码一致
+# （板上生产模式即由 .prod-mode 标记触发，直接使用 dist，避免板上跑 dev server/冷预构建）
+echo "[*] 在本机构建统一前端产物（保证 dist 与源码一致）..."
+if (cd "$PROJECT_ROOT/unified-webview" && npm run build); then
+    echo "[*] 本机构建完成"
+else
+    echo "[!] 本机构建失败，将改在目标机上构建（需目标机 npm ci 完成后）"
+fi
 
 # 复制文件
 echo "[1/5] 同步文件..."
@@ -154,6 +169,33 @@ else
 fi
 echo "[4/5] 完成"
 
+# 补齐板上构建产物：
+#   unified-webview/dist     —— 统一前端生产产物（本机构建失败/未随包时在板上构建一次）
+#   narrowband-webview/dist  —— 窄带后端编译产物，每次部署都重新构建，保证与源码一致
+#                              （生产模式（.prod-mode）下以 node dist/server.js 运行，
+#                               避免板上 tsx watch 开销）
+echo "[*] 检查/补齐板上构建产物..."
+if [[ -n "$SSH_USER_HOST" ]]; then
+    ssh "$SSH_USER_HOST" "export PATH=/opt/node/bin:\$PATH && cd $SSH_PATH && \
+      if [ ! -f unified-webview/dist/index.html ]; then echo '[+] 板上构建统一前端产物...' && (cd unified-webview && npm run build); fi && \
+      echo '[+] 构建窄带后端产物...' && (cd narrowband-webview && npm run build)"
+else
+    export PATH=/opt/node/bin:$PATH
+    cd "$SSH_PATH"
+    if [ ! -f unified-webview/dist/index.html ]; then echo '[+] 板上构建统一前端产物...' && (cd unified-webview && npm run build); fi
+    echo '[+] 构建窄带后端产物...' && (cd narrowband-webview && npm run build)
+fi
+echo "[*] 构建产物检查完成"
+
+# 创建生产模式标记：此后板上 `npm start` 默认即以生产模式启动（统一前端跑 vite preview 静态产物）
+echo "[*] 创建生产模式标记 (.prod-mode)..."
+if [[ -n "$SSH_USER_HOST" ]]; then
+    ssh "$SSH_USER_HOST" "touch $SSH_PATH/.prod-mode"
+else
+    touch "$SSH_PATH/.prod-mode"
+fi
+echo "[*] 生产模式标记创建完成（板上 npm start 默认生产模式；临时切开发用 UNIFIED_SERVE=dev npm start）"
+
 # 验证 vite 是否正确安装
 echo "[5/5] 验证依赖..."
 if [[ -n "$SSH_USER_HOST" ]]; then
@@ -187,4 +229,8 @@ echo ""
 echo "[+] 部署完成!"
 echo ""
 echo "下一步:"
-echo "  cd $SSH_PATH && export PATH=/opt/node/bin:\$PATH && npm run start"
+echo "  cd $SSH_PATH && export PATH=/opt/node/bin:\$PATH && npm start"
+echo ""
+echo "  板上默认即生产模式（部署已创建 .prod-mode 标记）：统一前端跑 vite preview 静态产物，"
+echo "  窄带/dualcom 均以 node 直跑、无文件监听，前端秒级启动"
+echo "  临时开发调试:  UNIFIED_SERVE=dev npm start   # 切回 dev server（含 HMR）"

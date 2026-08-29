@@ -1,5 +1,5 @@
 import { spawn, execSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { X509Certificate } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -17,7 +17,8 @@ const logFilter = {
   'nb': ['narrowband-server', 'unified-web'],
   'mqtt': ['nanomq', 'unified-web'],
   'dc': ['dualcom-server', 'unified-web'],
-  undefined: ['broadband-server', 'narrowband-server', 'nanomq', 'dualcom-server', 'unified-web']
+  'mesh': ['mesh-collector', 'unified-web'],
+  undefined: ['broadband-server', 'narrowband-server', 'nanomq', 'dualcom-server', 'mesh-collector', 'unified-web']
 };
 const allowedLogKeys = logFilter[mode] ?? logFilter[undefined];
 
@@ -48,10 +49,32 @@ const dualcomWebCwd = resolveExistingPath([
   path.join(workspaceRoot, "dualcom-webview")
 ]);
 
+const meshWebCwd = resolveExistingPath([
+  path.join(workspaceRoot, "mesh-webview")
+]);
+
 const unifiedWebCwd = resolveExistingPath([
   path.join(workspaceRoot, "unified-webview"),
   path.join(workspaceRoot, "unified-web")
 ]);
+
+// 生产/嵌入式模式判定（优先级从高到低）：
+//   1. 显式 UNIFIED_SERVE=preview → 生产模式
+//   2. 显式 UNIFIED_SERVE=dev     → 开发模式（显式覆盖标记文件）
+//   3. 未设置：项目根存在 .prod-mode 标记（deploy_arm.sh 部署时在板上创建）→ 生产模式
+//   4. 否则 → 开发模式
+// 生产模式下统一前端跑 `vite preview`（静态产物 + 代理），不跑 dev server，
+// 无源码转换/监听/依赖预构建，板上启动仅需秒级。详见 README。
+const PROD_MODE_MARKER = path.join(workspaceRoot, ".prod-mode");
+const isPreviewMode =
+  process.env.UNIFIED_SERVE === "preview" ||
+  (process.env.UNIFIED_SERVE !== "dev" && existsSync(PROD_MODE_MARKER));
+
+// 窄带生产模式走编译产物 `node dist/server.js`（避免板上 tsx watch）；
+// dist 不存在时回退 dev:integrated 并告警，保证开发机/未构建环境仍可启动
+const narrowbandScript = isPreviewMode
+  ? (existsSync(path.join(narrowbandServerCwd, "dist", "server.js")) ? "start" : "dev:integrated")
+  : "dev:integrated";
 
 // ZLMediaKit 路径
 function getZlMediaKitPath() {
@@ -169,7 +192,11 @@ const services = [
   {
     key: "narrowband-server",
     cwd: narrowbandServerCwd,
-    script: "dev:integrated"
+    script: narrowbandScript,
+    // 窄带生产模式走编译产物（node dist/server.js），其默认端口是 8080，
+    // 必须显式注入 HTTP_PORT=8081（dev:integrated 内部同样默认 8081），
+    // 否则会与宽带 API 抢 8080（Windows 下 SO_REUSEADDR 可让两者都"绑定成功"）
+    env: { HTTP_PORT: "8081" }
   },
   {
     key: "nanomq",
@@ -179,12 +206,18 @@ const services = [
   {
     key: "dualcom-server",
     cwd: dualcomWebCwd,
-    script: "dev"
+    // 生产模式用 start（node 直跑，无 nodemon 监听）；开发模式保留 dev（nodemon 热重启）
+    script: isPreviewMode ? "start" : "dev"
+  },
+  {
+    key: "mesh-collector",
+    cwd: meshWebCwd,
+    script: "start"
   },
   {
     key: "unified-web",
     cwd: unifiedWebCwd,
-    script: "dev"
+    script: isPreviewMode ? "preview" : "dev"
   }
 ];
 
@@ -234,7 +267,7 @@ function formatLine(key, line) {
   return `[${key}] ${line}`;
 }
 
-function runNpmScript(cwd, scriptName, key) {
+function runNpmScript(cwd, scriptName, key, extraEnv = {}) {
   const isWin = process.platform === "win32";
   const command = isWin ? (process.env.ComSpec || "cmd.exe") : "npm";
   const args = isWin ? ["/c", "npm.cmd", "run", scriptName] : ["run", scriptName];
@@ -242,7 +275,7 @@ function runNpmScript(cwd, scriptName, key) {
   const child = spawn(command, args, {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
-    env: process.env,
+    env: { ...process.env, ...extraEnv },
     shell: false,
     // 独立进程组：shutdown 时可按组级联清理（仅发 SIGTERM 给 npm 会导致其
     // 子进程如 nodemon/tsx 变孤儿残留）
@@ -276,7 +309,7 @@ function runNpmScript(cwd, scriptName, key) {
 }
 
 function killChild(child) {
-  if (!child || child.killed) return;
+  if (!child || child.killed || !child.pid) return; // pid 0 = ZLM/NanoMQ 占位，已单独处理
 
   if (process.platform === "win32") {
     try {
@@ -303,10 +336,6 @@ function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log("\n[unified] stopping all services...");
-
-  // R7：早退兜底——正常路径由启动后 3s 的定时器还原 config.ini；
-  // 若在 3s 内收到 Ctrl+C/级联停机，此处按原始字节补还原，避免 git diff
-  restoreZlmConfig();
 
   // Kill ZLMediaKit
   if (isWin) {
@@ -414,24 +443,12 @@ function generateSsl() {
   }
 }
 
-// ---------- externIP 注入的字节级还原（R7 修复） ----------
-// 修复前：每次启动改写 config.ini，3s 后写回字符串；若启动期间退出（Ctrl+C、
-// 服务目录缺失级联停机等）恢复步骤被跳过，config.ini 残留注入值产生 git diff。
-// 修复：仅内容实际变化时才写；原始内容以 Buffer 保存按字节还原；退出兜底恢复。
-let zlmConfigOrigBuf = null;   // config.ini 原始字节（Buffer）
-let zlmConfigPath = null;
-let zlmConfigRestored = true;  // 无待恢复内容时为 true
-
-function restoreZlmConfig() {
-  if (zlmConfigRestored) return;
-  try {
-    writeFileSync(zlmConfigPath, zlmConfigOrigBuf);
-    zlmConfigRestored = true;
-    console.log('[zlmediakit] config restored');
-  } catch (e) {
-    console.error(`[zlmediakit] config restore failed: ${e.message}`);
-  }
-}
+// ---------- externIP 环境变量注入（R8，替代 R7 的改写+还原） ----------
+// 此前：每次启动改写 config.ini 的 externIP，3s 后按字节还原（R7），启动瞬间
+// 仍会产生瞬时 git diff，且 3s 内被强杀会残留改动。
+// 现在：config.ini 固定为 externIP=$EXTERN_IP（ZLMediaKit 原生支持 "$" 环境变量
+// 扩展，PR #1786），启动时仅通过 spawn env 注入 EXTERN_IP，config.ini 永不改写，
+// 任何时刻（含强杀）都不会产生 git diff。
 
 function printBanner() {
   const lanIps = getLanIps();
@@ -445,9 +462,11 @@ function printBanner() {
   console.log("[unified] mqtt-collector  : http://127.0.0.1:8090");
   console.log("[unified] dualcom images  : http://127.0.0.1:8091/api/v1/images");
   console.log("[unified] dualcom videos  : http://127.0.0.1:8092/api/v1/videos");
+  console.log("[unified] mesh-collector  : http://127.0.0.1:8093/api/mesh/status");
   console.log("[unified] unified frontend : https://127.0.0.1:5174/");
   console.log("[unified]   └── mqtt      : https://127.0.0.1:5174/mqtt");
   console.log("[unified]   └── dualcom   : https://127.0.0.1:5174/dualcom");
+  console.log("[unified]   └── mesh      : https://127.0.0.1:5174/mesh (宽带链路监测)");
   console.log("[unified] CA setup page   : http://127.0.0.1:5199/ (for HTTPS cert install)");
   if (lanIps.length > 0) {
     for (const ip of lanIps) {
@@ -458,6 +477,16 @@ function printBanner() {
   if (mode) {
     console.log(`[unified] log filter mode: ${mode} (showing: ${allowedLogKeys.join(', ')})`);
   }
+  if (isPreviewMode) {
+    const modeSource = process.env.UNIFIED_SERVE === "preview"
+      ? "环境变量 UNIFIED_SERVE=preview 指定"
+      : "检测到 .prod-mode 标记文件（deploy_arm.sh 部署时创建）";
+    console.log(`[unified] 生产模式（${modeSource}）：统一前端以 vite preview 运行（静态产物，需先构建 unified-webview/dist）`);
+    console.log("[unified] 如需临时切回开发模式（含 HMR）: UNIFIED_SERVE=dev npm start");
+    if (!existsSync(path.join(narrowbandServerCwd, "dist", "server.js"))) {
+      console.warn("[unified] 警告: narrowband-webview/dist/server.js 不存在，窄带回退 dev:integrated (tsx watch) 运行");
+    }
+  }
   console.log();
 }
 
@@ -465,25 +494,11 @@ function startZLMediaKit() {
   const zlmPath = getZlMediaKitPath();
   const zlmConfig = getZlMediaKitConfigPath();
 
-  // 动态注入所有 LAN IP 到 externIP，确保各子网设备都能连上 WebRTC
+  // 动态注入所有 LAN IP 到 EXTERN_IP 环境变量（config.ini 中 externIP=$EXTERN_IP，
+  // ZLMediaKit 启动/会话时按环境变量扩展），确保各子网设备都能连上 WebRTC。
+  // 不再改写 config.ini：启动全程（含强杀/异常退出）都不会产生 git diff。
   const allIps = ['127.0.0.1', ...getLanIps()];
-  if (existsSync(zlmConfig)) {
-    const origBuf = readFileSync(zlmConfig);   // Buffer：保留原始字节（含末尾空行等）
-    const origStr = origBuf.toString('utf8');
-    const updated = origStr.replace(
-      /^externIP=.*$/m,
-      `externIP=${allIps.join(',')}`
-    );
-    if (updated !== origStr) {
-      zlmConfigOrigBuf = origBuf;
-      zlmConfigPath = zlmConfig;
-      zlmConfigRestored = false;
-      writeFileSync(zlmConfig, updated, 'utf8');
-      console.log(`[zlmediakit] externIP = ${allIps.join(',')}（3s 后按原始字节还原）`);
-    } else {
-      console.log(`[zlmediakit] externIP 已含全部 LAN IP，无需改动 config.ini`);
-    }
-  }
+  const zlmEnv = { ...process.env, EXTERN_IP: allIps.join(',') };
 
   if (!existsSync(zlmPath)) {
     console.error(`[zlmediakit] MediaServer not found at: ${zlmPath}`);
@@ -497,13 +512,15 @@ function startZLMediaKit() {
 
   console.log(`[zlmediakit] Starting ZLMediaKit from: ${zlmPath}`);
   console.log(`[zlmediakit] Using config: ${zlmConfig}`);
+  console.log(`[zlmediakit] EXTERN_IP = ${allIps.join(',')}（经环境变量注入，不改写 config.ini）`);
 
   if (isWin) {
     // Windows: Spawn directly with windowsHide (no VBS needed)
     const child = spawn(zlmPath, ["-c", zlmConfig], {
       detached: true,
       stdio: "ignore",
-      windowsHide: true
+      windowsHide: true,
+      env: zlmEnv
     });
     zlmPid = child.pid;
     child.unref();
@@ -513,7 +530,8 @@ function startZLMediaKit() {
     const child = spawn(zlmPath, ["-c", zlmConfig], {
       detached: true,
       stdio: "ignore",
-      shell: false
+      shell: false,
+      env: zlmEnv
     });
     zlmPid = child.pid;
     child.unref();
@@ -526,11 +544,6 @@ function startZLMediaKit() {
       ? "[zlmediakit] ✓ 已确认监听 :8082 (http/rtsp/rtmp)"
       : "[zlmediakit] ✗ 警告：:8082 无响应，MediaServer 可能未正常启动");
   });
-
-  // 3 秒后恢复原始配置，ZLMediaKit 已读取并缓存了 externIP（字节级还原）
-  if (!zlmConfigRestored) {
-    setTimeout(restoreZlmConfig, 3000);
-  }
 
   return { pid: 0 }; // dummy for children array
 }
@@ -621,6 +634,55 @@ function startCAService() {
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
 
+// ---------- 启动前端口预检 ----------
+// 已有平台实例在运行时直接明确提示退出，避免重复启动导致端口冲突、级联停机
+// 或 vite 静默换端口（5174→5175）造成"两套平台并存"的混乱
+const PLATFORM_PORTS = [
+  [5174, "统一前端 (vite)"],
+  [5199, "CA 证书分发"],
+  [8093, "宽带链路监测采集 (mesh-collector)"],
+  [8080, "宽带 API"],
+  [8081, "窄带 API"],
+  [8090, "MQTT 收集器"],
+  [8091, "dualcom 图片服务"],
+  [8092, "dualcom 视频服务"],
+  [8082, "ZLMediaKit 流媒体"],
+  [1883, "NanoMQ MQTT"],
+  [8085, "NanoMQ HTTP API"]
+];
+
+async function checkPortsInUse() {
+  // 并行探测全部端口（loopback 上拒绝极快，串行反而增加无谓延迟）
+  const results = await Promise.all(
+    PLATFORM_PORTS.map(async ([port, name]) => {
+      const used = await new Promise((resolve) => {
+        const sock = net.connect({ host: "127.0.0.1", port }, () => {
+          sock.destroy();
+          resolve(true);
+        });
+        sock.on("error", () => {
+          sock.destroy();
+          resolve(false);
+        });
+      });
+      return used ? `${name} (:${port})` : null;
+    })
+  );
+  return results.filter(Boolean);
+}
+
+const portsInUse = await checkPortsInUse();
+if (portsInUse.length > 0) {
+  console.error("[unified] 启动前检查：以下平台端口已被占用，可能有平台实例已在运行：");
+  for (const item of portsInUse) console.error(`[unified]   - ${item}`);
+  console.error("[unified] 请先停止旧实例再启动：");
+  console.error("[unified]   方式1：在旧实例的启动终端按 Ctrl+C（优雅停止全部服务，推荐）");
+  console.error("[unified]   方式2：Windows 执行  netstat -ano | findstr :<端口> 找到 PID 后  taskkill /F /PID <pid>");
+  console.error("[unified]          Linux 执行  fuser -k <端口>/tcp");
+  console.error("[unified] 若确认占用方不是本平台（如单独开发的 dev server），请先停止它再启动。");
+  process.exit(1);
+}
+
 ensureSslCert();
 printBanner();
 
@@ -635,8 +697,10 @@ if (zlmChild) children.push(zlmChild);
 const nanomqChild = startNanoMQ();
 if (nanomqChild) children.push(nanomqChild);
 
-// Wait for services to start before launching other services
-await new Promise(resolve => setTimeout(resolve, 3000));
+// 等待 ZLMediaKit(8082)/NanoMQ(1883) 就绪后再拉起其余服务：
+// 并行探测（各自 5s 上限）替代固定 3s 等待——ZLM 启动快的机器更早拉起服务，
+// 嵌入式板上 ZLM 慢时也能等到真正就绪而非盲目等待
+await Promise.all([waitForPort(8082, 5000), waitForPort(1883, 5000)]);
 
 for (const service of services) {
   if (!existsSync(service.cwd)) {
@@ -651,7 +715,7 @@ for (const service of services) {
   }
 
   console.log(formatLine(service.key, `starting npm run ${service.script} in ${service.cwd}`));
-  const child = runNpmScript(service.cwd, service.script, service.key);
+  const child = runNpmScript(service.cwd, service.script, service.key, service.env);
   children.push(child);
 }
 

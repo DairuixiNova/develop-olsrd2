@@ -129,12 +129,23 @@ watch(() => props.modelValue, (v) => {
   }
 });
 
+// 2026-04 排查「Edge 无法最小化/任务栏橙闪」：窗口最小化（页面隐藏）时若仍处于
+// HTML5 全屏，Edge/Windows 会拒绝保持最小化并自动恢复窗口 + 任务栏橙闪。
+// 页面一隐藏即主动退出全屏，保证窗口可以正常最小化。
+function onVisibilityHidden() {
+  if (document.hidden && document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  }
+}
+
 onMounted(() => {
   document.addEventListener('fullscreenchange', onFsChange);
+  document.addEventListener('visibilitychange', onVisibilityHidden);
 });
 
 onUnmounted(() => {
   document.removeEventListener('fullscreenchange', onFsChange);
+  document.removeEventListener('visibilitychange', onVisibilityHidden);
 });
 </script>
 

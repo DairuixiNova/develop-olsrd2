@@ -267,6 +267,20 @@ function initCharts() {
   }
 }
 
+// 2026-04 排查「Edge 无法最小化/任务栏橙闪」：页面隐藏（最小化）时暂停轮询，
+// 消除「最小化时刻 × 轮询/渲染活动」竞态；恢复可见时立即刷新并恢复。
+// 注意：必须定义在模块作用域（onMounted/onUnmounted 都要引用，闭包内定义会 ReferenceError）
+const onVisibilityChange = () => {
+  if (document.hidden) {
+    if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+    if (healthInterval) { clearInterval(healthInterval); healthInterval = null; }
+  } else {
+    fetchLiveStats();
+    if (!pollInterval) pollInterval = setInterval(fetchLiveStats, 5000);
+    if (!healthInterval) healthInterval = setInterval(healthCheck, 5000);
+  }
+};
+
 onMounted(() => {
   fetchLiveStats();
   updateTime();
@@ -275,12 +289,21 @@ onMounted(() => {
   pollInterval = setInterval(fetchLiveStats, 5000);
   // 每 5 秒检查服务器健康状态
   healthInterval = setInterval(healthCheck, 5000);
+
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
   setTimeout(() => {
     initCharts();
     // 监听容器大小变化，自动调整图表
+    // 2026-04：最小化时容器尺寸归零，ECharts resize 会抛异常，隐藏/零尺寸时跳过并兜底
     resizeObserver = new ResizeObserver(() => {
-      flowChart?.resize();
-      onlineChart?.resize();
+      if (document.hidden) return;
+      try {
+        flowChart?.resize();
+        onlineChart?.resize();
+      } catch {
+        /* ECharts 零尺寸/异常状态保护 */
+      }
     });
     if (flowChartRef.value?.parentElement) {
       resizeObserver.observe(flowChartRef.value.parentElement);
@@ -298,6 +321,7 @@ onUnmounted(() => {
   if (resizeObserver) resizeObserver.disconnect();
   if (flowChart) flowChart.dispose();
   if (onlineChart) onlineChart.dispose();
+  document.removeEventListener('visibilitychange', onVisibilityChange);
 });
 
 onDeactivated(() => {

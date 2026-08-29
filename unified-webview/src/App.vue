@@ -31,12 +31,19 @@
         >
           现场采集
         </RouterLink>
+        <RouterLink
+          to="/mesh"
+          class="mode-switch-item"
+          :class="{ active: isMesh }"
+        >
+          宽带链路监测
+        </RouterLink>
       </nav>
     </header>
 
     <RouterView v-slot="{ Component }">
       <Transition name="mode-fade">
-        <KeepAlive :include="['BroadbandDashboard', 'NarrowbandDashboard', 'MqttDashboard', 'FieldCollect']">
+        <KeepAlive :include="['BroadbandDashboard', 'NarrowbandDashboard', 'MqttDashboard', 'FieldCollect', 'MeshTopology']">
           <component :is="Component" />
         </KeepAlive>
       </Transition>
@@ -58,6 +65,7 @@ const isBroadband = computed(() => route.path.startsWith("/broadband") || route.
 const isNarrowband = computed(() => route.path.startsWith("/narrowband"));
 const isMqtt = computed(() => route.path.startsWith("/mqtt"));
 const isDualcom = computed(() => route.path.startsWith("/dualcom"));
+const isMesh = computed(() => route.path.startsWith("/mesh"));
 
 //20260402新增：统一壳提供宽带页面所需的全局错误注入，避免迁移后 inject 失效
 function setError(error) {

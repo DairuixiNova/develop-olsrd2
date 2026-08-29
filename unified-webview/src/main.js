@@ -1,3 +1,6 @@
+// Edge (Windows) 最小化弹回 workaround：须在应用路由/任何 history 调用前安装
+// （vue-router>=4.6 隐藏时 replaceState 保存滚动 → Edge 恢复最小化窗口；详见文件头注释）
+import "./edge-minimize-workaround.js";
 import { createApp } from "vue";
 import ElementPlus from "element-plus";
 import "element-plus/dist/index.css";

@@ -1,6 +1,6 @@
 # 数据可视化监控平台
 
-基于 Node.js + Vue 3 的统一可视化监控平台，整合**视频监控**（宽带）、**传感器数据采集**（窄带）、**MQTT 状态监控**和 **dualcom 现场采集**（照片/录像/现场直播）四大模块，通过单一 HTTPS 入口对外提供服务。
+基于 Node.js + Vue 3 的统一可视化监控平台，整合**视频监控**（宽带）、**传感器数据采集**（窄带）、**MQTT 状态监控**、**dualcom 现场采集**（照片/录像/现场直播）和**宽带链路监测**（宽带拓扑，临时功能）五大模块，通过单一 HTTPS 入口对外提供服务。
 
 ## 架构概览
 
@@ -14,19 +14,19 @@
            │   unified-webview      │  ← 统一前端壳 (port 5174)
            │   Vue 3 + Vite         │    仅做路由、代理、组件引用
            │   App.vue + router     │    不重新实现任何业务前端
-           └───┬───────┬───────┬───────┬───┘
-               │       │       │       │
-     ┌─────────▼┐ ┌────▼──┐ ┌─▼──────┐ ┌▼─────────┐
-     │ broadband│ │窄带模块│ │ mqtt   │ │ dualcom  │  ← 模块层：纯 re-export
-     │ 模块     │ │       │ │ 模块   │ │ 模块     │    从各子项目导入组件
-     └────┬─────┘ └───┬───┘ └───┬────┘ └───┬──────┘
-          │           │         │          │
-┌─────────▼────┐ ┌───▼────────┐ ┌▼───────────┐ ┌▼─────────────┐
-│ broadband-   │ │ narrowband-│ │ mqtt-      │ │ dualcom-     │  ← 子项目
-│ webview/web  │ │ webview/web│ │ webview/   │ │ webview/web  │    各自独立开发维护
-│ (Vue 组件)   │ │ (Vue 组件) │ │ frontend   │ │ (Vue 组件)   │
-│              │ │            │ │ (Vue 组件) │ │              │
-└──────────────┘ └────────────┘ └────────────┘ └──────────────┘
+           └───┬───────┬───────┬───────┬───┬─────┘
+               │       │       │       │   │
+     ┌─────────▼┐ ┌────▼──┐ ┌─▼──────┐ ┌▼─────────┐ ┌▼──────────┐
+     │ broadband│ │窄带模块│ │ mqtt   │ │ dualcom  │ │ mesh 链路 │  ← 模块层：纯 re-export
+     │ 模块     │ │       │ │ 模块   │ │ 模块     │ │ 监测模块  │    从各子项目导入组件
+     └────┬─────┘ └───┬───┘ └───┬────┘ └───┬──────┘ └─────┬─────┘
+          │           │         │          │              │
+┌─────────▼────┐ ┌───▼────────┐ ┌▼───────────┐ ┌▼─────────────┐ ┌▼──────────────┐
+│ broadband-   │ │ narrowband-│ │ mqtt-      │ │ dualcom-     │ │ mesh-webview  │  ← 子项目
+│ webview/web  │ │ webview/web│ │ webview/   │ │ webview/web  │ │ (临时功能)     │    各自独立开发维护
+│ (Vue 组件)   │ │ (Vue 组件) │ │ frontend   │ │ (Vue 组件)   │ │ server+web    │
+│              │ │            │ │ (Vue 组件) │ │              │ │ (Vue 组件)    │
+└──────────────┘ └────────────┘ └────────────┘ └──────────────┘ └──────────────┘
 
 ┌──────────────────────────────────────────────────────────┐
 │                       后端服务层                          │
@@ -38,6 +38,8 @@
 │ dualcom 图片/视频 :8091 :8092 │ mqtt-collector :8090      │
 │ (Express 5, 现场采集)         │ (MQTT 统计收集)            │
 ├──────────────────────────────┴──────────────────────────┤
+│ mesh-collector :8093 (宽带链路监测采集, 轮询本机 olsrd2:1980) │
+├──────────────────────────────────────────────────────────┤
 │ UDP 采集 :5000（传感器遥测）                              │
 └──────────────────────────────────────────────────────────┘
 ```
@@ -55,12 +57,13 @@
 unified-webview/src/
 ├── App.vue                    # 导航栏 + RouterView + 全局错误注入
 ├── main.js                    # 入口：挂载 ElementPlus、路由
-├── router/index.js            # 路由：/, /broadband, /narrowband, /mqtt, /dualcom
+├── router/index.js            # 路由：/, /broadband, /narrowband, /mqtt, /dualcom, /mesh
 ├── modules/
 │   ├── broadband/index.js     # export * from 'broadband-webview/web/src'
 │   ├── narrowband/index.js    # export { Dashboard } from 'narrowband-webview/web/src'
 │   ├── mqtt/index.js          # export { MqttDashboard } from 'mqtt-webview/frontend/src'
-│   └── dualcom/index.js       # export { FieldCollect } from 'dualcom-webview/web/src'
+│   ├── dualcom/index.js       # export { FieldCollect } from 'dualcom-webview/web/src'
+│   └── mesh/index.js          # export { MeshTopology } from 'mesh-webview/web/src'
 └── services/gateway.js        # URL 构建和健康检查工具函数
 ```
 
@@ -130,7 +133,22 @@ npm start bb      # 宽带 + 统一前端
 npm start nb      # 窄带 + 统一前端
 npm start mqtt   # NanoMQ + 统一前端
 npm start dc     # dualcom 现场采集 + 统一前端
+npm start mesh   # 宽带链路监测 + 统一前端（只显示 mesh 相关日志）
+
+> 宽带链路监测默认只检测本机真实 olsrd2（127.0.0.1:1980）；
+> 本机无 olsrd2 时页面显示"数据源不可用"。
 ```
+
+**生产/嵌入式模式（板上默认）**：`deploy_arm.sh` 部署时会在板上创建 `.prod-mode` 标记，此后板上 `npm start` 默认即以生产模式启动——统一前端跑 `vite preview` 静态产物（不启动 dev server），前端秒级启动：
+
+```bash
+npm start                                  # 板上默认生产模式（.prod-mode 标记自动生效）
+UNIFIED_SERVE=dev npm start                # 临时切回开发模式（dev server，含 HMR）
+```
+
+- 生产模式需要 `unified-webview/dist`（`deploy_arm.sh` 部署时会自动构建并随包传输；本地手动构建：`cd unified-webview && npm run build`）
+- 该模式下无 HMR/源码转换/文件监听，窄带与 dualcom 均以 `node` 直跑（无 nodemon/tsx watch），适合资源受限设备
+- 开发机没有 `.prod-mode` 标记，`npm start` 行为不变（dev server，含 HMR）；开发机模拟生产模式可用 `UNIFIED_SERVE=preview npm start`
 
 启动后访问：**`https://127.0.0.1:5174`**（本机）或 **`https://<局域网IP>:5174`**（局域网设备）
 
@@ -188,6 +206,7 @@ npm audit --registry=https://registry.npmjs.org   # 官方源兜底（腾讯云�
 | 8090 | HTTP | MQTT 收集器 (Express) | 0.0.0.0 | MQTT 统计与客户端列表 |
 | 8091 | HTTP | dualcom 图片服务 (Express) | 0.0.0.0 | dualcom 拍照上传 /api/v1/images（单进程双端口，与 8092 同应用） |
 | 8092 | HTTP | dualcom 视频服务 (Express) | 0.0.0.0 | dualcom 录像上传 /api/v1/videos（支持 Range 播放） |
+| 8093 | HTTP/WS | mesh-collector (Express + ws) | 0.0.0.0 | 宽带链路监测采集：轮询本机 olsrd2 (127.0.0.1:1980)，REST /api/mesh/* + WS /ws/mesh |
 | 1935 | RTMP | ZLMediaKit | :: | 现场直播推流入口（rtmp://<IP>:1935/live/<streamKey>）；RV1106 推 `cam_<device_id>`，dualcom App 推自有 streamKey，两来源按登记表区分展示 |
 | 1883 | TCP | NanoMQ MQTT | 0.0.0.0 | 原生 MQTT 协议 |
 | 5000 | UDP | 窄带数据采集 | 0.0.0.0 | 传感器遥测数据接收 |
@@ -227,6 +246,21 @@ npm audit --registry=https://registry.npmjs.org   # 官方源兜底（腾讯云�
 - **接口摘要**：`GET/POST/DELETE /api/v1/images|videos`、`PUT /:id`（备注/标签）、`GET /:id/download`、`POST /batch-delete|batch-tag|export`（ZIP 流式，限额+单并发）、`GET /api/v1/devices|tags`、`POST/DELETE /api/v1/tags`、`GET /api/v1/stats`、`GET /api/v1/stats/daily`
 - **对接的 dualcom 安卓端无需改动**：现场设备在 app"上传进度"页的齿轮里把服务器 IP 填为平台 IP 即可（图片 8091、视频 8092、直播 RTMP 1935 由 app 内部固定）
 - **嵌入式性能设计**（RK3568 级 ARM 板）：分页替代无限滚动、ZIP 流式零临时文件（`archiver` v8，类 API `ZipArchive`）、导出限额（照片 300/次、录像 20/次）与单并发、直播快照串行节流（自动预览 30s/张）、录制状态仅录制期间轮询、页面隐藏即停轮询、前端零新依赖
+
+### mesh-webview（宽带链路监测——宽带拓扑，临时功能）
+
+> **临时功能**：仅用于展示 mesh 链路状态，后续废弃。废弃时删除 `mesh-webview/` 目录，并移除统一前端壳中 3 处引用（`src/modules/mesh/`、`router/index.js` 的 `/mesh` 路由、`App.vue` 导航项与 KeepAlive 名单）+ `scripts/startAll.mjs` 的 mesh 服务条目 + 根 `package.json` workspaces 条目 + `vite.config.js` 的两条 proxy。
+
+- **`server/`**：mesh-collector（Express + ws，:8093）。每 2s 从**本机 olsrd2**（`http://127.0.0.1:1980/telnet/...` JSON 桥接接口，与 gre-meshd/linkd 同源同法）轮询 `nhdpinfo json link` / `olsrv2info json route` / `originator` / `node` / `edge`，优先读取 gre-meshd 写入的 `/tmp/nhdp.json`、`/tmp/nhdp_route.json` 缓存（5s 新鲜度），组装统一快照后经 REST + WS 推送
+  - 接口：`GET /api/mesh/status`（最新快照）、`GET /api/mesh/health`、`WS /ws/mesh`（连接即推快照，之后每 2s 广播）
+  - 纯只读：不修改 olsrd2、不执行任何写命令
+  - 数据源中断时保留最后已知快照并标记 `source.available=false`，前端显示"数据源不可用"横幅
+  - `server/nodeNames.json`：可选节点别名映射（Mesh 网络无层级，节点默认直接显示 originator 编号；
+    如需显示自定义名称（如"网关"），按 `{originator: "名称"}` 填写即可）
+- **`web/`**：Vue 3 页面（`MeshTopology.vue`，由统一前端壳 vite 直接编译，零新增依赖）。ECharts 按跳数分层拓扑图：正常链路绿色实线、断开的直连节点标红并显示"已断开 + 断开时间"（不画线）、节点按"上一跳"对齐避免连线交叉；**悬停/点击节点**查看该节点到网关的通信路径（蓝色粗线，不常驻显示），路径外节点自动变暗；数据更新走 WS 推送 + REST 轮询双通道（页面不刷新也能自动更新）；顶部状态摘要（链路正常/断开警告）、图例、统计卡与技术明细表（默认折叠），面向非技术项目人员可直接看懂
+
+> 真机部署：`npm start` 全量模式即包含 mesh-collector，直接检测本机 olsrd2:1980，
+> 在 `mesh-webview/server/nodeNames.json` 中填入实际节点 originator 的中文名即可。
 
 ### unified-webview（统一前端壳）
 
@@ -292,10 +326,17 @@ npm run build        # 生产构建
 - **Linux 部署注意**：仓库内置 ZLMediaKit 与 mkcert 的 Linux/Windows 二进制，但 **NanoMQ 仅内置 Windows 版**——Linux 上首次运行前必须执行 `bash scripts/install_nanomq_linux.sh`（自动下载解包对应架构的 NanoMQ 0.20.8，依赖 `curl` 与 `dpkg-deb`）。新机器可先运行 `bash scripts/setup/setup-node.sh` 自动装好 node/npm 再继续。
 - **ARM 板部署（`deploy_arm.sh`）**：会自动安装 **Node.js 最新 LTS（24.x）** 与 **npm 最新版（12.x）**（NodeSource 源安装 Node 后执行 `npm install -g npm@latest` 升级，与根 `engines` 要求一致）；若目标机已就绪（node >= 24 且 npm >= 12）则跳过安装。64 位 Debian/Ubuntu 类系统（x64/arm64）也可在板上直接执行 `bash scripts/setup/setup-node.sh --system` 完成同样的系统级安装。**注意 32 位 ARM 板（armv7l，如 RV1106）：Node.js 24 官方已不再发布 32 位二进制，且 buildroot 系统无 apt，无法用本脚本安装**——需在 SDK 中自行构建 Node 或预置到 `/opt/node`（`deploy_arm.sh` 会优先使用 `/opt/node/bin/node`）。部署时的 `npm ci` 同样受项目 `.npmrc` 默认镜像源加速。
 
+### 启动性能与 Vite 优化
+
+- **后端等待不再阻塞前端启动**：统一前端的 Vite 配置在 `configureServer` 中以 post-hook 形式探测后端就绪。现在 5174 在 Vite 自身就绪后立即开放，各页面已有的"后端不可达"横幅/自动重试会自动过渡到正常状态。
+- **依赖预构建清单化**：`optimizeDeps.include` 显式声明 vue/element-plus/echarts 等常用依赖，冷启动（如 `npm ci` 后首次运行）的预构建时长确定、可预期，避免波动；缓存位于 `unified-webview/node_modules/.vite`。
+- **strictPort**：5174 被占用时 Vite 直接报错退出，不再静默换端口。
+- **嵌入式板默认生产模式**：`deploy_arm.sh` 部署后板上 `npm start` 即生产模式（`.prod-mode` 标记自动生效，见「快速开始」），板上不要跑 dev server——dev 模式的源码转换/依赖预构建/文件监听在 ARM 上开销极大；临时调试用 `UNIFIED_SERVE=dev npm start` 切回。
+
 ### 架构约定
 
 - 统一前端 (`unified-webview`) **只做引用和代理**，开发新功能请在对应子项目中修改，统一前端会自动引用。
-- ZLMediaKit 的 `externIP` 配置由 `startAll.mjs` 在启动时动态注入所有局域网 IP，确保各子网设备 WebRTC 连通性；仅内容实际变化时才写入，且 3 秒后（含 Ctrl+C 早退）按原始字节还原 `config.ini`，不产生 git diff。
+- ZLMediaKit 的 `externIP` 通过环境变量注入：`config.ini` 固定为 `externIP=$EXTERN_IP`（ZLMediaKit 原生支持 `$` 环境变量扩展），`startAll.mjs` 启动 MediaServer 时注入 `EXTERN_IP=127.0.0.1,<全部局域网 IP>`，确保各子网设备 WebRTC 连通性。运行时**不改写 `config.ini`**（任何时刻、含强杀退出，均不产生 git diff）；替换 MediaServer 二进制时请保持支持 `$` 环境变量扩展（>= 2023-04，PR #1786）。
 - **级联停机设计（有意为之）**：`startAll.mjs` 中任一受管 Node 服务（宽带/窄带/mqtt-collector/dualcom/统一前端）异常退出，会整体停止全平台，防止个别服务静默半挂。注意 ZLM/NanoMQ 为 detached 启动、不在该保护范围内。生产/嵌入式部署若需要单服务自愈，请改用进程守护（systemd `Restart=on-failure` / pm2），或改造为"每服务带退避自动拉起、连续 N 次失败才整体停机"。
 - HTTPS 证书有效期为一年，`startAll.mjs` 会在到期前 7 天自动续签。也可手动运行 `npm run ssl` 强制续签（mkcert 的 CAROOT 默认为系统目录 `~/.local/share/mkcert`，可用环境变量 `CAROOT` 覆盖；Linux 下脚本会自动给随仓库的 mkcert 二进制补可执行权限）。
 - 窄带项目使用 TypeScript，开发时自动通过 `tsx watch` 热重载；宽带/dualcom 后端使用 nodemon 监听文件变化。

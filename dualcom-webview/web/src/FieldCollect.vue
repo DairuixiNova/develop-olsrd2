@@ -197,19 +197,32 @@ async function refreshAll() {
 }
 
 // ---------- 生命周期 ----------
+let compActive = false; // KeepAlive 激活态标记（隐藏恢复时避免给停用组件重启轮询）
+
+// 2026-04 排查「Edge 无法最小化/任务栏橙闪」：页面隐藏（最小化）时暂停统计轮询，
+// 消除「最小化时刻 × 轮询/渲染活动」竞态；恢复可见且组件激活时立即刷新并恢复。
+const onVisibilityChange = () => {
+  if (document.hidden) stopStatsPoll();
+  else if (compActive) startStatsPoll();
+};
+
 onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange);
   startStatsPoll();
 });
 
 onActivated(() => {
+  compActive = true;
   startStatsPoll();
 });
 
 onDeactivated(() => {
+  compActive = false;
   stopStatsPoll();
 });
 
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange);
   stopStatsPoll();
   Object.values(statAnimFrames).forEach((f) => cancelAnimationFrame(f));
 });
