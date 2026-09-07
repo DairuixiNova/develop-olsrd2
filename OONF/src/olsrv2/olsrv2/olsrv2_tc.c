@@ -180,6 +180,9 @@ olsrv2_tc_node_add(struct netaddr *originator, uint64_t vtime, uint16_t ansn) {
     node->_validity_time.class = &_validity_info;
 
     node->ansn = ansn;
+    node->lower_ansn = 0;
+    node->lower_ansn_seqno = 0;
+    node->lower_ansn_count = 0;
 
     /* initialize dijkstra data */
     node->target.type = OLSRV2_NODE_TARGET;
@@ -194,6 +197,9 @@ olsrv2_tc_node_add(struct netaddr *originator, uint64_t vtime, uint16_t ansn) {
   else if (!oonf_timer_is_active(&node->_validity_time)) {
     /* node was virtual */
     node->ansn = ansn;
+    node->lower_ansn = 0;
+    node->lower_ansn_seqno = 0;
+    node->lower_ansn_count = 0;
 
     /* fire event */
     oonf_class_event(&_tc_node_class, node, OONF_OBJECT_ADDED);

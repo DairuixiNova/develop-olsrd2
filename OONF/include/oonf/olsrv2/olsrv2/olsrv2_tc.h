@@ -115,6 +115,15 @@ struct olsrv2_tc_node {
   /*! answer set number */
   uint16_t ansn;
 
+  /*! last lower ANSN seen while detecting a restarted originator */
+  uint16_t lower_ansn;
+
+  /*! message sequence number belonging to lower_ansn */
+  uint16_t lower_ansn_seqno;
+
+  /*! number of distinct TC message sequence numbers seen with lower_ansn */
+  uint8_t lower_ansn_count;
+
   /*! reported interval time */
   uint64_t interval_time;
 

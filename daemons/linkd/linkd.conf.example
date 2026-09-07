@@ -1,11 +1,12 @@
 # linkd 配置文件
 # 位置: /etc/linkd.conf
 # 格式: key = value, 支持 # 注释
-# 未配置 wapi_password 时, StaManager 使用 stub 模式 (仅记录日志)
+# 默认不登录 CPE HTTP 管理页面, StaManager 使用 stub 模式 (不切换 AP)
 
-# WAPI CPE 管理页面连接信息
-wapi_url = https://192.168.71.231
-# wapi_url_eth2 = https://192.168.71.232  (L3 双上行时取消注释)
+# WAPI CPE 管理页面连接信息 (默认禁用; 仅兼容旧调试模式)
+wapi_control = false
+wapi_url =
+wapi_url_eth2 =
 wapi_username = admin
 wapi_password =
 
@@ -14,9 +15,15 @@ sta_band = 5g
 # 加密类型 fallback (空=从扫描结果自动获取, 支持 wapi-psk/wpa2-psk 等)
 sta_encryption =
 sta_key =
-# 可用 AP 白名单 (逗号分隔), 空则自动选择所有兼容 AP
+# 期望固定 SSID (默认仅记录; wapi_control=true 时才会用于旧 HTTP 切换逻辑)
 # 例: sta_preferred_ssid = B0851G-5G, WAPI-AP_7151_5G
+# 节点固定绑定:
+#   L2A/L2B eth1 -> B0851G-5G
+#   L3 eth1      -> WAPI-AP_7151_5G
+#   L3 eth2      -> TP-LINK_3106_5G
 sta_preferred_ssid =
+sta_preferred_ssid_eth1 =
+sta_preferred_ssid_eth2 =
 sta_min_rssi = -80
 connect_timeout = 60
 

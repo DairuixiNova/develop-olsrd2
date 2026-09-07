@@ -387,7 +387,7 @@ olsrv2_is_routable(struct netaddr *addr) {
  * @return true if TC should be processed, false otherwise
  */
 bool
-olsrv2_mpr_shall_process(struct rfc5444_reader_tlvblock_context *context, uint64_t vtime) {
+olsrv2_mpr_is_processable(struct rfc5444_reader_tlvblock_context *context) {
   enum oonf_duplicate_result dup_result;
   bool process;
 #ifdef OONF_LOG_DEBUG_INFO
@@ -403,9 +403,8 @@ olsrv2_mpr_shall_process(struct rfc5444_reader_tlvblock_context *context, uint64
     return false;
   }
 
-  /* check forwarding set */
-  dup_result = oonf_duplicate_entry_add(&_protocol->processed_set, context->msg_type, &context->orig_addr,
-    context->seqno, vtime + _olsrv2_config.f_hold_time);
+  /* check processed set without changing it */
+  dup_result = oonf_duplicate_test(&_protocol->processed_set, context->msg_type, &context->orig_addr, context->seqno);
   process = oonf_duplicate_is_new(dup_result);
 
   OONF_DEBUG(LOG_OLSRV2,
@@ -413,6 +412,43 @@ olsrv2_mpr_shall_process(struct rfc5444_reader_tlvblock_context *context, uint64
     " with seqno %u (dupset result: %u)",
     process ? "" : "not ", context->msg_type, netaddr_to_string(&buf, &context->orig_addr), context->seqno, dup_result);
   return process;
+}
+
+bool
+olsrv2_mpr_mark_processed(struct rfc5444_reader_tlvblock_context *context, uint64_t vtime) {
+  enum oonf_duplicate_result dup_result;
+  bool process;
+#ifdef OONF_LOG_DEBUG_INFO
+  struct netaddr_str buf;
+#endif
+
+  /* check if message has originator and sequence number */
+  if (!context->has_origaddr || !context->has_seqno) {
+    OONF_DEBUG(LOG_OLSRV2,
+      "Cannot mark message type %u as processed,"
+      " originator or sequence number is missing!",
+      context->msg_type);
+    return false;
+  }
+
+  dup_result = oonf_duplicate_entry_add(&_protocol->processed_set, context->msg_type, &context->orig_addr,
+    context->seqno, vtime + _olsrv2_config.f_hold_time);
+  process = oonf_duplicate_is_new(dup_result);
+
+  OONF_DEBUG(LOG_OLSRV2,
+    "Mark %sprocessed message type %u from %s"
+    " with seqno %u (dupset result: %u)",
+    process ? "" : "already ", context->msg_type, netaddr_to_string(&buf, &context->orig_addr), context->seqno,
+    dup_result);
+  return process;
+}
+
+bool
+olsrv2_mpr_shall_process(struct rfc5444_reader_tlvblock_context *context, uint64_t vtime) {
+  if (!olsrv2_mpr_is_processable(context)) {
+    return false;
+  }
+  return olsrv2_mpr_mark_processed(context, vtime);
 }
 
 /**

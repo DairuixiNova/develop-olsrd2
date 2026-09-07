@@ -67,6 +67,9 @@
 
 static bool _is_allowed_link_tuple(
   const struct nhdp_domain *domain, struct nhdp_interface *current_interface, struct nhdp_link *lnk);
+static bool _get_t153_subnet_id(const struct netaddr *addr, uint32_t *subnet_id);
+static bool _get_t153_l2_branch_rank(const struct netaddr *addr, uint32_t *rank);
+static uint32_t _apply_t153_branch_preference(uint32_t cost, const struct netaddr *firsthop, const struct netaddr *dst);
 static uint32_t _calculate_d1_x_of_n2_addr(
   const struct nhdp_domain *domain, struct neighbor_graph *graph, struct addr_node *addr);
 static uint32_t _calculate_d_x_y(
@@ -122,6 +125,70 @@ _is_allowed_2hop_tuple(const struct nhdp_domain *domain, struct nhdp_l2hop *two_
   struct nhdp_l2hop_domaindata *neighdata;
   neighdata = nhdp_domain_get_l2hopdata(domain, two_hop);
   return neighdata->metric.in <= RFC7181_METRIC_MAX;
+}
+
+static bool
+_get_t153_subnet_id(const struct netaddr *addr, uint32_t *subnet_id) {
+  const uint8_t *bin;
+  size_t len;
+
+  if (!addr || netaddr_is_unspec(addr) || netaddr_get_address_family(addr) != AF_INET) {
+    return false;
+  }
+
+  bin = netaddr_get_binptr(addr);
+  len = netaddr_get_binlength(addr);
+  if (len < 4 || bin[0] != 10 || bin[1] != 0) {
+    return false;
+  }
+
+  *subnet_id = bin[2];
+  return true;
+}
+
+static bool
+_get_t153_l2_branch_rank(const struct netaddr *addr, uint32_t *rank) {
+  const uint8_t *bin;
+  size_t len;
+
+  if (!addr || netaddr_is_unspec(addr) || netaddr_get_address_family(addr) != AF_INET) {
+    return false;
+  }
+
+  bin = netaddr_get_binptr(addr);
+  len = netaddr_get_binlength(addr);
+  if (len < 4 || bin[0] != 10 || bin[1] != 0 || bin[2] > 1 || bin[3] != 1) {
+    return false;
+  }
+
+  *rank = bin[2];
+  return true;
+}
+
+static uint32_t
+_apply_t153_branch_preference(uint32_t cost, const struct netaddr *firsthop, const struct netaddr *dst) {
+  uint32_t rank, dst_subnet, penalty_step, penalty;
+
+  if (!_get_t153_l2_branch_rank(firsthop, &rank) || rank == 0) {
+    return cost;
+  }
+
+  if (_get_t153_subnet_id(dst, &dst_subnet) && dst_subnet == rank) {
+    return cost;
+  }
+
+  penalty_step = RFC7181_METRIC_MAX + 1u;
+  if (rank > RFC7181_METRIC_INFINITE_PATH / penalty_step) {
+    penalty = RFC7181_METRIC_INFINITE_PATH;
+  }
+  else {
+    penalty = rank * penalty_step;
+  }
+
+  if (cost > RFC7181_METRIC_INFINITE_PATH - penalty) {
+    return RFC7181_METRIC_INFINITE_PATH;
+  }
+  return cost + penalty;
 }
 
 /**
@@ -182,6 +249,7 @@ _calculate_d_x_y(
     }
     else {
       cost = cost1 + cost2;
+      cost = _apply_t153_branch_preference(cost, &x->addr, &y->addr);
     }
     graph->d_x_y_cache[idx] = cost;
     OONF_DEBUG(LOG_MPR, "d_x_y(%s,%s)=%u (%u,%u)", netaddr_to_string(&nbuf1, &x->addr),

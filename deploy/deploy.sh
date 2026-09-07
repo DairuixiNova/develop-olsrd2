@@ -41,8 +41,9 @@ print_usage() {
     echo "  --user    SSH 用户名 (默认: GW=cat, node=root)"
     echo "  --pass    SSH 密码"
     echo "  --dry-run  仅显示操作，不执行"
-echo "  --sta-eth1  linkd eth1 冷启动初始 AP SSID (如 B0851G-5G)"
-echo "  --sta-eth2  linkd eth2 冷启动初始 AP SSID (仅 L3 双上行)"
+    echo "  --core-only 仅部署 olsrd2 和 gre-meshd，不更新 linkd/monitor"
+    echo "  --sta-eth1  记录 eth1 期望固定 AP SSID (不触发 HTTP 切换)"
+    echo "  --sta-eth2  记录 eth2 期望固定 AP SSID (不触发 HTTP 切换)"
     exit 1
 }
 
@@ -52,11 +53,16 @@ TARGET_IP=""
 TARGET_USER=""
 TARGET_PASS=""
 DRY_RUN=false
+CORE_ONLY=false
 SUBNET=""
 VIA_HOST=""  # L3+ 首次部署: GW→VIA→TARGET (如 root@192.168.10.194)
 ADB_USB=""   # ADB 直连模式: USB 路径 (如 usb:2-2), 跳过 SSH 跳板
-STA_ETH1=""  # linkd eth1 冷启动初始 SSID
-STA_ETH2=""  # linkd eth2 冷启动初始 SSID (仅 L3)
+STA_ETH1=""  # linkd eth1 固定 SSID
+STA_ETH2=""  # linkd eth2 固定 SSID (仅 L3)
+
+LINKD_L2_ETH1_SSID="B0851G-5G"
+LINKD_L3_ETH1_SSID="WAPI-AP_7151_5G"
+LINKD_L3_ETH2_SSID="TP-LINK_3106_5G"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -90,6 +96,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --dry-run)
             DRY_RUN=true
+            shift
+            ;;
+        --core-only)
+            CORE_ONLY=true
             shift
             ;;
         --sta-eth1)
@@ -352,7 +362,7 @@ do_ssh() {
 do_scp() {
     if [ -n "$ADB_USB" ]; then
         # ADB 直连: push 文件. 从 user@host:path 提取路径
-        local src="$1" remote_path="${2#*:}"
+        local src="$1" remote_path="${2##*:}"
         local remote_dir
         remote_dir="$(dirname "$remote_path")"
         adb -s "$ADB_USB" shell "mkdir -p $remote_dir" 2>/dev/null
@@ -482,16 +492,22 @@ deploy_files() {
     # 并行推送 3 个二进制文件
     do_scp "$BIN_PATH" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2" &
     do_scp "$CONFIG_FILE" "${TARGET_USER}@${TARGET_IP}:$REMOTE_TMP/olsrd2.conf" &
-    # gre-meshd 和 linkd 也并行推到 /tmp (后续 deploy 步骤直接 cp)
+    # gre-meshd 推到 /tmp，后续部署步骤直接安装。
     local gre_meshd_bin="$OUTPUT_DIR/gre-meshd"
     local linkd_bin="$OUTPUT_DIR/linkd"
     [ -f "$gre_meshd_bin" ] && do_scp "$gre_meshd_bin" "${TARGET_USER}@${TARGET_IP}:/tmp/gre-meshd" &
-    [ -f "$linkd_bin" ] && do_scp "$linkd_bin" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd" &
-    do_scp "$PROJECT_DIR/deploy/monitor.sh" "${TARGET_USER}@${TARGET_IP}:/tmp/monitor.sh" &
+    if [ "$CORE_ONLY" = false ]; then
+        [ -f "$linkd_bin" ] && do_scp "$linkd_bin" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd" &
+        do_scp "$PROJECT_DIR/deploy/monitor.sh" "${TARGET_USER}@${TARGET_IP}:/tmp/monitor.sh" &
+    fi
     wait
 
     say "备份并安装..."
     do_ssh "
+        ls -1t $REMOTE_BIN.bak.* 2>/dev/null | sed -n '3,\$p' | while read old_backup; do
+            rm -f \"\$old_backup\" 2>/dev/null && echo \"删除旧备份: \$old_backup\"
+        done
+
         if [ -f $REMOTE_BIN ]; then
             cp $REMOTE_BIN $REMOTE_BACKUP
             echo '备份: $REMOTE_BIN → $REMOTE_BACKUP'
@@ -551,10 +567,11 @@ start_service() {
             done
             sysctl -w net.core.netdev_budget=600 2>/dev/null
         else
-            for iface in eth1 eth2; do
+            for iface in eth0 eth1 eth2; do
                 ip link show \$iface 2>/dev/null | grep -q 'state UP' || continue
                 ethtool -G \$iface rx 1024 tx 1024 2>/dev/null
                 ethtool -A \$iface rx on tx on 2>/dev/null
+                ethtool --set-eee \$iface eee off 2>/dev/null
                 echo f > /sys/class/net/\$iface/queues/rx-0/rps_cpus 2>/dev/null
             done
             ip route show default | grep dhcp | while read r; do
@@ -569,7 +586,7 @@ start_service() {
                 if ! grep -q 'net.core.netdev_budget' /etc/sysctl.conf 2>/dev/null; then
                     echo 'net.core.netdev_budget = 600' >> /etc/sysctl.conf
                 fi
-                if [ ! -f /etc/rc.local ] || ! grep -q 'ethtool.*rx 1024' /etc/rc.local 2>/dev/null; then
+                if [ ! -f /etc/rc.local ] || ! grep -q 'olsrd2 GW: eth0/eth1' /etc/rc.local 2>/dev/null; then
                     cat > /etc/rc.local << RCLOCALEOF
 #!/bin/sh
 # olsrd2 GW: eth0/eth1 性能调优 + 防 link flap
@@ -588,15 +605,20 @@ RCLOCALEOF
             "
         else
             do_ssh "
-                if [ ! -f /etc/rc.local ] || ! grep -q 'ethtool.*rx 1024' /etc/rc.local 2>/dev/null; then
+                if [ ! -f /etc/rc.local ] || ! grep -q 'olsrd2 node: eth0 下行' /etc/rc.local 2>/dev/null; then
                     cat > /etc/rc.local << RCLOCALEOF
 #!/bin/sh
-# olsrd2 node: STA 口性能调优 + 防 link flap
+# olsrd2 node: eth0 下行 + STA 口性能调优 + 防 link flap
+ethtool -G eth0 rx 1024 tx 1024 2>/dev/null
+ethtool --set-eee eth0 eee off 2>/dev/null
+echo f > /sys/class/net/eth0/queues/rx-0/rps_cpus 2>/dev/null
 ethtool -G eth1 rx 1024 tx 1024 2>/dev/null
 ethtool -A eth1 rx on tx on 2>/dev/null
+ethtool --set-eee eth1 eee off 2>/dev/null
 echo f > /sys/class/net/eth1/queues/rx-0/rps_cpus 2>/dev/null
 ethtool -G eth2 rx 1024 tx 1024 2>/dev/null
 ethtool -A eth2 rx on tx on 2>/dev/null
+ethtool --set-eee eth2 eee off 2>/dev/null
 echo f > /sys/class/net/eth2/queues/rx-0/rps_cpus 2>/dev/null
 exit 0
 RCLOCALEOF
@@ -606,17 +628,21 @@ RCLOCALEOF
             "
         fi
 
-        # Core Dump + 监控
-        do_ssh "
-            ulimit -c unlimited
-            echo '/tmp/core.%e.%p.%t' > /proc/sys/kernel/core_pattern 2>/dev/null
-            cp /tmp/monitor.sh /usr/sbin/monitor.sh 2>/dev/null
-            chmod +x /usr/sbin/monitor.sh 2>/dev/null
-            pkill -9 -f 'monitor.sh' 2>/dev/null || true
-            sleep 1
-            setsid sh -c 'nohup sh /usr/sbin/monitor.sh 8.8.8.8 /var/log/monitor > /dev/null 2>&1 &' 2>/dev/null
-            echo 'monitor started'
-        "
+        if [ "$CORE_ONLY" = false ]; then
+            # Core Dump + 监控
+            do_ssh "
+                ulimit -c unlimited
+                echo '/tmp/core.%e.%p.%t' > /proc/sys/kernel/core_pattern 2>/dev/null
+                cp /tmp/monitor.sh /usr/sbin/monitor.sh 2>/dev/null
+                chmod +x /usr/sbin/monitor.sh 2>/dev/null
+                pkill -9 -f 'monitor.sh' 2>/dev/null || true
+                sleep 1
+                setsid sh -c 'nohup sh /usr/sbin/monitor.sh 8.8.8.8 /var/log/monitor > /dev/null 2>&1 &' 2>/dev/null
+                echo 'monitor started'
+            "
+        else
+            say "core-only: 跳过 monitor 部署"
+        fi
 }
 
 # ---- 主流程 ----
@@ -698,12 +724,23 @@ deploy_linkd() {
 
     [ -f "$linkd_bin" ] || return 0
 
+    local linkd_eth1_ssid="$STA_ETH1"
+    local linkd_eth2_ssid="$STA_ETH2"
+    if [ -z "$linkd_eth1_ssid" ]; then
+        if [ -n "$linkd_eth2_ssid" ]; then
+            linkd_eth1_ssid="$LINKD_L3_ETH1_SSID"
+        else
+            linkd_eth1_ssid="$LINKD_L2_ETH1_SSID"
+        fi
+    fi
+    if [ -z "$linkd_eth2_ssid" ] && [ -n "$STA_ETH2" ]; then
+        linkd_eth2_ssid="$LINKD_L3_ETH2_SSID"
+    fi
+
     say "部署 linkd..."
-    # 构造 linkd 额外参数 (初始连接 SSID)
-    local linkd_extra_flags=""
-    [ -n "$STA_ETH1" ] && linkd_extra_flags="$linkd_extra_flags --sta-initial-eth1=$STA_ETH1"
-    [ -n "$STA_ETH2" ] && linkd_extra_flags="$linkd_extra_flags --sta-initial-eth2=$STA_ETH2"
-    [ -n "$linkd_extra_flags" ] && say "  linkd 初始连接:$linkd_extra_flags"
+    say "  WAPI HTTP 控制禁用: linkd 不登录 CPE, 不切换 AP"
+    [ -n "$linkd_eth1_ssid" ] && say "  eth1 期望 SSID: $linkd_eth1_ssid"
+    [ -n "$linkd_eth2_ssid" ] && say "  eth2 期望 SSID: $linkd_eth2_ssid"
     # linkd 二进制已在 deploy_files 阶段并行推送到 /tmp
     if [ -f "$linkd_conf" ]; then
         do_scp "$linkd_conf" "${TARGET_USER}@${TARGET_IP}:/tmp/linkd.conf" || true
@@ -722,20 +759,37 @@ deploy_linkd() {
         [ -f /tmp/linkd.conf ] && cp /tmp/linkd.conf /etc/linkd.conf
         [ -f /tmp/linkd.service ] && cp /tmp/linkd.service /etc/systemd/system/linkd.service
 
-        # 统一 L3 配置 (双 CPE), eth2 不可用时 linkd 静默忽略
-        if ! grep -q 'wapi_url_eth2' /etc/linkd.conf 2>/dev/null; then
-            echo 'wapi_url_eth2 = https://192.168.71.232' >> /etc/linkd.conf
-        else
-            sed -i 's|^#.*wapi_url_eth2.*|wapi_url_eth2 = https://192.168.71.232|' /etc/linkd.conf
-            sed -i 's|^wapi_url_eth2 = .*|wapi_url_eth2 = https://192.168.71.232|' /etc/linkd.conf
+        set_conf() {
+            key=\"\$1\"
+            value=\"\$2\"
+            if grep -q \"^\${key} =\" /etc/linkd.conf 2>/dev/null; then
+                sed -i \"s|^\${key} = .*|\${key} = \${value}|\" /etc/linkd.conf
+            else
+                echo \"\${key} = \${value}\" >> /etc/linkd.conf
+            fi
+        }
+
+        # 禁止 CPE HTTP 控制: 不登录 192.168.71.x, 不执行 AP connect/switch
+        set_conf wapi_control false
+        set_conf wapi_url ''
+        set_conf wapi_url_eth2 ''
+        set_conf wapi_password ''
+        set_conf sta_initial_ssid_eth1 ''
+        set_conf sta_initial_ssid_eth2 ''
+
+        if [ -n "$linkd_eth1_ssid" ]; then
+            set_conf sta_preferred_ssid_eth1 "$linkd_eth1_ssid"
         fi
-        echo 'linkd: 双 CPE 模式 (eth1+eth2)'
+        if [ -n "$linkd_eth2_ssid" ]; then
+            set_conf sta_preferred_ssid_eth2 "$linkd_eth2_ssid"
+        fi
+        echo 'linkd: WAPI HTTP 控制已禁用'
 
         echo \"linkd 已部署到 /usr/sbin/linkd\"
-        grep wapi_url /etc/linkd.conf 2>/dev/null
+        grep -E 'wapi_control|wapi_url|wapi_password|sta_preferred_ssid_eth[12]' /etc/linkd.conf 2>/dev/null
 
         # 启动 linkd (trap HUP 防 adb shell 退出时被杀)
-        trap '' HUP; /usr/sbin/linkd --debug --conf /etc/linkd.conf ${linkd_extra_flags} > /var/log/linkd.log 2>&1 < /dev/null &
+        trap '' HUP; /usr/sbin/linkd --debug --conf /etc/linkd.conf > /var/log/linkd.log 2>&1 < /dev/null &
         sleep 2
         LINKDPID=\$(pidof linkd 2>/dev/null)
         if [ -n \"\$LINKDPID\" ]; then
@@ -747,53 +801,58 @@ deploy_linkd() {
     say "linkd 部署完成"
 }
 
-# ---- 配置 WAPI CPE 管理路由 ----
-# 节点通过 STA 口访问本机的 WAPI CPE 管理页面
-# 使用纯路由方式 (不绑管理 IP, 避免污染 eth 口主 IP 影响组播源地址)
-#   eth1 → 192.168.71.231
-#   eth2 → 192.168.71.232 (仅 L3 双上行)
-configure_wapi_mgmt() {
+# ---- 配置 STA DHCP, 清理旧 CPE 管理网 ----
+# 不再访问 192.168.71.x CPE HTTP 管理面, eth1/eth2 只保留一个业务网 DHCP 地址。
+configure_sta_dhcp() {
     [ "$MODE" = "node" ] || return 0
 
-    local cpe_eth1="192.168.71.231"
-    local cpe_eth2="192.168.71.232"
-
-    say "配置 WAPI CPE 管理路由: eth1→$cpe_eth1 eth2→$cpe_eth2"
+    say "配置 STA 口 DHCP: 清理 eth1/eth2 旧 IPv4 地址和租约, 不建立 CPE 管理网"
 
     do_ssh "
-        # --- 彻底清理 eth1/eth2 所有残留 IP (含 CPE bootstrap 192.168.71.x) ---
-        # eth 口上不应出现 192.168.71.x 地址, CPE 管理通过 /32 路由实现
         for iface in eth1 eth2; do
-            ip addr show \$iface 2>/dev/null | grep 'inet ' | grep -v '169.254.' \
-            | awk '{print \$2}' | while read ip; do
+            [ -e /sys/class/net/\$iface ] || continue
+            ip link set \$iface up 2>/dev/null || true
+            ip addr show \$iface 2>/dev/null | awk '/inet / {print \$2}' | while read ip; do
                 ip addr del \"\$ip\" dev \$iface 2>/dev/null && \
                     echo \"  清理 \$iface IP: \$ip\"
             done
-            # 同时清理该 iface 上的旧 192.168.71.x 路由 (防止残留)
-            ip route | grep '192.168.71.' | awk -v if=\$iface '\$NF==if {print \$1}' \
-                | while read old; do ip route del \"\$old\" dev \$iface 2>/dev/null || true; done
+            ip route show dev \$iface 2>/dev/null | awk '/192\\.168\\.71\\./ {print \$1}' | while read dst; do
+                ip route del \"\$dst\" dev \$iface 2>/dev/null || true
+            done
         done
+
+        # 清理旧 CPE 管理网防火墙规则, 不再保留 192.168.71.x 特例
+        while iptables -t nat -D POSTROUTING -d 192.168.71.0/24 -j ACCEPT 2>/dev/null; do :; done
+        while iptables -D FORWARD -d 192.168.71.0/24 -j DROP 2>/dev/null; do :; done
+        while iptables -D OUTPUT -d 192.168.71.0/24 -o tgre+ -j DROP 2>/dev/null; do :; done
+
+        # eth0 是下行静态口, 不交给 DHCP; STA 口通过 DHCP 获取唯一业务 IP
+        grep -q '^noipv4ll' /etc/dhcpcd.conf 2>/dev/null || echo 'noipv4ll' >> /etc/dhcpcd.conf
+        grep -q '^denyinterfaces eth0' /etc/dhcpcd.conf 2>/dev/null || echo 'denyinterfaces eth0' >> /etc/dhcpcd.conf
 
         # 重启 DHCP 客户端 (SIGKILL 强制杀, 防 SIGTERM 杀不掉的僵尸)
         killall -9 udhcpc dhcpcd 2>/dev/null || true
         sleep 2
+        rm -f /var/db/dhcpcd/eth1.lease /var/db/dhcpcd/eth2.lease 2>/dev/null || true
         rm -f /var/lib/dhcpcd/*.lease /var/lib/dhcpcd/*.lease6 2>/dev/null || true
         rm -f /var/lib/misc/udhcpc*.lease 2>/dev/null || true
-        dhcpcd    # 后台运行, linkd InitialConnect 建立 WAPI 后 DHCP 自然到账
+        dhcpcd -4 -L eth1 eth2 >/tmp/dhcpcd-uplink.log 2>&1 &
+        sleep 6
+        if ! pidof dhcpcd >/dev/null 2>&1; then
+            dhcpcd -4 eth1 eth2 >/tmp/dhcpcd-uplink.log 2>&1 &
+        fi
 
-        # --- 配置 CPE 管理路由和防火墙规则 ---
-        # CPE 管理流量不能走 MASQUERADE, 否则源 IP 被改导致 CPE 不响应
-        # 清理旧的重复规则 (每次部署都加, 累积)
-        while iptables -t nat -D POSTROUTING -d 192.168.71.0/24 -j ACCEPT 2>/dev/null; do :; done
-        iptables -t nat -I POSTROUTING 1 -d 192.168.71.0/24 -j ACCEPT 2>/dev/null || true
-        # 防止 192.168.71.x 从其他节点通过 GRE 隧道泄漏过来控制本机 CPE
-        iptables -D FORWARD -d 192.168.71.0/24 -j DROP 2>/dev/null || true
-        iptables -I FORWARD -d 192.168.71.0/24 -j DROP 2>/dev/null || true
-        iptables -D OUTPUT -d 192.168.71.0/24 -o tgre+ -j DROP 2>/dev/null || true
-        iptables -I OUTPUT -d 192.168.71.0/24 -o tgre+ -j DROP 2>/dev/null || true
-        # 纯 /32 路由, 内核自动用接口主 IP 做 ARP 源地址
-        ip route replace ${cpe_eth1}/32 dev eth1
-        ip route replace ${cpe_eth2}/32 dev eth2
+        # 防止重复部署后同一个 STA 口残留多个 192.168.10.x, 保留内核第一个地址。
+        for iface in eth1 eth2; do
+            [ -e /sys/class/net/\$iface ] || continue
+            ip addr show \$iface 2>/dev/null | awk '/inet / {print \$2}' > /tmp/olsrd2-\$iface.ips
+            keep=\$(sed -n '1p' /tmp/olsrd2-\$iface.ips)
+            sed -n '2,\$p' /tmp/olsrd2-\$iface.ips | while read ip; do
+                ip addr del \"\$ip\" dev \$iface 2>/dev/null && \
+                    echo \"  删除重复 \$iface IP: \$ip (保留 \$keep)\"
+            done
+            rm -f /tmp/olsrd2-\$iface.ips
+        done
 
     "
 }
@@ -811,7 +870,11 @@ main() {
 
     build_binary
     build_gre_meshd
-    build_linkd
+    if [ "$CORE_ONLY" = false ]; then
+        build_linkd
+    else
+        say "core-only: 跳过 linkd 编译"
+    fi
     auto_assign_subnet
 
     if $DRY_RUN; then
@@ -824,9 +887,13 @@ main() {
     remove_auto_start
     deploy_files
     configure_downlink
-    configure_wapi_mgmt   # 路由+防火墙+dhcpcd — 必须在 olsrd2 之前, 否则接口重配置导致 Bad FD
+    configure_sta_dhcp    # 清理旧管理网并启动 DHCP, 不登录 CPE HTTP 页面
     start_service          # olsrd2 启动时接口已稳定
-    deploy_linkd           # linkd InitialConnect 先建立 WAPI
+    if [ "$CORE_ONLY" = false ]; then
+        deploy_linkd       # linkd 仅监控, 不登录 CPE HTTP, 不切换 AP
+    else
+        say "core-only: 跳过 linkd 部署"
+    fi
     deploy_gre_meshd       # gre-meshd 后启动, NHDP 就绪后自动建隧道
     save_subnet
 

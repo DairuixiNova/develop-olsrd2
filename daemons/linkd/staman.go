@@ -43,11 +43,11 @@ func newStubStaManager(l *logger) *stubStaManager {
 }
 
 func (s *stubStaManager) ScanAndSwitch(badIface string) error {
-	s.log.warn("STUB: ScanAndSwitch(badIface=%s) — 需要配置 WAPI CPE 连接信息", badIface)
+	s.log.warn("STUB: ScanAndSwitch(badIface=%s) — WAPI HTTP 控制已禁用, 不切换 AP", badIface)
 	return nil
 }
 
-func (s *stubStaManager) KeepTokenAlive() {}
+func (s *stubStaManager) KeepTokenAlive()                {}
 func (s *stubStaManager) queryDistance(iface string) int { return -1 }
 
 // ============================================================
@@ -56,12 +56,14 @@ func (s *stubStaManager) queryDistance(iface string) int { return -1 }
 
 // WapiConfig STA 连接配置
 type WapiConfig struct {
-	Band           string // 扫描频段, "5g" 或 "2g"
-	Encryption     string // 加密类型, "wapi-psk" / "psk2" / 等
-	Key            string // WiFi 密码
-	PreferredSSID  string // 首选 SSID, 空则选信号最强
-	MinRSSI        int    // 最低 RSSI 阈值, 默认 -80
-	ConnectTimeout int    // 连接超时秒数, 默认 60
+	Band              string // 扫描频段, "5g" 或 "2g"
+	Encryption        string // 加密类型, "wapi-psk" / "psk2" / 等
+	Key               string // WiFi 密码
+	PreferredSSID     string // 首选 SSID, 空则选信号最强
+	PreferredSSIDEth1 string // eth1 固定 SSID, 空则回退到 PreferredSSID
+	PreferredSSIDEth2 string // eth2 固定 SSID, 空则回退到 PreferredSSID
+	MinRSSI           int    // 最低 RSSI 阈值, 默认 -80
+	ConnectTimeout    int    // 连接超时秒数, 默认 60
 }
 
 // ============================================================
@@ -121,6 +123,39 @@ func (w *wapiStaManager) clientFor(iface string) *WapiClient {
 // HasEth2 是否配置了 eth2 CPE
 func (w *wapiStaManager) HasEth2() bool {
 	return w.clientEth2 != nil
+}
+
+func splitSSIDPolicy(policy string) []string {
+	var ssids []string
+	for _, s := range strings.Split(policy, ",") {
+		ssid := strings.TrimSpace(s)
+		if ssid != "" {
+			ssids = append(ssids, ssid)
+		}
+	}
+	return ssids
+}
+
+func ssidMatchesPolicy(ssid, policy string) bool {
+	if policy == "" {
+		return false
+	}
+	for _, allowed := range splitSSIDPolicy(policy) {
+		if ssid == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *wapiStaManager) preferredSSIDFor(iface string) string {
+	if strings.HasPrefix(iface, "eth2") && w.config.PreferredSSIDEth2 != "" {
+		return w.config.PreferredSSIDEth2
+	}
+	if strings.HasPrefix(iface, "eth1") && w.config.PreferredSSIDEth1 != "" {
+		return w.config.PreferredSSIDEth1
+	}
+	return w.config.PreferredSSID
 }
 
 // ============================================================
@@ -236,6 +271,11 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 		w.log.warn("劣化切换: %s 无对应 CPE, 跳过", badIface)
 		return nil
 	}
+
+	if w.preferredSSIDFor(badIface) == "" {
+		w.log.warn("%s: 未配置固定 SSID, 禁止自动切换", badIface)
+		return nil
+	}
 	w.log.info("劣化切换开始: iface=%s currentDist=%d", badIface, currentDist)
 
 	// 1. 检查 lock
@@ -329,6 +369,9 @@ func (w *wapiStaManager) ScanAndSwitch(badIface string) error {
 	// 6. 全不合格: 选已尝试中最好的
 	if len(tried) > 0 {
 		best := w.pickBestTrial(tried, currentDist)
+		if best == nil {
+			return fmt.Errorf("%s: 候选路径均禁止 (直连GW)", badIface)
+		}
 		w.log.warn("%s: 全部不合格, 回退到 %s (distance=%d)", badIface, best.ssid, best.distance)
 		return w.switchToSSID(client, badIface, best.ssid, w.config.Encryption, w.config.Key)
 	}
@@ -348,6 +391,7 @@ func (w *wapiStaManager) filterCandidates(results []ScanResult, iface string, ex
 	cooldowns := w.apCooldowns[iface]
 	now := time.Now()
 	w.mu.Unlock()
+	policy := w.preferredSSIDFor(iface)
 
 	for _, r := range results {
 		rssi, err := strconv.Atoi(r.RSSI)
@@ -357,17 +401,10 @@ func (w *wapiStaManager) filterCandidates(results []ScanResult, iface string, ex
 		if excludeBSSID != "" && r.Address == excludeBSSID {
 			continue
 		}
-		// 白名单: 配置了 preferred_ssid 时只允许列表中的 SSID
-		if w.config.PreferredSSID != "" {
-			allowed := false
+		// 白名单: 优先按接口固定 SSID 限定, 否则回退到通用白名单
+		if policy != "" {
 			ssid := strings.Trim(r.ESSID, "\"")
-			for _, s := range strings.Split(w.config.PreferredSSID, ",") {
-				if ssid == strings.TrimSpace(s) {
-					allowed = true
-					break
-				}
-			}
-			if !allowed {
+			if !ssidMatchesPolicy(ssid, policy) {
 				continue
 			}
 		}
@@ -388,6 +425,9 @@ func (w *wapiStaManager) filterCandidates(results []ScanResult, iface string, ex
 
 // isBetterPath 判断新路径是否比原来好
 func (w *wapiStaManager) isBetterPath(oldDist, newDist int, newRSSI, iface, bssid string) bool {
+	if newDist == 1 {
+		return false
+	}
 	if newDist >= 0 && oldDist >= 0 {
 		if newDist < oldDist {
 			return true // 跳数更少: 更好
@@ -415,16 +455,26 @@ func (w *wapiStaManager) lastRSSI(iface, bssid string) string {
 }
 
 func (w *wapiStaManager) pickBestTrial(tried []apTrial, currentDist int) *apTrial {
-	best := &tried[0]
+	var best *apTrial
 	for i := range tried {
-		if tried[i].distance < best.distance ||
+		if tried[i].distance == 1 {
+			continue
+		}
+		if best == nil ||
+			tried[i].distance < best.distance ||
 			(tried[i].distance == best.distance && tried[i].rssi > best.rssi) {
 			best = &tried[i]
 		}
 	}
+	if best == nil {
+		return nil
+	}
 	// 都劣于原路径: 至少要选 distance 不变的
 	if best.distance > currentDist {
 		for i := range tried {
+			if tried[i].distance == 1 {
+				continue
+			}
 			if tried[i].distance == currentDist {
 				return &tried[i]
 			}
@@ -536,8 +586,8 @@ func ensureCPERoutes() {
 	}
 }
 
-// removeLinkLocalIPs 删除所有接口上的 169.254.x.x link-local 地址
-// 这些地址会导致 olsrd2 路由走错接口, 必须持续清理
+// removeLinkLocalIPs 删除所有接口上的 169.254.x.x link-local 地址。
+// 这些地址会导致 olsrd2 路由走错接口, 必须持续清理。
 func removeLinkLocalIPs() {
 	for _, iface := range []string{"eth1", "eth2"} {
 		out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
@@ -547,6 +597,29 @@ func removeLinkLocalIPs() {
 		re := regexp.MustCompile(`inet\s+(169\.254\.[0-9]+\.[0-9]+)/[0-9]+`)
 		for _, m := range re.FindAllStringSubmatch(string(out), -1) {
 			exec.Command("ip", "addr", "del", m[1]+"/16", "dev", iface).Run()
+		}
+	}
+}
+
+// removeMgmtIPs 清理旧 CPE 管理网地址/路由。
+// 默认模式不登录 CPE HTTP 页面, eth1/eth2 只保留业务网 DHCP 地址。
+func removeMgmtIPs() {
+	for _, iface := range []string{"eth1", "eth2"} {
+		out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
+		if err == nil {
+			re := regexp.MustCompile(`inet\s+(192\.168\.71\.[0-9]+/[0-9]+)`)
+			for _, m := range re.FindAllStringSubmatch(string(out), -1) {
+				exec.Command("ip", "addr", "del", m[1], "dev", iface).Run()
+			}
+		}
+
+		routeOut, err := exec.Command("ip", "route", "show", "dev", iface).Output()
+		if err != nil {
+			continue
+		}
+		routeRe := regexp.MustCompile(`(?m)^(192\.168\.71\.[0-9]+(?:/[0-9]+)?)\s`)
+		for _, m := range routeRe.FindAllStringSubmatch(string(routeOut), -1) {
+			exec.Command("ip", "route", "del", m[1], "dev", iface).Run()
 		}
 	}
 }
@@ -745,6 +818,10 @@ func (w *wapiStaManager) ScanEth(iface, band string) ([]ScanResult, error) {
 
 // switchToSSID 切换到指定 SSID (调用者负责 login/logout 和 running 标志)
 func (w *wapiStaManager) switchToSSID(client *WapiClient, iface, ssid, encryption, key string) error {
+	policy := w.preferredSSIDFor(iface)
+	if policy != "" && !ssidMatchesPolicy(ssid, policy) {
+		return fmt.Errorf("%s 仅允许连接 %s", iface, policy)
+	}
 	enc := encryption
 	k := key
 	if enc == "" {

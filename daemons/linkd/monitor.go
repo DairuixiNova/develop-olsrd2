@@ -28,7 +28,6 @@ const (
 	consecutiveHit       = 15              // 连续超标次数 (15次×2s=30s)
 	densityHit           = 8               // 密度阈值: 窗口内坏采样>=8次触发
 	switchCooldown       = 5 * time.Minute // 切换后冷却期, 防止乒乓切换
-	gwOriginator         = "192.168.10.1"  // GW 的 OLSR originator, 直连GW时跳数=1不切换
 )
 
 var missedHelloRe = regexp.MustCompile(`missed_hello=(\d+)`)
@@ -159,27 +158,13 @@ func (d *DegradationDetector) Feed(metrics []LinkMetric) {
 	}
 	d.mu.Unlock()
 
-	// L2 节点直接连 GW (跳数1): 永远不切换, GW 挂也等恢复
-	ifaceHasGW := make(map[string]bool)
-	for _, m := range metrics {
-		if m.Originator == gwOriginator {
-			ifaceHasGW[m.Iface] = true
-		}
-	}
-	// 即使 GW 暂时不可达, 检查 OLSR 路由 hop 数: 曾经 hop=1 就锁定所有接口
+	// 直连 GW (跳数1) 被禁止: 只记录状态, 不把它当作可选终点
 	dist := d.staMgr.queryDistance("")
 	if dist == 1 {
-		for iface := range d.windows {
-			ifaceHasGW[iface] = true
-		}
-		d.log.info("hop=%d (直连GW), lock all ifaces", dist)
+		d.log.warn("hop=%d (直连GW), 禁止选择", dist)
 	}
 
 	for _, a := range actions {
-		if ifaceHasGW[a.iface] {
-			d.log.warn("劣化切换跳过: iface=%s GW直连(跳数1), 无更好路径", a.iface)
-			continue
-		}
 		d.mu.Lock()
 		if last, ok := d.lastSwitch[a.iface]; ok && time.Since(last) < switchCooldown {
 			d.log.warn("劣化切换冷却中: iface=%s (距上次切换 %v < %v)", a.iface, time.Since(last), switchCooldown)

@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -45,6 +46,11 @@ const (
 	tunnelIPPoolOct3 = 254       // 隧道 IP 使用 10.254.x.x
 	originatorPrefix = "10.255." // 节点 originator 前缀
 	downlinkConf     = "/etc/gre-meshd-downlink"
+
+	linkProbeFailLimit        = 5                // 连续探测失败阈值 (5次×2s≈10s)
+	linkRecoverCooldown       = 45 * time.Second // 单接口自愈冷却, 避免反复抖动
+	uplinkDhcpRecoverCooldown = 25 * time.Second // L3 双上联共享 dhcpcd, 恢复动作需要合并
+	maxDownlinkProbePeer      = 4                // 下行口最多探测的租约/邻居数
 )
 
 var wapiSubnet = netip.MustParsePrefix("192.168.10.0/24") // WAPI AP 骨干网
@@ -549,6 +555,12 @@ func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interf
 func getUplinkGateways(log *logger) map[string]string {
 	gateways := make(map[string]string)
 	for _, iface := range []string{"eth1", "eth2"} {
+		if gw := getDefaultGatewayForIface(iface); gw != "" {
+			gateways[iface] = gw
+			log.debug("getUplinkGateways: %s -> %s (default route)", iface, gw)
+			continue
+		}
+
 		out, err := exec.Command("ip", "-4", "addr", "show", "dev", iface).Output()
 		if err != nil {
 			continue
@@ -566,6 +578,663 @@ func getUplinkGateways(log *logger) map[string]string {
 		}
 	}
 	return gateways
+}
+
+func getDefaultGatewayForIface(iface string) string {
+	out, err := exec.Command("ip", "-4", "route", "show", "default", "dev", iface).Output()
+	if err != nil {
+		return ""
+	}
+
+	fields := strings.Fields(string(out))
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] == "via" && net.ParseIP(fields[i+1]) != nil {
+			return fields[i+1]
+		}
+	}
+	return ""
+}
+
+// ============================================================
+// 物理链路自愈
+// ============================================================
+
+type downlinkSpec struct {
+	iface  string
+	ip     string
+	prefix int
+}
+
+type ifaceProbeState struct {
+	failCount   int
+	lastRecover time.Time
+}
+
+type linkSelfHealer struct {
+	states                 map[string]*ifaceProbeState
+	lastUplinkDhcpRecovery time.Time
+}
+
+func newLinkSelfHealer() *linkSelfHealer {
+	return &linkSelfHealer{states: make(map[string]*ifaceProbeState)}
+}
+
+func (h *linkSelfHealer) state(key string) *ifaceProbeState {
+	st := h.states[key]
+	if st == nil {
+		st = &ifaceProbeState{}
+		h.states[key] = st
+	}
+	return st
+}
+
+func (h *linkSelfHealer) reset(key string) {
+	if st := h.states[key]; st != nil {
+		st.failCount = 0
+	}
+}
+
+func uplinkIfaces() []string {
+	return []string{"eth1", "eth2"}
+}
+
+func (h *linkSelfHealer) check(active map[string]neighborInfo, uplinkGWs map[string]string, log *logger) {
+	spec := readDownlinkSpec()
+	if spec == nil {
+		return
+	}
+
+	h.checkUplinks(active, uplinkGWs, log)
+	h.checkDownlink(active, spec, log)
+}
+
+func (h *linkSelfHealer) checkUplinks(active map[string]neighborInfo, uplinkGWs map[string]string, log *logger) {
+	missingAddrIfaces := make([]string, 0, 2)
+
+	for _, iface := range uplinkIfaces() {
+		key := "uplink:" + iface
+		gw := uplinkGWs[iface]
+		if gw == "" {
+			if hasActiveNeighborOnIface(active, iface) {
+				h.reset(key)
+				continue
+			}
+			missingAddrIfaces = append(missingAddrIfaces, iface)
+			continue
+		}
+		if !ifaceHasUplinkAddr(iface) {
+			missingAddrIfaces = append(missingAddrIfaces, iface)
+			continue
+		}
+		if hasActiveNeighborOnIface(active, iface) {
+			h.reset(key)
+			continue
+		}
+
+		h.probeOrRecover("uplink", iface, []string{gw}, log, func() {
+			recoverUplinkIface(iface, gw, log)
+		})
+	}
+
+	h.recoverMissingUplinkAddrs(missingAddrIfaces, log)
+}
+
+func (h *linkSelfHealer) checkDownlink(active map[string]neighborInfo, spec *downlinkSpec, log *logger) {
+	key := "downlink:" + spec.iface
+	if hasActiveNeighborOnIface(active, spec.iface) {
+		h.reset(key)
+		return
+	}
+
+	peers := getDownlinkPeerCandidates(spec)
+	if len(peers) == 0 {
+		h.reset(key)
+		ensureDnsmasqRunning(log)
+		return
+	}
+
+	h.probeOrRecover("downlink", spec.iface, peers, log, func() {
+		recoverDownlinkIface(spec, peers, log)
+	})
+}
+
+func (h *linkSelfHealer) probeOrRecover(role, iface string, peers []string, log *logger, recoverFn func()) {
+	key := role + ":" + iface
+	st := h.state(key)
+
+	if !ifaceCarrierUp(iface) {
+		st.failCount = 0
+		return
+	}
+
+	if peer, ok := probeAnyPeer(iface, peers); ok {
+		if st.failCount > 0 {
+			log.info("SELFHEAL %s %s: probe recovered via %s", role, iface, peer)
+		}
+		st.failCount = 0
+		return
+	}
+
+	for _, peer := range peers {
+		flushPeerNeigh(iface, peer)
+	}
+
+	st.failCount++
+	if st.failCount == 1 {
+		log.debug("SELFHEAL %s %s: probe failed (%s)", role, iface, strings.Join(peers, ","))
+	}
+	if st.failCount < linkProbeFailLimit {
+		return
+	}
+
+	if !st.lastRecover.IsZero() && time.Since(st.lastRecover) < linkRecoverCooldown {
+		if st.failCount == linkProbeFailLimit {
+			log.debug("SELFHEAL %s %s: recovery suppressed by cooldown", role, iface)
+		}
+		return
+	}
+
+	recoverFn()
+	st.failCount = 0
+	st.lastRecover = time.Now()
+}
+
+func (h *linkSelfHealer) recoverMissingUplinkAddrs(ifaces []string, log *logger) {
+	if len(ifaces) == 0 {
+		return
+	}
+
+	due := make([]string, 0, len(ifaces))
+	for _, iface := range ifaces {
+		key := "uplink:" + iface
+		st := h.state(key)
+
+		if !ifaceCarrierUp(iface) {
+			st.failCount = 0
+			continue
+		}
+		if ifaceHasUplinkAddr(iface) {
+			st.failCount = 0
+			continue
+		}
+
+		st.failCount++
+		if st.failCount == 1 {
+			log.debug("SELFHEAL uplink %s: carrier up but no /24 IPv4 address", iface)
+		}
+		if st.failCount >= linkProbeFailLimit {
+			due = append(due, iface)
+		}
+	}
+	if len(due) == 0 {
+		return
+	}
+
+	if !h.lastUplinkDhcpRecovery.IsZero() && time.Since(h.lastUplinkDhcpRecovery) < uplinkDhcpRecoverCooldown {
+		log.debug("SELFHEAL uplinks %s: DHCP recovery suppressed by shared cooldown", strings.Join(due, ","))
+		return
+	}
+
+	log.warn("SELFHEAL uplinks %s: carrier up but DHCP address missing, resetting iface(s) and restarting DHCP",
+		strings.Join(due, ","))
+	recoverUplinkDHCP(due, log)
+
+	now := time.Now()
+	h.lastUplinkDhcpRecovery = now
+	for _, iface := range uplinkIfaces() {
+		st := h.state("uplink:" + iface)
+		st.failCount = 0
+		st.lastRecover = now
+	}
+}
+
+func hasActiveNeighborOnIface(active map[string]neighborInfo, iface string) bool {
+	for _, info := range active {
+		if info.iface == iface {
+			return true
+		}
+	}
+	return false
+}
+
+func ifaceCarrierUp(iface string) bool {
+	data, err := os.ReadFile("/sys/class/net/" + iface + "/carrier")
+	if err == nil {
+		return strings.TrimSpace(string(data)) == "1"
+	}
+
+	ok, out, _ := run(2*time.Second, "ip", "link", "show", "dev", iface)
+	return ok && strings.Contains(out, "UP")
+}
+
+func ifaceExists(iface string) bool {
+	_, err := os.Stat("/sys/class/net/" + iface)
+	return err == nil
+}
+
+func existingUplinkIfaces() []string {
+	ifaces := make([]string, 0, 2)
+	for _, iface := range uplinkIfaces() {
+		if ifaceExists(iface) {
+			ifaces = append(ifaces, iface)
+		}
+	}
+	return ifaces
+}
+
+func ifaceHasUplinkAddr(iface string) bool {
+	ok, out, _ := run(2*time.Second, "ip", "-4", "addr", "show", "dev", iface)
+	if !ok {
+		return false
+	}
+
+	re := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)`)
+	for _, m := range re.FindAllStringSubmatch(out, -1) {
+		prefix, _ := strconv.Atoi(m[2])
+		if prefix == 24 && isUsableIPv4(m[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func probeAnyPeer(iface string, peers []string) (string, bool) {
+	for _, peer := range peers {
+		if probeIPv4(iface, peer) {
+			return peer, true
+		}
+	}
+	return "", false
+}
+
+func probeIPv4(iface, peer string) bool {
+	if iface == "" || !isUsableIPv4(peer) {
+		return false
+	}
+
+	ok, _, _ := run(2*time.Second, "ping", "-n", "-I", iface, "-c", "1", "-W", "1", peer)
+	return ok
+}
+
+func isUsableIPv4(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	return addr.Is4() && !addr.IsLoopback() && !addr.IsLinkLocalUnicast() && !addr.IsMulticast()
+}
+
+func flushPeerNeigh(iface, peer string) {
+	if iface == "" || peer == "" {
+		return
+	}
+	run(2*time.Second, "ip", "neigh", "del", peer, "dev", iface)
+	run(2*time.Second, "ip", "neigh", "flush", "to", peer, "dev", iface)
+}
+
+func flushIfaceNeigh(iface string) {
+	if iface == "" {
+		return
+	}
+	run(3*time.Second, "ip", "neigh", "flush", "dev", iface)
+}
+
+func recoverUplinkIface(iface, gw string, log *logger) {
+	if gw != "" {
+		log.warn("SELFHEAL uplink %s: gateway %s unreachable with carrier up, resetting iface and DHCP", iface, gw)
+		flushPeerNeigh(iface, gw)
+	} else {
+		log.warn("SELFHEAL uplink %s: carrier up but DHCP address missing, resetting iface and DHCP", iface)
+	}
+	if recoverUplinkDHCP([]string{iface}, log) {
+		log.info("SELFHEAL uplink %s: DHCP restart requested", iface)
+	}
+}
+
+func recoverUplinkDHCP(resetIfaces []string, log *logger) bool {
+	startIfaces := existingUplinkIfaces()
+	if len(startIfaces) == 0 {
+		log.warn("SELFHEAL uplinks: no uplink interfaces found for DHCP restart")
+		return false
+	}
+
+	resetSet := make(map[string]bool)
+	for _, iface := range resetIfaces {
+		if ifaceExists(iface) {
+			resetSet[iface] = true
+		}
+	}
+	if len(resetSet) == 0 {
+		for _, iface := range startIfaces {
+			if ifaceCarrierUp(iface) && !ifaceHasUplinkAddr(iface) {
+				resetSet[iface] = true
+			}
+		}
+	}
+
+	resetList := make([]string, 0, len(resetSet))
+	for _, iface := range startIfaces {
+		if resetSet[iface] {
+			resetList = append(resetList, iface)
+		}
+	}
+	log.info("SELFHEAL uplinks: restarting DHCP for %s, resetting %s",
+		strings.Join(startIfaces, ","), strings.Join(resetList, ","))
+
+	runSh(6*time.Second, "killall -9 udhcpc dhcpcd 2>/dev/null || true")
+	time.Sleep(1 * time.Second)
+
+	for _, iface := range resetList {
+		removeIfaceIPv4Addrs(iface, log)
+		removeIfaceLeaseFiles(iface)
+		flushIfaceNeigh(iface)
+		resetIfaceLink(iface, log)
+	}
+	for _, iface := range startIfaces {
+		removeIfaceLeaseFiles(iface)
+	}
+
+	ok := startDhcpcdForIfaces(startIfaces, log)
+	time.Sleep(2 * time.Second)
+	for _, iface := range startIfaces {
+		removeIfaceLinkLocalAddrs(iface, log)
+	}
+	return ok
+}
+
+func startDhcpcdForIfaces(ifaces []string, log *logger) bool {
+	if len(ifaces) == 0 {
+		return false
+	}
+	ifaceArgs := strings.Join(ifaces, " ")
+	scripts := []string{
+		"dhcpcd -4 -L " + ifaceArgs + " >/tmp/dhcpcd-uplink.log 2>&1 &",
+		"dhcpcd -4 --noipv4ll " + ifaceArgs + " >/tmp/dhcpcd-uplink.log 2>&1 &",
+		"dhcpcd -4 " + ifaceArgs + " >/tmp/dhcpcd-uplink.log 2>&1 &",
+	}
+	for _, script := range scripts {
+		runSh(5*time.Second, script)
+		time.Sleep(1500 * time.Millisecond)
+		if processRunning("dhcpcd") {
+			return true
+		}
+	}
+
+	ok, _, errOut := runSh(5*time.Second, "dhcpcd >/tmp/dhcpcd-uplink.log 2>&1 &")
+	time.Sleep(1500 * time.Millisecond)
+	if processRunning("dhcpcd") {
+		return true
+	}
+	if !ok {
+		log.warn("SELFHEAL uplinks: dhcpcd start failed: %s", errOut)
+	} else {
+		log.warn("SELFHEAL uplinks: dhcpcd did not stay running")
+	}
+	return false
+}
+
+func processRunning(name string) bool {
+	if name == "" {
+		return false
+	}
+	ok, out, _ := runSh(3*time.Second, "pidof "+name+" 2>/dev/null || pgrep -x "+name+" 2>/dev/null")
+	return ok && strings.TrimSpace(out) != ""
+}
+
+func resetIfaceLink(iface string, log *logger) {
+	if iface == "" || !ifaceExists(iface) {
+		return
+	}
+
+	log.debug("SELFHEAL %s: resetting link and PHY", iface)
+	tuneIfacePHY(iface)
+	run(5*time.Second, "ip", "link", "set", iface, "down")
+	time.Sleep(1500 * time.Millisecond)
+	run(5*time.Second, "ip", "link", "set", iface, "up")
+	time.Sleep(500 * time.Millisecond)
+	tuneIfacePHY(iface)
+	run(3*time.Second, "ethtool", "-r", iface)
+	flushIfaceNeigh(iface)
+}
+
+func tuneIfacePHY(iface string) {
+	run(3*time.Second, "ethtool", "--set-eee", iface, "eee", "off")
+	run(3*time.Second, "ethtool", "-A", iface, "rx", "on", "tx", "on")
+}
+
+func removeIfaceIPv4Addrs(iface string, log *logger) {
+	ok, out, _ := run(3*time.Second, "ip", "-4", "addr", "show", "dev", iface)
+	if !ok {
+		return
+	}
+
+	re := regexp.MustCompile(`inet\s+(\d+\.\d+\.\d+\.\d+/\d+)`)
+	for _, m := range re.FindAllStringSubmatch(out, -1) {
+		addr := m[1]
+		if strings.HasPrefix(addr, "127.") {
+			continue
+		}
+		if ok, _, _ := run(3*time.Second, "ip", "addr", "del", addr, "dev", iface); ok {
+			log.info("SELFHEAL uplink %s: removed stale IPv4 %s", iface, addr)
+		}
+	}
+}
+
+func renewDhcpcdIface(iface string, log *logger) bool {
+	if iface == "" {
+		return false
+	}
+	run(5*time.Second, "dhcpcd", "-k", iface)
+	time.Sleep(500 * time.Millisecond)
+
+	ok, _, errOut := run(12*time.Second, "dhcpcd", "-4", "-L", iface)
+	if ok {
+		removeIfaceLinkLocalAddrs(iface, log)
+		return true
+	}
+	ok, _, errOut = run(12*time.Second, "dhcpcd", "-4", "--noipv4ll", iface)
+	if ok {
+		removeIfaceLinkLocalAddrs(iface, log)
+		return true
+	}
+	ok, _, errOut = run(12*time.Second, "dhcpcd", iface)
+	if ok {
+		removeIfaceLinkLocalAddrs(iface, log)
+		return true
+	}
+	log.warn("SELFHEAL uplink %s: dhcpcd renew failed: %s", iface, errOut)
+	return false
+}
+
+func removeIfaceLinkLocalAddrs(iface string, log *logger) {
+	ok, out, _ := run(3*time.Second, "ip", "-4", "addr", "show", "dev", iface)
+	if !ok {
+		return
+	}
+
+	re := regexp.MustCompile(`inet\s+(169\.254\.\d+\.\d+/\d+)`)
+	for _, m := range re.FindAllStringSubmatch(out, -1) {
+		if ok, _, _ := run(3*time.Second, "ip", "addr", "del", m[1], "dev", iface); ok {
+			log.info("SELFHEAL uplink %s: removed link-local IPv4 %s", iface, m[1])
+		}
+	}
+}
+
+func removeIfaceLeaseFiles(iface string) {
+	patterns := []string{
+		"/var/db/dhcpcd/" + iface + ".lease",
+		"/var/lib/dhcpcd/" + iface + ".lease",
+		"/var/lib/dhcpcd/" + iface + "*.lease",
+		"/var/lib/dhcpcd/" + iface + "*.lease6",
+		"/run/dhcpcd/" + iface + ".lease",
+		"/var/lib/misc/udhcpc*" + iface + "*.lease",
+	}
+	for _, pattern := range patterns {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			continue
+		}
+		for _, path := range matches {
+			os.Remove(path)
+		}
+	}
+}
+
+func readDownlinkSpec() *downlinkSpec {
+	data, err := os.ReadFile(downlinkConf)
+	if err != nil {
+		return nil
+	}
+
+	line := strings.TrimSpace(string(data))
+	re := regexp.MustCompile(`^(\S+)=(\d+\.\d+\.\d+\.\d+)/(\d+)$`)
+	m := re.FindStringSubmatch(line)
+	if m == nil {
+		return nil
+	}
+
+	prefix, err := strconv.Atoi(m[3])
+	if err != nil || prefix <= 0 || prefix > 32 {
+		return nil
+	}
+	return &downlinkSpec{iface: m[1], ip: m[2], prefix: prefix}
+}
+
+func getDownlinkPeerCandidates(spec *downlinkSpec) []string {
+	seen := make(map[string]bool)
+	peers := make([]string, 0, maxDownlinkProbePeer)
+	addPeer := func(peer string) {
+		if len(peers) >= maxDownlinkProbePeer || seen[peer] || !isDownlinkPeer(spec, peer) {
+			return
+		}
+		seen[peer] = true
+		peers = append(peers, peer)
+	}
+
+	for _, path := range []string{
+		"/var/lib/misc/dnsmasq.leases",
+		"/tmp/dnsmasq.leases",
+		"/var/lib/dnsmasq/dnsmasq.leases",
+		"/var/run/dnsmasq/dnsmasq.leases",
+	} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 3 {
+				addPeer(fields[2])
+			}
+		}
+	}
+
+	ok, out, _ := run(3*time.Second, "ip", "neigh", "show", "dev", spec.iface)
+	if ok {
+		for _, line := range strings.Split(out, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) > 0 {
+				addPeer(fields[0])
+			}
+		}
+	}
+
+	return peers
+}
+
+func isDownlinkPeer(spec *downlinkSpec, peer string) bool {
+	if spec == nil || peer == spec.ip || !isUsableIPv4(peer) {
+		return false
+	}
+	return isSameSubnet(spec.ip, peer, spec.prefix)
+}
+
+func ensureDnsmasqRunning(log *logger) {
+	if processRunning("dnsmasq") {
+		return
+	}
+
+	ok, _, errOut := runSh(6*time.Second, "systemctl start dnsmasq 2>/dev/null || dnsmasq")
+	if ok {
+		log.info("dnsmasq started")
+	} else {
+		log.warn("dnsmasq start failed: %s", errOut)
+	}
+}
+
+func recoverDownlinkIface(spec *downlinkSpec, peers []string, log *logger) {
+	if len(peers) > 0 {
+		log.warn("SELFHEAL downlink %s: peers %s unreachable with carrier up, bouncing iface and restarting dnsmasq",
+			spec.iface, strings.Join(peers, ","))
+	} else {
+		log.warn("SELFHEAL downlink %s: carrier up but no NHDP peers or DHCP leases, bouncing iface and restarting dnsmasq",
+			spec.iface)
+	}
+
+	removeDnsmasqLeases(peers, log)
+	flushIfaceNeigh(spec.iface)
+	resetIfaceLink(spec.iface, log)
+	persistIfaceStanza(spec.iface, spec.ip, spec.prefix, log)
+
+	ok, _, errOut := runSh(6*time.Second, "killall -9 dnsmasq 2>/dev/null; sleep 1; dnsmasq")
+	if ok {
+		log.info("SELFHEAL downlink %s: dnsmasq restarted", spec.iface)
+	} else {
+		log.warn("SELFHEAL downlink %s: dnsmasq restart failed: %s", spec.iface, errOut)
+	}
+	run(3*time.Second, "arping", "-U", "-I", spec.iface, "-c", "2", spec.ip)
+}
+
+func removeDnsmasqLeases(peers []string, log *logger) {
+	if len(peers) == 0 {
+		return
+	}
+	peerSet := make(map[string]bool, len(peers))
+	for _, peer := range peers {
+		peerSet[peer] = true
+	}
+
+	for _, path := range []string{
+		"/var/lib/misc/dnsmasq.leases",
+		"/tmp/dnsmasq.leases",
+		"/var/lib/dnsmasq/dnsmasq.leases",
+		"/var/run/dnsmasq/dnsmasq.leases",
+	} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+
+		lines := strings.Split(string(data), "\n")
+		kept := make([]string, 0, len(lines))
+		removed := make([]string, 0, len(peers))
+		for _, line := range lines {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				continue
+			}
+			fields := strings.Fields(trimmed)
+			if len(fields) >= 3 && peerSet[fields[2]] {
+				removed = append(removed, fields[2])
+				continue
+			}
+			kept = append(kept, trimmed)
+		}
+		if len(removed) == 0 {
+			continue
+		}
+
+		content := ""
+		if len(kept) > 0 {
+			content = strings.Join(kept, "\n") + "\n"
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			log.warn("SELFHEAL downlink: failed to rewrite %s", path)
+			continue
+		}
+		log.info("SELFHEAL downlink: removed stale dnsmasq lease(s) %s from %s",
+			strings.Join(removed, ","), path)
+	}
 }
 
 // ============================================================
@@ -798,7 +1467,21 @@ func getNextTunnelName() string {
 	return fmt.Sprintf("%s%d", tunnelPrefix, _tunnelSeq)
 }
 
-func shouldSkipTunnel(localPhysIP, peerPhysIP string, log *logger) bool {
+func shouldSkipTunnel(localOriginator, peerOriginator, localPhysIP, peerPhysIP string, log *logger) bool {
+	localPhysAddr, localPhysErr := netip.ParseAddr(localPhysIP)
+	peerPhysAddr, peerPhysErr := netip.ParseAddr(peerPhysIP)
+	localOrigAddr, localOrigErr := netip.ParseAddr(localOriginator)
+	peerOrigAddr, peerOrigErr := netip.ParseAddr(peerOriginator)
+
+	// L2A/L2B 同挂在 WAPI 骨干网时应该互为 NHDP 邻居, 但不需要 GRE 隧道。
+	// GW 的 originator 也是 192.168.10.1, 因此 GW<->L2 不会被这条规则跳过。
+	if localPhysErr == nil && peerPhysErr == nil && localOrigErr == nil && peerOrigErr == nil &&
+		wapiSubnet.Contains(localPhysAddr) && wapiSubnet.Contains(peerPhysAddr) &&
+		!wapiSubnet.Contains(localOrigAddr) && !wapiSubnet.Contains(peerOrigAddr) {
+		log.info("SKIP %s: same WAPI sibling link %s <-> %s, keeping NHDP neighbor without GRE",
+			peerOriginator, localPhysIP, peerPhysIP)
+		return true
+	}
 	return false
 }
 
@@ -816,7 +1499,7 @@ func createTunnel(pt *persistentTelnet, peerOriginator string, info neighborInfo
 	}
 
 	// 2. 黑名单检查
-	if shouldSkipTunnel(localPhysIP, peerPhysIP, log) {
+	if shouldSkipTunnel(localOriginator, peerOriginator, localPhysIP, peerPhysIP, log) {
 		return nil
 	}
 
@@ -829,7 +1512,11 @@ func createTunnel(pt *persistentTelnet, peerOriginator string, info neighborInfo
 	log.info("NEW neighbor %s on %s -> creating %s (%s <-> %s)",
 		peerOriginator, iface, tunName, localTunIP, peerTunIP)
 
-	// 5. 创建 GRE 隧道
+	// 5. 固定 GRE endpoint 的物理路由, 防止 endpoint 被 OLSR 路由劫持
+	ensureEndpointRoute(peerPhysIP, iface, log)
+	cleanupLegacyOriginatorRoute(peerOriginator, peerPhysIP, iface, log)
+
+	// 6. 创建 GRE 隧道
 	ok, _, errOut := run(5*time.Second, "ip", "tunnel", "add", tunName, "mode", tunnelMode,
 		"remote", peerPhysIP, "local", localPhysIP, "ttl", strconv.Itoa(tunnelTTL))
 	if !ok {
@@ -837,10 +1524,10 @@ func createTunnel(pt *persistentTelnet, peerOriginator string, info neighborInfo
 		return nil
 	}
 
-	// 6. 启用隧道
+	// 7. 启用隧道
 	run(5*time.Second, "ip", "link", "set", tunName, "up")
 
-	// 7. 分配 /31 IP
+	// 8. 分配 /31 IP
 	ok, _, errOut = run(5*time.Second, "ip", "addr", "add", localTunIP+"/31", "dev", tunName)
 	if !ok {
 		log.err("failed to assign IP %s/31 to %s: %s", localTunIP, tunName, errOut)
@@ -848,7 +1535,7 @@ func createTunnel(pt *persistentTelnet, peerOriginator string, info neighborInfo
 		return nil
 	}
 
-	// 8. 热添加到 NHDP (HTTP)
+	// 9. 热添加到 NHDP (HTTP)
 	out, err := telnetMgmt(pt, "/add_iface "+tunName)
 	if err == nil && strings.Contains(out, "Added") {
 		log.info("/add_iface %s: OK", tunName)
@@ -859,9 +1546,6 @@ func createTunnel(pt *persistentTelnet, peerOriginator string, info neighborInfo
 		}
 		log.warn("/add_iface %s: %s", tunName, resp)
 	}
-
-	// 9. 添加 /32 路由 (防 OLSR 劫持)
-	run(5*time.Second, "ip", "route", "add", peerOriginator+"/32", "dev", iface)
 
 	return &tunnelInfo{
 		name:           tunName,
@@ -889,8 +1573,9 @@ func removeTunnel(pt *persistentTelnet, tun *tunnelInfo, log *logger) {
 		log.info("/del_iface %s: %s (continuing)", tun.name, resp)
 	}
 
-	// 2. 删除 /32 路由
-	run(5*time.Second, "ip", "route", "del", tun.peerOriginator+"/32", "dev", tun.iface)
+	// 2. 删除 GRE endpoint /32 路由, 并兼容清理旧版本错误的 originator pin
+	deletePinnedRoute(tun.peerPhysicalIP, tun.iface)
+	cleanupLegacyOriginatorRoute(tun.peerOriginator, tun.peerPhysicalIP, tun.iface, log)
 
 	// 3. 删除隧道
 	run(5*time.Second, "ip", "link", "del", tun.name)
@@ -934,15 +1619,58 @@ func findIfaceForIP(localIP string) string {
 	return ""
 }
 
-func ensureRoute(peerOriginator, devName string, log *logger) {
-	ok, out, _ := run(5*time.Second, "ip", "route", "show", peerOriginator+"/32")
-	if ok && out != "" {
+func ensureEndpointRoute(peerPhysicalIP, devName string, log *logger) {
+	if peerPhysicalIP == "" || devName == "" || devName == "unknown" || strings.Contains(peerPhysicalIP, ":") {
 		return
 	}
-	ok, _, _ = run(5*time.Second, "ip", "route", "add", peerOriginator+"/32", "dev", devName)
-	if ok {
-		log.info("ROUTE add %s/32 dev %s", peerOriginator, devName)
+
+	ok, out, _ := run(5*time.Second, "ip", "route", "show", peerPhysicalIP+"/32")
+	if ok && routeHasDirectDev(out, devName) {
+		return
 	}
+	ok, _, _ = run(5*time.Second, "ip", "route", "replace", peerPhysicalIP+"/32", "dev", devName)
+	if ok {
+		log.info("ROUTE pin GRE endpoint %s/32 dev %s", peerPhysicalIP, devName)
+	}
+}
+
+func cleanupLegacyOriginatorRoute(peerOriginator, peerPhysicalIP, devName string, log *logger) {
+	if peerOriginator == "" || peerOriginator == peerPhysicalIP ||
+		devName == "" || devName == "unknown" || strings.Contains(peerOriginator, ":") {
+		return
+	}
+
+	ok, out, _ := run(5*time.Second, "ip", "route", "show", peerOriginator+"/32")
+	if !ok || !routeHasDirectDev(out, devName) {
+		return
+	}
+	if deletePinnedRoute(peerOriginator, devName) {
+		log.info("ROUTE removed legacy originator pin %s/32 dev %s", peerOriginator, devName)
+	}
+}
+
+func deletePinnedRoute(ip, devName string) bool {
+	if ip == "" || devName == "" || devName == "unknown" || strings.Contains(ip, ":") {
+		return false
+	}
+	ok, _, _ := run(5*time.Second, "ip", "route", "del", ip+"/32", "dev", devName)
+	return ok
+}
+
+func routeHasDirectDev(routeOutput, devName string) bool {
+	for _, line := range strings.Split(routeOutput, "\n") {
+		fields := strings.Fields(line)
+		direct := true
+		for i := 0; i+1 < len(fields); i++ {
+			if fields[i] == "via" {
+				direct = false
+			}
+			if fields[i] == "dev" && fields[i+1] == devName {
+				return direct
+			}
+		}
+	}
+	return false
 }
 
 func scanExistingTunnels(localOriginator string, log *logger) map[string]*tunnelInfo {
@@ -1017,12 +1745,32 @@ func scanExistingTunnels(localOriginator string, log *logger) map[string]*tunnel
 			recovered[peerOriginator].iface = "unknown"
 		}
 
-		// 补加缺失的 /32 路由
-		ensureRoute(peerOriginator, map[bool]string{true: iface, false: tunName}[iface != ""], log)
+		// 补加 GRE endpoint 的物理 /32 路由
+		ensureEndpointRoute(remoteIP, iface, log)
 
 		log.info("recovered tunnel: %s -> %s (%s)", tunName, peerOriginator, tunIP)
 	}
 	return recovered
+}
+
+func registerRecoveredTunnels(pt *persistentTelnet, tunnels map[string]*tunnelInfo, log *logger) {
+	for _, tun := range tunnels {
+		if tun == nil || tun.name == "" {
+			continue
+		}
+
+		out, err := telnetMgmt(pt, "/add_iface "+tun.name)
+		if err == nil && strings.Contains(out, "Added") {
+			log.info("/add_iface %s: OK (startup recovery)", tun.name)
+			continue
+		}
+
+		resp := out
+		if err != nil {
+			resp = err.Error()
+		}
+		log.warn("/add_iface %s during startup recovery: %s", tun.name, resp)
+	}
 }
 
 // ============================================================
@@ -1120,17 +1868,7 @@ func setupDownlink(log *logger) {
 	}
 
 	// 3. 确保 dnsmasq 运行
-	ok, out, _ = runSh(5*time.Second, "pgrep -x dnsmasq")
-	if ok && strings.TrimSpace(out) != "" {
-		log.info("dnsmasq already running")
-	} else {
-		ok, _, _ = runSh(5*time.Second, "systemctl start dnsmasq 2>/dev/null || dnsmasq")
-		if ok {
-			log.info("dnsmasq started")
-		} else {
-			log.warn("dnsmasq start failed")
-		}
-	}
+	ensureDnsmasqRunning(log)
 
 	// 4. 在 dhcpcd.conf 中 deny downlink 接口, 防止 IPv4LL
 	denyRule := fmt.Sprintf("denyinterfaces %s", iface)
@@ -1229,6 +1967,9 @@ func mainLoop(log *logger) {
 	// 持久 telnet 连接 (复用, 避免会话耗尽+JSON解析问题)
 	pt := newPersistentTelnet(log)
 	defer pt.close()
+	registerRecoveredTunnels(pt, knownTunnels, log)
+
+	selfHealer := newLinkSelfHealer()
 
 	// 默认路由规则清理过的邻居不再重建隧道
 	blockedOriginators := make(map[string]bool)
@@ -1267,7 +2008,7 @@ func mainLoop(log *logger) {
 		if err != nil || nhdpData == nil {
 			goto sleep
 		}
-			writeRouteCache()
+		writeRouteCache()
 
 		{
 			active := filterNeighbors(nhdpData)
@@ -1284,6 +2025,8 @@ func mainLoop(log *logger) {
 				}
 			}
 			uplinkGWs := _cachedUplinkGWs
+
+			selfHealer.check(active, uplinkGWs, log)
 
 			// 处理新增/已有邻居
 			for originator, info := range active {
@@ -1315,7 +2058,8 @@ func mainLoop(log *logger) {
 						}
 						continue
 					}
-					tun.changedCount = 0
+					ensureEndpointRoute(tun.peerPhysicalIP, tun.iface, log)
+					cleanupLegacyOriginatorRoute(originator, tun.peerPhysicalIP, tun.iface, log)
 
 					// IP 变化稳定化: 独立低阈值(3次=6s), 避免隧道长时间用旧 IP
 					if tun.peerPhysicalIP != info.linkBindto {
@@ -1344,7 +2088,12 @@ func mainLoop(log *logger) {
 					tun.missCount = 0
 					tun.changedCount = 0
 					delete(knownTunnels, matched)
+					tun.peerOriginator = originator
+					tun.peerPhysicalIP = info.linkBindto
+					tun.iface = info.iface
 					knownTunnels[originator] = tun
+					ensureEndpointRoute(tun.peerPhysicalIP, tun.iface, log)
+					cleanupLegacyOriginatorRoute(originator, tun.peerPhysicalIP, tun.iface, log)
 					log.info("REMAP %s: tunnel %s key %s -> %s", info.linkBindto, tun.name, matched, originator)
 					// 恢复的隧道可能不在 olsrd2 中 (olsrd2 也重启了)
 					out, err := telnetMgmt(pt, "/add_iface "+tun.name)

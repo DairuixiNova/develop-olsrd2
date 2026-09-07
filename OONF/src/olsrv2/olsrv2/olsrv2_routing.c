@@ -72,6 +72,9 @@
 static void _run_dijkstra(struct nhdp_domain *domain, int af_family, bool use_non_ss, bool use_ss);
 static struct olsrv2_routing_entry *_add_entry(struct nhdp_domain *, struct os_route_key *prefix);
 static void _remove_entry(struct olsrv2_routing_entry *);
+static bool _get_t153_subnet_id(const struct netaddr *, uint32_t *);
+static bool _get_firsthop_preference_rank(const struct nhdp_neighbor *, uint32_t *);
+static uint32_t _apply_firsthop_preference(uint32_t, const struct nhdp_neighbor *, const struct netaddr *);
 static void _insert_into_working_tree(struct olsrv2_tc_target *target, struct nhdp_neighbor *neigh, uint32_t linkcost,
   uint32_t path_cost, uint8_t path_hops, uint8_t distance, bool single_hop, const struct netaddr *last_originator);
 static void _prepare_routes(struct nhdp_domain *);
@@ -565,6 +568,85 @@ _remove_entry(struct olsrv2_routing_entry *entry) {
 }
 
 /**
+ * Extract the T153 downlink subnet id from 10.0.N.x addresses.
+ */
+static bool
+_get_t153_subnet_id(const struct netaddr *addr, uint32_t *subnet_id) {
+  const uint8_t *bin;
+  size_t len;
+
+  if (!addr || netaddr_is_unspec(addr) || netaddr_get_address_family(addr) != AF_INET) {
+    return false;
+  }
+
+  bin = netaddr_get_binptr(addr);
+  len = netaddr_get_binlength(addr);
+  if (len < 4 || bin[0] != 10 || bin[1] != 0) {
+    return false;
+  }
+
+  *subnet_id = bin[2];
+  return true;
+}
+
+/**
+ * Return a deterministic first-hop branch rank for the L2A/L2B pair.
+ *
+ * The T153 mesh has redundant branches (L2A/L2B). Prefer the lower numbered
+ * branch while it is reachable, so forward and return routes pick the same
+ * side. When that branch disappears, the backup branch is still selected.
+ */
+static bool
+_get_firsthop_preference_rank(const struct nhdp_neighbor *neigh, uint32_t *rank) {
+  const uint8_t *bin;
+  size_t len;
+
+  if (!neigh || netaddr_is_unspec(&neigh->originator)) {
+    return false;
+  }
+
+  bin = netaddr_get_binptr(&neigh->originator);
+  len = netaddr_get_binlength(&neigh->originator);
+
+  if (netaddr_get_address_family(&neigh->originator) != AF_INET || len < 4) {
+    return false;
+  }
+
+  if (bin[0] != 10 || bin[1] != 0 || bin[3] != 1 || bin[2] > 1) {
+    return false;
+  }
+
+  *rank = bin[2];
+  return true;
+}
+
+static uint32_t
+_apply_firsthop_preference(uint32_t path_cost, const struct nhdp_neighbor *neigh, const struct netaddr *dst) {
+  uint32_t rank, dst_subnet, penalty_step, penalty;
+
+  if (!_get_firsthop_preference_rank(neigh, &rank) || rank == 0) {
+    return path_cost;
+  }
+
+  if (_get_t153_subnet_id(dst, &dst_subnet) && dst_subnet == rank) {
+    return path_cost;
+  }
+
+  penalty_step = RFC7181_METRIC_MAX + 1u;
+  if (rank > RFC7181_METRIC_INFINITE_PATH / penalty_step) {
+    penalty = RFC7181_METRIC_INFINITE_PATH;
+  }
+  else {
+    penalty = rank * penalty_step;
+  }
+
+  if (path_cost > RFC7181_METRIC_INFINITE_PATH - penalty) {
+    return RFC7181_METRIC_INFINITE_PATH;
+  }
+  return path_cost + penalty;
+}
+
+/**
  * Insert a new entry into the dijkstra working queue
  * @param target pointer to tc target
  * @param neigh next hop through which the target can be reached
@@ -599,6 +681,9 @@ _insert_into_working_tree(struct olsrv2_tc_target *target, struct nhdp_neighbor 
   /* calculate new total pathcost */
   path_cost += link_cost;
   path_hops += 1;
+  if (path_hops > 1) {
+    path_cost = _apply_firsthop_preference(path_cost, neigh, &target->prefix.dst);
+  }
 
   if (avl_is_node_added(&node->_node)) {
     /* node already in dijkstra working queue */
@@ -964,9 +1049,12 @@ _handle_nhdp_routes(struct nhdp_domain *domain) {
     if (neigh->symmetric == 0 || neighcost > RFC7181_METRIC_MAX) {
       continue;
     }
-
     /* make sure all addresses of the neighbor are better than our direct link */
     avl_for_each_element(&neigh->_neigh_addresses, naddr, _neigh_node) {
+      if (nhdp_db_neighbor_addr_is_lost(naddr)) {
+        continue;
+      }
+
       if (!olsrv2_is_nhdp_routable(&naddr->neigh_addr)) {
         /* not a routable address, check the next one */
         continue;
@@ -995,7 +1083,7 @@ _handle_nhdp_routes(struct nhdp_domain *domain) {
           continue;
         }
 
-        l2hop_pathcost += neighcost;
+        l2hop_pathcost += _apply_firsthop_preference(neighcost, neigh, &l2hop->twohop_addr);
 
         os_routing_init_sourcespec_prefix(&ssprefix, &l2hop->twohop_addr);
 

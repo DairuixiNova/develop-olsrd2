@@ -62,6 +62,8 @@
 
 /* constants and definitions */
 
+#define OLSRV2_ANSN_RESET_MIN_MESSAGES 2
+
 /* OLSRv2 message TLV array index */
 enum
 {
@@ -94,6 +96,9 @@ struct _olsrv2_data {
   /*! true if current TC is not fragmented */
   bool complete_tc;
 
+  /*! true if this TC should be marked as processed after parsing */
+  bool mark_processed;
+
   /*! MPR type value of current TC */
   uint8_t mprtypes[NHDP_MAXIMUM_DOMAINS];
 
@@ -111,6 +116,9 @@ static enum rfc5444_result _cb_addresstlvs(struct rfc5444_reader_tlvblock_contex
 static void _handle_gateways(struct rfc5444_reader_tlvblock_entry *tlv, struct os_route_key *ssprefix,
   const uint32_t *cost_out, const struct netaddr *addr);
 static enum rfc5444_result _cb_messagetlvs_end(struct rfc5444_reader_tlvblock_context *context, bool dropped);
+static bool _tc_ansn_is_acceptable(struct rfc5444_reader_tlvblock_context *context, struct olsrv2_tc_node *node,
+  uint16_t ansn, bool complete_tc);
+static void _reset_lower_ansn_state(struct olsrv2_tc_node *node);
 
 /* definition of the RFC5444 reader components */
 static struct rfc5444_reader_tlvblock_consumer _olsrv2_message_consumer = {
@@ -295,8 +303,15 @@ _cb_messagetlvs(struct rfc5444_reader_tlvblock_context *context) {
   }
 
   /* test if we already processed the message */
-  if (!olsrv2_mpr_shall_process(context, _current.vtime)) {
+  if (!olsrv2_mpr_is_processable(context)) {
     OONF_DEBUG(LOG_OLSRV2_R, "Processing set says 'do not process'");
+    return RFC5444_DROP_MSG_BUT_FORWARD;
+  }
+  _current.mark_processed = true;
+
+  /* check the old tc node before refreshing its validity time */
+  _current.node = olsrv2_tc_node_get(&context->orig_addr);
+  if (!_tc_ansn_is_acceptable(context, _current.node, ansn, _current.complete_tc)) {
     return RFC5444_DROP_MSG_BUT_FORWARD;
   }
 
@@ -307,22 +322,9 @@ _cb_messagetlvs(struct rfc5444_reader_tlvblock_context *context) {
     return RFC5444_DROP_MSG_BUT_FORWARD;
   }
 
-  /* check if the topology information is recent enough */
-  if (_current.complete_tc) {
-    if (rfc5444_seqno_is_smaller(ansn, _current.node->ansn)) {
-      OONF_DEBUG(LOG_OLSRV2_R, "ANSN %u is smaller than last stored ANSN %u", ansn, _current.node->ansn);
-      return RFC5444_DROP_MSG_BUT_FORWARD;
-    }
-  }
-  else {
-    if (!rfc5444_seqno_is_larger(ansn, _current.node->ansn)) {
-      OONF_DEBUG(LOG_OLSRV2_R, "ANSN %u is smaller than last stored ANSN %u", ansn, _current.node->ansn);
-      return RFC5444_DROP_MSG_BUT_FORWARD;
-    }
-  }
-
   /* overwrite old ansn */
   _current.node->ansn = ansn;
+  _reset_lower_ansn_state(_current.node);
 
   /* reset validity time and interval time */
   oonf_timer_set(&_current.node->_validity_time, _current.vtime);
@@ -333,6 +335,62 @@ _cb_messagetlvs(struct rfc5444_reader_tlvblock_context *context) {
 
   /* continue parsing the message */
   return RFC5444_OKAY;
+}
+
+static bool
+_tc_ansn_is_acceptable(struct rfc5444_reader_tlvblock_context *context, struct olsrv2_tc_node *node, uint16_t ansn,
+  bool complete_tc) {
+  struct netaddr_str buf;
+
+  if (node == NULL || olsrv2_tc_is_node_virtual(node)) {
+    return true;
+  }
+
+  if (complete_tc) {
+    if (!rfc5444_seqno_is_smaller(ansn, node->ansn)) {
+      return true;
+    }
+
+    if (node->_edges.count == 0 && node->_attached_networks.count == 0) {
+      OONF_INFO(LOG_OLSRV2_R, "Accept lower ANSN %u from %s because stored topology is empty (old ANSN %u)", ansn,
+        netaddr_to_string(&buf, &context->orig_addr), node->ansn);
+      return true;
+    }
+
+    if (node->lower_ansn != ansn) {
+      node->lower_ansn = ansn;
+      node->lower_ansn_seqno = context->seqno;
+      node->lower_ansn_count = 1;
+    }
+    else if (node->lower_ansn_seqno != context->seqno) {
+      node->lower_ansn_seqno = context->seqno;
+      if (node->lower_ansn_count < 255) {
+        node->lower_ansn_count++;
+      }
+    }
+
+    if (node->lower_ansn_count >= OLSRV2_ANSN_RESET_MIN_MESSAGES) {
+      OONF_INFO(LOG_OLSRV2_R, "Accept lower ANSN %u from %s after %u fresh TC messages (old ANSN %u)", ansn,
+        netaddr_to_string(&buf, &context->orig_addr), node->lower_ansn_count, node->ansn);
+      return true;
+    }
+
+    OONF_DEBUG(LOG_OLSRV2_R, "ANSN %u is smaller than last stored ANSN %u", ansn, node->ansn);
+    return false;
+  }
+
+  if (!rfc5444_seqno_is_larger(ansn, node->ansn)) {
+    OONF_DEBUG(LOG_OLSRV2_R, "ANSN %u is not larger than last stored ANSN %u", ansn, node->ansn);
+    return false;
+  }
+  return true;
+}
+
+static void
+_reset_lower_ansn_state(struct olsrv2_tc_node *node) {
+  node->lower_ansn = 0;
+  node->lower_ansn_seqno = 0;
+  node->lower_ansn_count = 0;
 }
 
 /**
@@ -535,7 +593,7 @@ _handle_gateways(struct rfc5444_reader_tlvblock_entry *tlv, struct os_route_key 
  * @return see rfc5444_result enum
  */
 static enum rfc5444_result
-_cb_messagetlvs_end(struct rfc5444_reader_tlvblock_context *context __attribute__((unused)), bool dropped) {
+_cb_messagetlvs_end(struct rfc5444_reader_tlvblock_context *context, bool dropped) {
   /* cleanup everything that is not the current ANSN, check for ss-prefixes */
   struct olsrv2_tc_edge *edge, *edge_it;
   struct olsrv2_tc_attachment *end, *end_it;
@@ -580,6 +638,10 @@ _cb_messagetlvs_end(struct rfc5444_reader_tlvblock_context *context __attribute_
   }
 
   olsrv2_tc_trigger_change(_current.node);
+
+  if (_current.mark_processed) {
+    olsrv2_mpr_mark_processed(context, _current.vtime);
+  }
   _current.node = NULL;
 
   list_for_each_element(nhdp_domain_get_list(), domain, _node) {

@@ -100,6 +100,13 @@ static void _cb_addMessageTLVs(struct rfc5444_writer *);
 static void _cb_addAddresses(struct rfc5444_writer *);
 static void _cb_finishMessageTLVs(
   struct rfc5444_writer *, struct rfc5444_writer_address *start, struct rfc5444_writer_address *end, bool complete);
+static void _update_tc_fingerprint(void);
+static void _tc_fingerprint_add_byte(uint32_t *hash, uint8_t value);
+static void _tc_fingerprint_add_bytes(uint32_t *hash, const void *ptr, size_t len);
+static void _tc_fingerprint_add_u32(uint32_t *hash, uint32_t value);
+static void _tc_fingerprint_add_netaddr(uint32_t *hash, const struct netaddr *addr);
+static void _tc_fingerprint_add_neighbor_metrics(uint32_t *hash, struct nhdp_neighbor *neigh);
+static void _tc_fingerprint_add_lan(uint32_t *hash, struct olsrv2_lan_entry *lan);
 
 /* definition of NHDP writer */
 static struct rfc5444_writer_message *_olsrv2_message = NULL;
@@ -123,6 +130,9 @@ static struct oonf_rfc5444_protocol *_protocol;
 
 static bool _cleanedup = false;
 static size_t _mprtypes_size;
+static bool _tc_fingerprint_valid;
+static uint32_t _tc_fingerprint_hash;
+static uint32_t _tc_fingerprint_count;
 
 /**
  * initialize olsrv2 writer
@@ -132,6 +142,8 @@ static size_t _mprtypes_size;
 int
 olsrv2_writer_init(struct oonf_rfc5444_protocol *protocol) {
   _protocol = protocol;
+  _cleanedup = false;
+  _tc_fingerprint_valid = false;
 
   _olsrv2_message = rfc5444_writer_register_message(&_protocol->writer, RFC7181_MSGTYPE_TC, false);
   if (_olsrv2_message == NULL) {
@@ -175,6 +187,8 @@ olsrv2_writer_send_tc(void) {
     /* do not send more TCs during shutdown */
     return;
   }
+
+  _update_tc_fingerprint();
 
   _send_tc(AF_INET);
   _send_tc(AF_INET6);
@@ -350,6 +364,153 @@ _generate_neighbor_metric_tlvs(
   }
 }
 
+static void
+_update_tc_fingerprint(void) {
+  struct nhdp_neighbor *neigh;
+  struct nhdp_naddr *naddr;
+  struct nhdp_domain *domain;
+  struct olsrv2_lan_entry *lan;
+  bool any_advertised;
+  uint8_t nbr_addrtype_value;
+  uint32_t hash;
+  uint32_t count;
+
+  hash = 2166136261u;
+  count = 0;
+
+  list_for_each_element(nhdp_db_get_neigh_list(), neigh, _global_node) {
+    any_advertised = false;
+
+    if (!neigh->symmetric) {
+      continue;
+    }
+
+    list_for_each_element(nhdp_domain_get_list(), domain, _node) {
+      if (nhdp_domain_get_neighbordata(domain, neigh)->local_is_mpr) {
+        any_advertised = true;
+        break;
+      }
+    }
+
+    if (!any_advertised) {
+      continue;
+    }
+
+    avl_for_each_element(&neigh->_neigh_addresses, naddr, _neigh_node) {
+      if (nhdp_db_neighbor_addr_is_lost(naddr)) {
+        continue;
+      }
+
+      if (!olsrv2_is_nhdp_routable(&naddr->neigh_addr) && netaddr_cmp(&neigh->originator, &naddr->neigh_addr) != 0) {
+        continue;
+      }
+
+      nbr_addrtype_value = 0;
+      if (olsrv2_is_routable(&naddr->neigh_addr)) {
+        nbr_addrtype_value |= RFC7181_NBR_ADDR_TYPE_ROUTABLE;
+      }
+      if (netaddr_cmp(&neigh->originator, &naddr->neigh_addr) == 0) {
+        nbr_addrtype_value |= RFC7181_NBR_ADDR_TYPE_ORIGINATOR;
+      }
+      if (nbr_addrtype_value == 0) {
+        continue;
+      }
+
+      _tc_fingerprint_add_byte(&hash, 'N');
+      _tc_fingerprint_add_netaddr(&hash, &naddr->neigh_addr);
+      _tc_fingerprint_add_byte(&hash, nbr_addrtype_value);
+      _tc_fingerprint_add_neighbor_metrics(&hash, neigh);
+      count++;
+    }
+  }
+
+  avl_for_each_element(olsrv2_lan_get_tree(), lan, _node) {
+    _tc_fingerprint_add_byte(&hash, 'L');
+    _tc_fingerprint_add_lan(&hash, lan);
+    count++;
+  }
+
+  if (_tc_fingerprint_valid &&
+      (_tc_fingerprint_hash != hash || _tc_fingerprint_count != count)) {
+    OONF_INFO(LOG_OLSRV2_W, "TC advertisement set changed, update ANSN");
+    olsrv2_routing_force_ansn_increment(1);
+  }
+
+  _tc_fingerprint_valid = true;
+  _tc_fingerprint_hash = hash;
+  _tc_fingerprint_count = count;
+}
+
+static void
+_tc_fingerprint_add_byte(uint32_t *hash, uint8_t value) {
+  *hash ^= value;
+  *hash *= 16777619u;
+}
+
+static void
+_tc_fingerprint_add_bytes(uint32_t *hash, const void *ptr, size_t len) {
+  const uint8_t *bytes;
+  size_t i;
+
+  bytes = ptr;
+  for (i = 0; i < len; i++) {
+    _tc_fingerprint_add_byte(hash, bytes[i]);
+  }
+}
+
+static void
+_tc_fingerprint_add_u32(uint32_t *hash, uint32_t value) {
+  _tc_fingerprint_add_byte(hash, (uint8_t)(value >> 24));
+  _tc_fingerprint_add_byte(hash, (uint8_t)(value >> 16));
+  _tc_fingerprint_add_byte(hash, (uint8_t)(value >> 8));
+  _tc_fingerprint_add_byte(hash, (uint8_t)value);
+}
+
+static void
+_tc_fingerprint_add_netaddr(uint32_t *hash, const struct netaddr *addr) {
+  _tc_fingerprint_add_u32(hash, (uint32_t)netaddr_get_address_family(addr));
+  _tc_fingerprint_add_u32(hash, (uint32_t)netaddr_get_prefix_length(addr));
+  _tc_fingerprint_add_bytes(hash, netaddr_get_binptr(addr), netaddr_get_binlength(addr));
+}
+
+static void
+_tc_fingerprint_add_neighbor_metrics(uint32_t *hash, struct nhdp_neighbor *neigh) {
+  struct nhdp_neighbor_domaindata *neigh_domain;
+  struct nhdp_domain *domain;
+
+  list_for_each_element(nhdp_domain_get_list(), domain, _node) {
+    neigh_domain = nhdp_domain_get_neighbordata(domain, neigh);
+
+    if (!neigh_domain->local_is_mpr) {
+      continue;
+    }
+
+    _tc_fingerprint_add_u32(hash, domain->ext);
+    _tc_fingerprint_add_u32(hash, neigh_domain->metric.in);
+    _tc_fingerprint_add_u32(hash, neigh_domain->metric.out);
+  }
+}
+
+static void
+_tc_fingerprint_add_lan(uint32_t *hash, struct olsrv2_lan_entry *lan) {
+  struct olsrv2_lan_domaindata *lan_data;
+  struct nhdp_domain *domain;
+
+  _tc_fingerprint_add_netaddr(hash, &lan->prefix.dst);
+  _tc_fingerprint_add_netaddr(hash, &lan->prefix.src);
+
+  list_for_each_element(nhdp_domain_get_list(), domain, _node) {
+    lan_data = olsrv2_lan_get_domaindata(domain, lan);
+    if (!lan_data->active) {
+      continue;
+    }
+
+    _tc_fingerprint_add_u32(hash, domain->ext);
+    _tc_fingerprint_add_u32(hash, lan_data->outgoing_metric);
+    _tc_fingerprint_add_u32(hash, lan_data->distance);
+  }
+}
+
 /**
  * Callback for rfc5444 writer to add addresses and addresstlvs to tc
  * @param writer RFC5444 writer instance
@@ -403,6 +564,11 @@ _cb_addAddresses(struct rfc5444_writer *writer) {
     avl_for_each_element(&neigh->_neigh_addresses, naddr, _neigh_node) {
       if (netaddr_get_address_family(&naddr->neigh_addr) != af_type) {
         /* wrong address family, skip this one */
+        continue;
+      }
+
+      if (nhdp_db_neighbor_addr_is_lost(naddr)) {
+        /* do not propagate addresses that NHDP already marked as lost */
         continue;
       }
 

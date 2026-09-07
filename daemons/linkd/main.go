@@ -1,7 +1,7 @@
 // linkd — 链路监控守护进程
 //
 // 通过 HTTP 轮询 olsrd2 NHDP JSON API, 检测链路劣化。
-// 劣化时通过 WAPI CPE API 扫描/切换 AP。
+// 默认不登录 WAPI CPE 管理页面, 不执行 AP 扫描/切换。
 //
 // 依赖: olsrd2 HTTP server (127.0.0.1:1980)
 
@@ -94,25 +94,29 @@ func noopLogger() *logger {
 
 // linkdConfig 链接监控配置
 type linkdConfig struct {
-	WapiURL        string
-	WapiURLEth2    string // eth2 的 CPE (L3 双上行), 空则不启用
-	WapiUsername   string
-	WapiPassword   string
-	StaBand        string
-	StaEncryption  string
-	StaKey         string
-	PreferredSSID  string
-	StaInitialEth1 string // eth1 冷启动初始 AP (deploy.sh 传入)
-	StaInitialEth2 string // eth2 冷启动初始 AP (仅 L3)
-	MinRSSI        int
-	ConnectTimeout int
-	DebugPort      int
+	WapiControl       bool
+	WapiURL           string
+	WapiURLEth2       string // eth2 的 CPE (L3 双上行), 空则不启用
+	WapiUsername      string
+	WapiPassword      string
+	StaBand           string
+	StaEncryption     string
+	StaKey            string
+	PreferredSSID     string
+	PreferredSSIDEth1 string
+	PreferredSSIDEth2 string
+	StaInitialEth1    string // eth1 冷启动初始 AP (deploy.sh 传入)
+	StaInitialEth2    string // eth2 冷启动初始 AP (仅 L3)
+	MinRSSI           int
+	ConnectTimeout    int
+	DebugPort         int
 }
 
 // defaultConfig 返回带默认值的配置
 func defaultConfig() *linkdConfig {
 	return &linkdConfig{
-		WapiURL:        "https://192.168.71.231",
+		WapiControl:    false,
+		WapiURL:        "",
 		WapiURLEth2:    "", // 仅 L3 配置
 		WapiUsername:   "admin",
 		StaBand:        "5g",
@@ -150,6 +154,10 @@ func loadConfig(path string, log *logger) *linkdConfig {
 		val := strings.TrimSpace(parts[1])
 
 		switch key {
+		case "wapi_control":
+			if v, err := strconv.ParseBool(val); err == nil {
+				cfg.WapiControl = v
+			}
 		case "wapi_url":
 			cfg.WapiURL = val
 		case "wapi_url_eth2":
@@ -166,6 +174,10 @@ func loadConfig(path string, log *logger) *linkdConfig {
 			cfg.StaKey = val
 		case "sta_preferred_ssid":
 			cfg.PreferredSSID = val
+		case "sta_preferred_ssid_eth1":
+			cfg.PreferredSSIDEth1 = val
+		case "sta_preferred_ssid_eth2":
+			cfg.PreferredSSIDEth2 = val
 		case "sta_initial_ssid":
 			cfg.StaInitialEth1 = val
 		case "sta_initial_ssid_eth2":
@@ -185,6 +197,16 @@ func loadConfig(path string, log *logger) *linkdConfig {
 		}
 	}
 	return cfg
+}
+
+func firstSSID(policy string) string {
+	for _, s := range strings.Split(policy, ",") {
+		ssid := strings.TrimSpace(s)
+		if ssid != "" {
+			return ssid
+		}
+	}
+	return ""
 }
 
 // ============================================================
@@ -256,59 +278,14 @@ func runOnce(log *logger) {
 	printLinkMetrics(metrics)
 }
 
-func mainLoop(log *logger, cfg *linkdConfig) {
+func mainLoop(log *logger) {
 	log.info("linkd starting")
 
-	// 选择 StaManager: 有 WAPI 配置用真实实现, 否则用 stub
-	var staMgr StaManager
-	var wapiMgr *wapiStaManager
-	if cfg.WapiURL != "" && cfg.WapiPassword != "" {
-		clientEth1 := NewWapiClient(cfg.WapiURL, cfg.WapiUsername, cfg.WapiPassword, log)
-		var clientEth2 *WapiClient
-		if cfg.WapiURLEth2 != "" {
-			clientEth2 = NewWapiClient(cfg.WapiURLEth2, cfg.WapiUsername, cfg.WapiPassword, log)
-		}
-		wapiCfg := &WapiConfig{
-			Band:           cfg.StaBand,
-			Encryption:     cfg.StaEncryption,
-			Key:            cfg.StaKey,
-			PreferredSSID:  cfg.PreferredSSID,
-			MinRSSI:        cfg.MinRSSI,
-			ConnectTimeout: cfg.ConnectTimeout,
-		}
-		wapiMgr = NewWapiStaManager(clientEth1, clientEth2, wapiCfg, log)
-		staMgr = wapiMgr
-		if clientEth2 != nil {
-			log.info("STA Manager: WAPI 双 CPE (eth1=%s, eth2=%s, band=%s)",
-				cfg.WapiURL, cfg.WapiURLEth2, cfg.StaBand)
-		} else {
-			log.info("STA Manager: WAPI (eth1=%s, band=%s)", cfg.WapiURL, cfg.StaBand)
-		}
-	} else {
-		staMgr = newStubStaManager(log)
-		log.info("STA Manager: STUB (未配置 WAPI 密码)")
-	}
-
-	// 冷启动: 确保 CPE 可达, 自动连接初始 AP
-	if wapiMgr != nil {
-		removeLinkLocalIPs() // 先清理 dhcpcd fallback 的 169.254, 避免干扰源 IP 选择
-		ensureCPERoutes()
-		log.info("DEBUG: before InitConnect staEth1=%q staEth2=%q", cfg.StaInitialEth1, cfg.StaInitialEth2)
-		wapiMgr.InitialConnect(cfg.StaInitialEth1, cfg.StaInitialEth2)
-		if cfg.StaInitialEth1 != "" || cfg.StaInitialEth2 != "" {
-			log.info("DEBUG: LockInitial staEth1=%q staEth2=%q", cfg.StaInitialEth1, cfg.StaInitialEth2)
-			wapiMgr.LockInitial(120 * time.Second) // 2min, bootstrap 90s 已覆盖收敛期
-		}
-	}
-	// 启动调试控制台
-	if cfg.DebugPort > 0 && wapiMgr != nil {
-		dc, err := startDebugConsole(cfg.DebugPort, wapiMgr, log)
-		if err != nil {
-			log.warn("调试控制台启动失败: %v", err)
-		} else {
-			defer dc.Close()
-		}
-	}
+	// 纯监控模式: 不创建 WAPI 客户端, 不登录 CPE, 不扫描或切换 AP。
+	staMgr := newStubStaManager(log)
+	log.info("STA Manager: STUB (WAPI HTTP 控制永久禁用)")
+	removeLinkLocalIPs() // 清理 dhcpcd fallback 的 169.254, 避免干扰源 IP 选择
+	removeMgmtIPs()
 
 	detector := NewDegradationDetector(staMgr, log)
 
@@ -324,7 +301,6 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 		close(done)
 	}()
 
-	var keepaliveTick int
 	for {
 		select {
 		case <-done:
@@ -335,15 +311,7 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 
 		// 持续清理 169.254 link-local IP (导致路由走错接口)
 		removeLinkLocalIPs()
-		// 确保 CPE 管理路由存在 (切换 AP 后可能丢失)
-		ensureCPERoutes()
-
-		// 每 60s 保活 WAPI token, 防止 CPE 服务端 300s 会话过期导致 STA 微复位断流
-		keepaliveTick++
-		if keepaliveTick >= 30 {
-			keepaliveTick = 0
-			staMgr.KeepTokenAlive()
-		}
+		removeMgmtIPs()
 		nhdpData, err := queryNhdpJSON(log)
 		if err == nil && nhdpData != nil {
 			metrics := parseLinkMetrics(nhdpData)
@@ -375,11 +343,6 @@ func mainLoop(log *logger, cfg *linkdConfig) {
 func main() {
 	debug := flag.Bool("debug", false, "同时输出日志到 stderr")
 	once := flag.Bool("once", false, "单次查询打印所有链路指标后退出")
-	confPath := flag.String("conf", defaultConf, "配置文件路径")
-	wapiPass := flag.String("wapi-pass", "", "WAPI 密码 (覆盖配置文件)")
-	debugPort := flag.Int("debug-port", 0, "调试控制台端口 (0=禁用, 如 2010)")
-	staInitEth1 := flag.String("sta-initial-eth1", "", "eth1 冷启动初始 AP (覆盖配置文件)")
-	staInitEth2 := flag.String("sta-initial-eth2", "", "eth2 冷启动初始 AP (仅 L3, 覆盖配置文件)")
 	flag.Parse()
 
 	if *once {
@@ -394,19 +357,5 @@ func main() {
 		os.Exit(1)
 	}
 
-	cfg := loadConfig(*confPath, log)
-	if *wapiPass != "" {
-		cfg.WapiPassword = *wapiPass
-	}
-	if *debugPort > 0 {
-		cfg.DebugPort = *debugPort
-	}
-	if *staInitEth1 != "" {
-		cfg.StaInitialEth1 = *staInitEth1
-	}
-	if *staInitEth2 != "" {
-		cfg.StaInitialEth2 = *staInitEth2
-	}
-
-	mainLoop(log, cfg)
+	mainLoop(log)
 }
