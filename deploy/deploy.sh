@@ -27,23 +27,27 @@ fi
 
 print_usage() {
     echo "用法:"
-    echo "  SSH 跳板: $0 <gw|node> --ip <ip> [--subnet <net>] [--via <host>] [--dry-run]"
-    echo "  ADB 直连: $0 node --adb <usb> [--subnet <net>] [--dry-run]"
+    echo "  SSH 跳板: $0 <gw|node> --ip <ip> [--role <l2a|l2b|l3>] [--subnet <net>] [--via <host>] [--dry-run]"
+    echo "  ADB 直连: $0 node --adb <usb|auto> --role <l2a|l2b|l3> [--subnet <net>] [--dry-run]"
     echo ""
     echo "  gw      Gateway 模式 (SSH 部署, 默认 cat@172.30.154.63)"
     echo "  node    Mesh 节点模式"
     echo ""
     echo "选项:"
     echo "  --ip      目标 IP (SSH 模式必填; ADB 模式可选, 自动检测)"
-    echo "  --adb     ADB USB 路径 (如 usb:2-2), 节点直连部署, 无需 --ip"
+    echo "  --adb     ADB USB 路径，或 auto 按持久角色/eth0 地址自动发现节点"
+    echo "  --role    固定拓扑角色: l2a, l2b 或 l3"
     echo "  --subnet  下行子网 (如 10.0.2.0/24), 覆盖自动分配"
+    echo "  --backbone-subnet  GW/L2 骨干网 (默认: 192.168.10.0/24)"
+    echo "  --gw-backbone  GW eth0 骨干地址 (默认: 192.168.10.1/24)"
+    echo "  --l2a-uplink  L2A eth1 静态地址 (默认: 192.168.10.193/24)"
+    echo "  --l2b-uplink  L2B eth1 静态地址 (默认: 192.168.10.145/24)"
     echo "  --via     GW→VIA→TARGET 跳板 (仅 SSH 模式, 如 --via root@192.168.10.194)"
     echo "  --user    SSH 用户名 (默认: GW=cat, node=root)"
     echo "  --pass    SSH 密码"
     echo "  --dry-run  仅显示操作，不执行"
-    echo "  --core-only 仅部署 olsrd2 和 gre-meshd，不更新 linkd/monitor"
-    echo "  --sta-eth1  记录 eth1 期望固定 AP SSID (不触发 HTTP 切换)"
-    echo "  --sta-eth2  记录 eth2 期望固定 AP SSID (不触发 HTTP 切换)"
+    echo "  --with-linkd 额外部署 linkd（默认仅部署 olsrd2 和 gre-meshd）"
+    echo "  --core-only 仅部署 olsrd2 和 gre-meshd（兼容旧调用）"
     exit 1
 }
 
@@ -53,16 +57,15 @@ TARGET_IP=""
 TARGET_USER=""
 TARGET_PASS=""
 DRY_RUN=false
-CORE_ONLY=false
+CORE_ONLY=true
 SUBNET=""
 VIA_HOST=""  # L3+ 首次部署: GW→VIA→TARGET (如 root@192.168.10.194)
 ADB_USB=""   # ADB 直连模式: USB 路径 (如 usb:2-2), 跳过 SSH 跳板
-STA_ETH1=""  # linkd eth1 固定 SSID
-STA_ETH2=""  # linkd eth2 固定 SSID (仅 L3)
-
-LINKD_L2_ETH1_SSID="B0851G-5G"
-LINKD_L3_ETH1_SSID="WAPI-AP_7151_5G"
-LINKD_L3_ETH2_SSID="TP-LINK_3106_5G"
+TOPOLOGY_ROLE=""
+BACKBONE_SUBNET="192.168.10.0/24"
+GW_BACKBONE_CIDR="${GW_BACKBONE_CIDR:-192.168.10.1/24}"
+L2A_UPLINK_CIDR="192.168.10.193/24"
+L2B_UPLINK_CIDR="192.168.10.145/24"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -94,6 +97,26 @@ while [[ $# -gt 0 ]]; do
             ADB_USB="$2"
             shift 2
             ;;
+        --role)
+            TOPOLOGY_ROLE="${2,,}"
+            shift 2
+            ;;
+        --backbone-subnet)
+            BACKBONE_SUBNET="$2"
+            shift 2
+            ;;
+        --gw-backbone)
+            GW_BACKBONE_CIDR="$2"
+            shift 2
+            ;;
+        --l2a-uplink)
+            L2A_UPLINK_CIDR="$2"
+            shift 2
+            ;;
+        --l2b-uplink)
+            L2B_UPLINK_CIDR="$2"
+            shift 2
+            ;;
         --dry-run)
             DRY_RUN=true
             shift
@@ -102,13 +125,9 @@ while [[ $# -gt 0 ]]; do
             CORE_ONLY=true
             shift
             ;;
-        --sta-eth1)
-            STA_ETH1="$2"
-            shift 2
-            ;;
-        --sta-eth2)
-            STA_ETH2="$2"
-            shift 2
+        --with-linkd)
+            CORE_ONLY=false
+            shift
             ;;
         -h|--help)
             print_usage
@@ -171,38 +190,11 @@ say() { echo -e "\033[1;32m[deploy]\033[0m $*"; }
 warn() { echo -e "\033[1;33m[deploy]\033[0m $*"; }
 err() { echo -e "\033[1;31m[deploy]\033[0m $*"; exit 1; }
 
-# ---- ADB 模式初始化 ----
+# ---- ADB 模式参数检查 ----
 if [ -n "$ADB_USB" ]; then
-    if [ "$MODE" != "node" ]; then
-        err "--adb 仅支持 node 模式 (GW 无 USB 连接)"
-    fi
-    # 验证 ADB 设备存在
-    if ! adb -s "$ADB_USB" shell "echo ok" > /dev/null 2>&1; then
-        err "ADB 设备 $ADB_USB 未找到 (执行 adb devices -l 确认)"
-    fi
-    say "ADB 直连模式: $ADB_USB"
-    # 自动检测设备 IP (用于 subnets.conf 记录, 非连接用途)
-    if [ -z "$TARGET_IP" ] || [ "$TARGET_IP" = "192.168.10.129" ]; then
-        _detected=$(adb -s "$ADB_USB" shell "ifconfig eth1 2>/dev/null | grep 'inet addr' | awk '{print \$2}' | cut -d: -f2" 2>/dev/null | tr -d '\r\n' || true)
-        case "$_detected" in
-            169.254.*|192.168.71.*|"") ;;  # link-local 或空, 跳过
-            *)
-                TARGET_IP="$_detected"
-                say "  设备 WAPI IP: $TARGET_IP"
-                ;;
-        esac
-        if [ "$TARGET_IP" = "192.168.10.129" ] || [ -z "$TARGET_IP" ]; then
-            _detected=$(adb -s "$ADB_USB" shell "ifconfig eth0 2>/dev/null | grep 'inet addr' | grep -v '169.254.' | awk '{print \$2}' | cut -d: -f2" 2>/dev/null | tr -d '\r\n' || true)
-            if [ -n "$_detected" ]; then
-                TARGET_IP="$_detected"
-                say "  设备 eth0 IP: $TARGET_IP"
-            else
-                TARGET_IP="adb:${ADB_USB}"
-                say "  标识: $TARGET_IP (无有效 IP)"
-            fi
-        fi
-    fi
-    # ADB 模式不需要 VIA_HOST (直连, 无需跳板)
+    [ "$MODE" = "node" ] || err "--adb 仅支持 node 模式 (GW 无 USB 连接)"
+    # Role resolution is intentionally deferred until main(): after a cold
+    # reboot the same boards can appear on different usb: bus paths.
     VIA_HOST=""
 fi
 
@@ -223,6 +215,12 @@ auto_assign_subnet() {
         return 0
     fi
 
+    # An explicit role/subnet is authoritative. Do not revive an old dynamic
+    # allocation from subnets.conf for this fixed four-node topology.
+    if [ -n "$SUBNET" ]; then
+        return 0
+    fi
+
     # Check if already assigned
     if grep -q "^$TARGET_IP " "$SUBNET_CONF" 2>/dev/null; then
         SUBNET=$(awk -v ip="$TARGET_IP" '$1==ip {print $3}' "$SUBNET_CONF")
@@ -236,6 +234,112 @@ auto_assign_subnet() {
         max_n=$(awk '$2=="node" {split($3,a,"."); if(a[3]+0>max) max=a[3]+0} END{print max+0}' "$SUBNET_CONF")
         SUBNET="10.0.${max_n}.0/24"
         say "顺序分配: $TARGET_IP → $SUBNET (10.0.${max_n}.0/24)"
+    fi
+}
+
+resolve_topology_role() {
+    if [ "$MODE" = "gw" ]; then
+        TOPOLOGY_ROLE="gw"
+        return 0
+    fi
+
+    case "$TOPOLOGY_ROLE" in
+        l2a)
+            [ -n "$SUBNET" ] && [ "$SUBNET" != "10.0.0.0/24" ] && \
+                err "L2A 的下行子网必须是 10.0.0.0/24 (当前: $SUBNET)"
+            SUBNET="10.0.0.0/24"
+            ;;
+        l2b)
+            [ -n "$SUBNET" ] && [ "$SUBNET" != "10.0.1.0/24" ] && \
+                err "L2B 的下行子网必须是 10.0.1.0/24 (当前: $SUBNET)"
+            SUBNET="10.0.1.0/24"
+            ;;
+        l3)
+            [ -n "$SUBNET" ] && [ "$SUBNET" != "10.0.2.0/24" ] && \
+                err "L3 的下行子网必须是 10.0.2.0/24 (当前: $SUBNET)"
+            SUBNET="10.0.2.0/24"
+            ;;
+        *)
+            err "node 模式必须指定 --role l2a、l2b 或 l3，防止误改上联接口"
+            ;;
+    esac
+}
+
+role_from_downlink_cidr() {
+    case "$1" in
+        10.0.0.1/*) echo l2a ;;
+        10.0.1.1/*) echo l2b ;;
+        10.0.2.1/*) echo l3 ;;
+    esac
+}
+
+read_adb_role_marker() {
+    adb -s "$1" shell "cat /etc/olsrd2-topology-role 2>/dev/null" </dev/null 2>/dev/null |
+        tr -d '\r\n' || true
+}
+
+read_adb_downlink_cidr() {
+    adb -s "$1" shell "ip -4 -o addr show dev eth0 scope global 2>/dev/null | awk '{print \$4}' | head -n 1" </dev/null 2>/dev/null |
+        tr -d '\r\n' || true
+}
+
+resolve_adb_target() {
+    [ -n "$ADB_USB" ] || return 0
+
+    local candidate marker downlink inferred selected="" matches=0
+    if [ "$ADB_USB" = "auto" ]; then
+        while IFS= read -r candidate; do
+            [ -n "$candidate" ] || continue
+            marker=$(read_adb_role_marker "$candidate")
+            downlink=$(read_adb_downlink_cidr "$candidate")
+            inferred=$(role_from_downlink_cidr "$downlink")
+            if [ "$marker" = "$TOPOLOGY_ROLE" ] || { [ -z "$marker" ] && [ "$inferred" = "$TOPOLOGY_ROLE" ]; }; then
+                selected="$candidate"
+                matches=$((matches + 1))
+            fi
+        # T153 boards can report the same Android serial. Prefer adb's unique
+        # usb: transport detail when present; other adb versions only expose
+        # the serial in column one, so retain it as a fallback.
+        done < <(adb devices -l | awk '$2=="device" { for (i=1; i<=NF; i++) if ($i ~ /^usb:/) { print $i; next } print $1 }')
+
+        [ "$matches" -gt 0 ] || err "未找到角色 $TOPOLOGY_ROLE 的 ADB 节点；首次部署请指定实际 --adb 路径"
+        [ "$matches" -eq 1 ] || err "发现多个角色 $TOPOLOGY_ROLE 的 ADB 节点，拒绝继续部署"
+        ADB_USB="$selected"
+        say "ADB 自动发现: $TOPOLOGY_ROLE → $ADB_USB"
+    fi
+
+    if ! adb -s "$ADB_USB" shell "echo ok" > /dev/null 2>&1; then
+        err "ADB 设备 $ADB_USB 未找到 (执行 adb devices -l 确认)"
+    fi
+
+    marker=$(read_adb_role_marker "$ADB_USB")
+    downlink=$(read_adb_downlink_cidr "$ADB_USB")
+    inferred=$(role_from_downlink_cidr "$downlink")
+    if [ -n "$marker" ] && [ "$marker" != "$TOPOLOGY_ROLE" ]; then
+        err "ADB 设备 $ADB_USB 的持久角色是 $marker，不是 $TOPOLOGY_ROLE；请使用 --adb auto"
+    fi
+    if [ -z "$marker" ] && [ -n "$inferred" ] && [ "$inferred" != "$TOPOLOGY_ROLE" ]; then
+        err "ADB 设备 $ADB_USB 的 eth0 表明其角色是 $inferred，不是 $TOPOLOGY_ROLE；请使用正确路径或 --adb auto"
+    fi
+
+    say "ADB 直连模式: $ADB_USB"
+    if [ -z "$TARGET_IP" ] || [ "$TARGET_IP" = "192.168.10.129" ]; then
+        local detected
+        detected=$(adb -s "$ADB_USB" shell "ip -4 -o addr show dev eth1 scope global 2>/dev/null | awk '{print \$4}' | head -n 1" 2>/dev/null | tr -d '\r\n' || true)
+        detected="${detected%/*}"
+        case "$detected" in
+            169.254.*|192.168.71.*|"") ;;
+            *) TARGET_IP="$detected"; say "  设备 eth1 IP: $TARGET_IP" ;;
+        esac
+        if [ "$TARGET_IP" = "192.168.10.129" ] || [ -z "$TARGET_IP" ]; then
+            if [ -n "$downlink" ]; then
+                TARGET_IP="${downlink%/*}"
+                say "  设备 eth0 IP: $TARGET_IP"
+            else
+                TARGET_IP="adb:${ADB_USB}"
+                say "  标识: $TARGET_IP (无有效 IP)"
+            fi
+        fi
     fi
 }
 
@@ -269,26 +373,10 @@ configure_downlink() {
         # 确保 eth0 已启用 (冷启动后可能为 DOWN)
         ip link set eth0 up
 
-        # Flush all old non-link-local IPs on eth0
-        ip addr show eth0 | grep 'inet ' | grep -v '169.254.' | awk '{print \$2}' \
-            | while read old_ip; do
-                echo \"  清理旧IP: \$old_ip\"
-                ip addr del \$old_ip dev eth0 2>/dev/null || true
-            done
-
-        # Assign new subnet gateway IP
-        ip addr add ${net_ip}/${SUBNET#*/} dev eth0
-
-        # Persist: 清理损坏文件后写干净条目 (不用 >> 追加防止无限增长)
-        grep -v 'address\|netmask' /etc/network/interfaces > /tmp/interfaces.clean 2>/dev/null
-        cat >> /tmp/interfaces.clean << EOF
-
-auto eth0
-iface eth0 inet static
-    address $net_ip
-    netmask 255.255.255.0
-EOF
-        mv /tmp/interfaces.clean /etc/network/interfaces
+        # eth0 is owned by this deployment. Clear stale addresses left by old
+        # DHCP/static deployments, then install the fixed AP/downlink address.
+        ip -4 addr flush dev eth0 scope global 2>/dev/null || true
+        ip addr replace ${net_ip}/${SUBNET#*/} dev eth0
 
         # Configure dnsmasq for downlink DHCP
         cat > /etc/dnsmasq.conf << EOF
@@ -299,9 +387,14 @@ dhcp-option=3,${net_ip}
 dhcp-option=6,${net_ip}
 EOF
 
-        # Restart dnsmasq
-        killall dnsmasq 2>/dev/null || true
+        # The old daemon can keep the former eth0 address briefly after a
+        # flush. Wait for it to exit and fail deployment if the replacement
+        # cannot bind, rather than printing a false success message.
+        killall -9 dnsmasq 2>/dev/null || true
+        sleep 1
         dnsmasq
+        sleep 1
+        pidof dnsmasq >/dev/null 2>&1 || { echo 'ERROR: dnsmasq failed to start'; exit 1; }
         echo 'dnsmasq started on eth0'
 
         # MASQUERADE for WAPI AP L3 filtering workaround
@@ -451,15 +544,62 @@ check_connectivity() {
     fi
 }
 
+configure_gw_backbone() {
+    [ "$MODE" = "gw" ] || return 0
+
+    local gw_backbone_ip="${GW_BACKBONE_CIDR%/*}"
+    say "配置 GW 骨干: eth0 ← $GW_BACKBONE_CIDR"
+    do_ssh "
+        # eth1 carries the management SSH session; only change eth0 here.
+        # NetworkManager must know the fixed address as well, otherwise a
+        # reboot replaces it with DHCP/link-local state before olsrd2 starts.
+        if command -v nmcli >/dev/null 2>&1; then
+            eth0_uuid=\$(nmcli -t -f UUID,DEVICE connection show 2>/dev/null |
+                awk -F: '\$2==\"eth0\" {print \$1; exit}')
+            if [ -n \"\$eth0_uuid\" ]; then
+                nmcli connection modify \"\$eth0_uuid\" \
+                    ipv4.method manual \
+                    ipv4.addresses $GW_BACKBONE_CIDR \
+                    ipv4.never-default yes \
+                    ipv4.gateway \"\" \
+                    ipv4.dns \"\" \
+                    connection.autoconnect yes >/dev/null 2>&1 || true
+                nmcli connection up \"\$eth0_uuid\" >/tmp/olsrd2-gw-eth0-nmcli.log 2>&1 || true
+            fi
+        fi
+
+        ip link set eth0 up
+        ip -4 addr flush dev eth0 scope global 2>/dev/null || true
+        ip addr replace $GW_BACKBONE_CIDR dev eth0
+        ip route replace $BACKBONE_SUBNET dev eth0 src $gw_backbone_ip
+        while ip route del default dev eth0 2>/dev/null; do :; done
+        # Never reuse a management/DHCP address as the GRE originator.
+        rm -f /etc/gre-meshd-originator
+        ip -4 -o addr show dev eth0 scope global
+    "
+}
+
 stop_old_service() {
     say "停止旧 olsrd/olsrd2 进程..."
     do_ssh "
+        # A loaded systemd unit survives removal of its unit file until the
+        # next daemon-reload. Stop it before killall, otherwise Restart=
+        # races the binary replacement and leaves the old executable busy.
+        if [ \"$MODE\" = \"gw\" ] && command -v systemctl >/dev/null 2>&1; then
+            sudo systemctl stop gre-meshd-mesh.service olsrd2-mesh.service 2>/dev/null || true
+            sudo systemctl reset-failed gre-meshd-mesh.service olsrd2-mesh.service 2>/dev/null || true
+        fi
         killall -9 olsrd  2>/dev/null || true
         killall -9 olsrd2 2>/dev/null || true
-        killall -9 python3 2>/dev/null || true
+        killall -9 linkd 2>/dev/null || true
         killall -9 gre-meshd 2>/dev/null || true
+        if [ "$MODE" = "gw" ]; then
+            pids=\$(pgrep -f '/usr/sbin/olsrd2-static-gre-watch' 2>/dev/null || true)
+            [ -z "\$pids" ] || kill -9 \$pids 2>/dev/null || true
+            rm -f /usr/sbin/olsrd2-static-gre-watch
+        fi
         sleep 2
-        pidof olsrd olsrd2 python3 gre-meshd 2>/dev/null && echo '(still running!)' || echo '(stopped)'
+        pidof olsrd olsrd2 linkd gre-meshd 2>/dev/null && echo '(still running!)' || echo '(stopped)'
     " || true
 }
 
@@ -470,8 +610,10 @@ remove_auto_start() {
         ls /etc/init.d/*olsr* 2>/dev/null || echo '(无)'
         ls /etc/systemd/system/*olsr* 2>/dev/null || echo '(无 olsr unit)'
 
-        rm -f /etc/init.d/S50olsr /etc/init.d/S??olsrd* /etc/init.d/olsrd*
-        rm -f /etc/systemd/system/olsrd*.service /etc/systemd/system/multi-user.target.wants/olsrd*.service
+        rm -f /etc/init.d/S50olsr /etc/init.d/S52olsrd2-mesh /etc/init.d/S??olsrd* /etc/init.d/olsrd*
+        rm -f /etc/systemd/system/olsrd*.service /etc/systemd/system/gre-meshd-mesh.service
+        rm -f /etc/systemd/system/multi-user.target.wants/olsrd*.service
+        rm -f /etc/systemd/system/multi-user.target.wants/gre-meshd-mesh.service
 
         if command -v systemctl &>/dev/null; then
             systemctl disable olsrd 2>/dev/null || true
@@ -513,17 +655,21 @@ deploy_files() {
             echo '备份: $REMOTE_BIN → $REMOTE_BACKUP'
         fi
 
-        cp $REMOTE_TMP/olsrd2 $REMOTE_BIN
-        cp $REMOTE_TMP/olsrd2.conf $REMOTE_CONF
-        chmod +x $REMOTE_BIN
+        [ -f $REMOTE_TMP/olsrd2 ] || { echo 'ERROR: staged olsrd2 binary is missing'; exit 1; }
+        install -m 0755 $REMOTE_TMP/olsrd2 $REMOTE_BIN || { echo 'ERROR: cannot install olsrd2 binary'; exit 1; }
+        install -m 0644 $REMOTE_TMP/olsrd2.conf $REMOTE_CONF || { echo 'ERROR: cannot install olsrd2 config'; exit 1; }
 
-        # 智能跳过 DOWN 的 eth2: 避免 olsrd2 每 1s Bad file descriptor
-        if [ $MODE = \"node\" ]; then
-            eth2_state=\$(ip link show eth2 2>/dev/null | grep -o 'state [A-Z_]*' | awk '{print \$2}')
-            if [ \"\$eth2_state\" != \"UP\" ]; then
-                sed -i '/^\[interface=eth2\]$/d' $REMOTE_CONF
-                echo \"eth2 state=\$eth2_state, 已从配置中移除\"
-            fi
+        # A cold boot can leave an intended STA port carrier-down while the
+        # peer starts. Keep the complete topology in the OLSR configuration:
+        # deleting eth2 here made a transient boot race permanently remove the
+        # L2B-L3 adjacency until the next manual deployment.  L3 is the leaf
+        # in this fixed four-node topology, so its eth0 is strictly a downlink
+        # LAN: lan_import advertises it, but NHDP must not form an upstream
+        # adjacency there.
+        if [ "$TOPOLOGY_ROLE" = "l3" ]; then
+            sed -i '/^\[interface=eth0\]$/d' $REMOTE_CONF
+        elif [ "$TOPOLOGY_ROLE" = "l2a" ] || [ "$TOPOLOGY_ROLE" = "l2b" ]; then
+            sed -i '/^\[interface=eth2\]$/d' $REMOTE_CONF
         fi
 
         echo '=== 版本信息 ==='
@@ -536,7 +682,7 @@ deploy_files() {
 start_service() {
     say "启动 olsrd2 ($MODE 模式)..."
     do_ssh "
-        killall -9 olsrd2 python3 gre-meshd 2>/dev/null || true
+        killall -9 olsrd2 linkd gre-meshd 2>/dev/null || true
         sleep 2
 
         rm -f /var/run/OLSRd2.lock 2>/dev/null || true
@@ -545,6 +691,14 @@ start_service() {
         ip link show 2>/dev/null | grep -oE 'tgre[0-9]+' | while read t; do
             ip link del \$t 2>/dev/null && echo \"旧隧道 \$t 已删除\"
         done
+        # A former manual GW-L2A GRE tunnel bypasses the topology manager.
+        # The physical backbone remains an OLSRv2 link, not a one-sided GRE.
+        ip link del t_gw_l2a 2>/dev/null || true
+
+        if [ "$TOPOLOGY_ROLE" = "l3" ]; then
+            while ip route del default dev eth1 2>/dev/null; do :; done
+            while ip route del default dev eth2 2>/dev/null; do :; done
+        fi
 
         nohup $REMOTE_BIN -l $REMOTE_CONF > /var/log/olsrd2.log 2>&1 &
         sleep 4
@@ -557,7 +711,7 @@ start_service() {
         fi
         echo \"olsrd2 已启动 (PID: \$PID)\"
 
-        if [ $MODE = \"gw\" ]; then
+        if [ "$MODE" = "gw" ]; then
             iptables -t nat -C POSTROUTING -o eth1 -j MASQUERADE 2>/dev/null || \
                 iptables -t nat -A POSTROUTING -o eth1 -j MASQUERADE
             for iface in eth0 eth1; do
@@ -581,7 +735,7 @@ start_service() {
     "
 
         # rc.local 持久化 (分开调用, 避免 ADB 命令过长)
-        if [ $MODE = \"gw\" ]; then
+        if [ "$MODE" = "gw" ]; then
             do_ssh "
                 if ! grep -q 'net.core.netdev_budget' /etc/sysctl.conf 2>/dev/null; then
                     echo 'net.core.netdev_budget = 600' >> /etc/sysctl.conf
@@ -660,8 +814,9 @@ deploy_gre_meshd() {
         do_ssh "
             sudo cp /tmp/gre-meshd /usr/sbin/gre-meshd
             sudo chmod +x /usr/sbin/gre-meshd
+            rm -f /etc/gre-meshd-originator
             killall gre-meshd 2>/dev/null || true; sleep 1
-            sudo nohup /usr/sbin/gre-meshd --debug > /var/log/gre-meshd.log 2>&1 < /dev/null &
+            sudo nohup /usr/sbin/gre-meshd --debug --topology-role gw --backbone-subnet $BACKBONE_SUBNET > /var/log/gre-meshd.log 2>&1 < /dev/null &
             sleep 2
             pidof gre-meshd 2>/dev/null && echo \"gre-meshd OK\" || echo \"gre-meshd pending\"
         "
@@ -673,7 +828,7 @@ deploy_gre_meshd() {
             echo \"eth0=$downlink_ip/24\" > /etc/gre-meshd-downlink
             echo 'gre-meshd downlink: eth0=$downlink_ip/24'
             killall gre-meshd 2>/dev/null || true; sleep 1
-            nohup /usr/sbin/gre-meshd --debug > /var/log/gre-meshd.log 2>&1 < /dev/null &
+            nohup /usr/sbin/gre-meshd --debug --topology-role $TOPOLOGY_ROLE --backbone-subnet $BACKBONE_SUBNET > /var/log/gre-meshd.log 2>&1 < /dev/null &
             sleep 2
             pidof gre-meshd 2>/dev/null && echo \"gre-meshd OK\" || echo \"gre-meshd pending\"
         "
@@ -801,63 +956,295 @@ deploy_linkd() {
     say "linkd 部署完成"
 }
 
-# ---- 配置 STA DHCP, 清理旧 CPE 管理网 ----
-# 不再访问 192.168.71.x CPE HTTP 管理面, eth1/eth2 只保留一个业务网 DHCP 地址。
-configure_sta_dhcp() {
+# ---- 固定四节点拓扑 ----
+# GW eth0, L2A eth1 and L2B eth1 form the static backbone. L3's eth1/eth2
+# are DHCP STA uplinks to the L2A/L2B APs respectively.
+configure_topology_uplinks() {
     [ "$MODE" = "node" ] || return 0
 
-    say "配置 STA 口 DHCP: 清理 eth1/eth2 旧 IPv4 地址和租约, 不建立 CPE 管理网"
+    say "配置固定拓扑上联: $TOPOLOGY_ROLE"
+
+    case "$TOPOLOGY_ROLE" in
+        l2a|l2b)
+            local uplink_cidr
+            local l2_dhcpcd_policy
+            if [ "$TOPOLOGY_ROLE" = "l2a" ]; then
+                uplink_cidr="$L2A_UPLINK_CIDR"
+                l2_dhcpcd_policy=$'noipv4ll\ndenyinterfaces eth0\ndenyinterfaces eth1\ndenyinterfaces eth2'
+            else
+                uplink_cidr="$L2B_UPLINK_CIDR"
+                l2_dhcpcd_policy=$'noipv4ll\ndenyinterfaces eth0\ndenyinterfaces eth1\ndenyinterfaces eth2\nnogateway'
+            fi
+            local uplink_ip="${uplink_cidr%/*}"
+
+            do_ssh "
+                mkdir -p /etc
+                sed -i '/^# BEGIN OLSRD2 TOPOLOGY$/,/^# END OLSRD2 TOPOLOGY$/d' /etc/dhcpcd.conf 2>/dev/null || true
+                cat >> /etc/dhcpcd.conf <<'EOF'
+# BEGIN OLSRD2 TOPOLOGY
+$l2_dhcpcd_policy
+# END OLSRD2 TOPOLOGY
+EOF
+
+                # L2's backbone is static. A DHCP restart here used to erase
+                # this address and made both GW-L2 adjacencies disappear.
+                killall -9 udhcpc dhcpcd 2>/dev/null || true
+                # These AP/STA drivers do not reliably answer IPv6 NDP after a
+                # cold boot.  gre-meshd creates GRE from IPv4 NHDP endpoints,
+                # so keep the two L2->L3 physical links IPv4-only.  GRE
+                # interfaces remain dual-stack and are not affected.
+                if [ -e /proc/sys/net/ipv6/conf/eth0/disable_ipv6 ]; then
+                    sysctl -w net.ipv6.conf.eth0.disable_ipv6=1 >/dev/null
+                fi
+                ip link set eth1 up
+                ip -4 addr flush dev eth1 scope global 2>/dev/null || true
+                ip addr replace $uplink_cidr dev eth1
+                ip route replace $BACKBONE_SUBNET dev eth1 src $uplink_ip
+                while ip route del default dev eth1 2>/dev/null; do :; done
+                if [ "$TOPOLOGY_ROLE" = "l2b" ]; then
+                    ip -4 addr flush dev eth2 scope global 2>/dev/null || true
+                    ip link set eth2 down 2>/dev/null || true
+                fi
+            "
+            ;;
+        l3)
+            do_ssh "
+                mkdir -p /etc
+                sed -i '/^# BEGIN OLSRD2 TOPOLOGY$/,/^# END OLSRD2 TOPOLOGY$/d' /etc/dhcpcd.conf 2>/dev/null || true
+                cat >> /etc/dhcpcd.conf <<'EOF'
+# BEGIN OLSRD2 TOPOLOGY
+noipv4ll
+denyinterfaces eth0
+nogateway
+# The three Ethernet MAC addresses on a T153 share their final four bytes.
+# dhcpcd derives IAID from those bytes unless overridden, which makes the two
+# L3 STA clients collide and leaves one of them without a DHCP lease.
+interface eth1
+iaid 0x4c330001
+interface eth2
+iaid 0x4c330002
+# END OLSRD2 TOPOLOGY
+EOF
+
+                killall -9 udhcpc dhcpcd 2>/dev/null || true
+                for iface in eth1 eth2; do
+                    [ -e /sys/class/net/\$iface ] || continue
+                    if [ -e /proc/sys/net/ipv6/conf/\$iface/disable_ipv6 ]; then
+                        sysctl -w net.ipv6.conf.\$iface.disable_ipv6=1 >/dev/null
+                    fi
+                    ip link set \$iface up 2>/dev/null || true
+                    ip -4 addr flush dev \$iface scope global 2>/dev/null || true
+                    ip -4 addr flush dev \$iface scope link 2>/dev/null || true
+                done
+                rm -f /var/db/dhcpcd/eth1.lease /var/db/dhcpcd/eth2.lease 2>/dev/null || true
+                rm -f /var/lib/dhcpcd/eth1.lease /var/lib/dhcpcd/eth2.lease 2>/dev/null || true
+                dhcpcd -4 -L eth1 eth2 >/tmp/dhcpcd-uplink.log 2>&1 &
+                sleep 6
+                pidof dhcpcd >/dev/null 2>&1 || dhcpcd -4 eth1 eth2 >/tmp/dhcpcd-uplink.log 2>&1 &
+
+                # L3 must follow the OLSRv2 route through the live GRE branch;
+                # DHCP defaults and the former L2B route watcher bypassed that.
+                while ip route del default dev eth1 2>/dev/null; do :; done
+                while ip route del default dev eth2 2>/dev/null; do :; done
+                # Keep each STA gateway on its own physical interface. Without
+                # these /32 routes, an OLSR route via the other branch can
+                # capture the NHDP reply and prevent the first link becoming
+                # symmetric after a restart.
+                # Fixed port mapping: eth1 is L3's STA to L2A (10.0.0.1),
+                # eth2 is its STA to L2B (10.0.1.1).  These endpoint routes
+                # must precede NHDP/GRE so a route learned over one branch
+                # cannot send the other branch's HELLO replies to the wrong
+                # CPE.
+                ip route replace 10.0.0.1/32 dev eth1
+                ip route replace 10.0.1.1/32 dev eth2
+                ip route del 192.168.10.1/32 via 10.0.1.1 dev eth2 2>/dev/null || true
+                ip route del 172.30.154.0/24 via 10.0.1.1 dev eth2 2>/dev/null || true
+                killall -9 olsrd2-l3-gw-route-watch 2>/dev/null || true
+            "
+            ;;
+    esac
+}
+
+install_persistent_topology() {
+    [ "$MODE" = "node" ] || return 0
+
+    local downlink_ip="${SUBNET%.0/24}.1"
+    local boot_commands
+    case "$TOPOLOGY_ROLE" in
+        l2a)
+            boot_commands="ip link set eth0 up 2>/dev/null
+ip -4 addr flush dev eth0 scope global 2>/dev/null || true
+ip addr replace $downlink_ip/${SUBNET#*/} dev eth0
+[ ! -e /proc/sys/net/ipv6/conf/eth0/disable_ipv6 ] || sysctl -w net.ipv6.conf.eth0.disable_ipv6=1 >/dev/null
+ip link set eth1 up 2>/dev/null
+ip -4 addr flush dev eth1 scope global 2>/dev/null || true
+ip addr replace $L2A_UPLINK_CIDR dev eth1
+ip route replace $BACKBONE_SUBNET dev eth1 src ${L2A_UPLINK_CIDR%/*}"
+            ;;
+        l2b)
+            boot_commands="ip link set eth0 up 2>/dev/null
+ip -4 addr flush dev eth0 scope global 2>/dev/null || true
+ip addr replace $downlink_ip/${SUBNET#*/} dev eth0
+[ ! -e /proc/sys/net/ipv6/conf/eth0/disable_ipv6 ] || sysctl -w net.ipv6.conf.eth0.disable_ipv6=1 >/dev/null
+ip link set eth1 up 2>/dev/null
+ip -4 addr flush dev eth1 scope global 2>/dev/null || true
+ip addr replace $L2B_UPLINK_CIDR dev eth1
+ip route replace $BACKBONE_SUBNET dev eth1 src ${L2B_UPLINK_CIDR%/*}
+ip -4 addr flush dev eth2 scope global 2>/dev/null || true
+ip link set eth2 down 2>/dev/null || true"
+            ;;
+        l3)
+            boot_commands="ip link set eth0 up 2>/dev/null
+ip -4 addr flush dev eth0 scope global 2>/dev/null || true
+ip addr replace $downlink_ip/${SUBNET#*/} dev eth0
+ip link set eth1 up 2>/dev/null || true
+ip link set eth2 up 2>/dev/null || true
+[ ! -e /proc/sys/net/ipv6/conf/eth1/disable_ipv6 ] || sysctl -w net.ipv6.conf.eth1.disable_ipv6=1 >/dev/null
+[ ! -e /proc/sys/net/ipv6/conf/eth2/disable_ipv6 ] || sysctl -w net.ipv6.conf.eth2.disable_ipv6=1 >/dev/null
+ip -4 addr flush dev eth1 scope link 2>/dev/null || true
+ip -4 addr flush dev eth2 scope link 2>/dev/null || true
+while ip route del default dev eth1 2>/dev/null; do :; done
+while ip route del default dev eth2 2>/dev/null; do :; done
+ip route replace 10.0.0.1/32 dev eth1
+ip route replace 10.0.1.1/32 dev eth2"
+            ;;
+    esac
+
+    # dnsmasq is started by deployment but has no vendor init entry on these
+    # nodes. It must be available before an L3 STA asks either L2 for a lease
+    # after a cold boot.
+    boot_commands="$boot_commands
+pidof dnsmasq >/dev/null 2>&1 || dnsmasq >/dev/null 2>&1 || true"
+    if [ "$TOPOLOGY_ROLE" = "l3" ]; then
+        # S41dhcpcd runs before this hook. Re-notify it after both STA links
+        # have been raised so discovery starts even if carrier came up later.
+        boot_commands="$boot_commands
+pidof dhcpcd >/dev/null 2>&1 || dhcpcd -4 -L eth1 eth2 >/tmp/dhcpcd-uplink.log 2>&1 &
+dhcpcd -n eth1 eth2 >/dev/null 2>&1 || true"
+    fi
 
     do_ssh "
-        for iface in eth1 eth2; do
-            [ -e /sys/class/net/\$iface ] || continue
-            ip link set \$iface up 2>/dev/null || true
-            ip addr show \$iface 2>/dev/null | awk '/inet / {print \$2}' | while read ip; do
-                ip addr del \"\$ip\" dev \$iface 2>/dev/null && \
-                    echo \"  清理 \$iface IP: \$ip\"
-            done
-            ip route show dev \$iface 2>/dev/null | awk '/192\\.168\\.71\\./ {print \$1}' | while read dst; do
-                ip route del \"\$dst\" dev \$iface 2>/dev/null || true
-            done
-        done
+        # These nodes use BusyBox init: rcS runs /etc/init.d/S??* but never
+        # invokes /etc/rc.local.  Install after S41dhcpcd so DHCP sees the
+        # role-specific dhcpcd.conf before the interfaces are raised.
+        cat > /etc/init.d/S42mesh-topology <<'EOF'
+#!/bin/sh
+case "\$1" in
+    start|restart)
+$boot_commands
+        ;;
+esac
+exit 0
+EOF
+        chmod 755 /etc/init.d/S42mesh-topology
+        echo '$TOPOLOGY_ROLE' > /etc/olsrd2-topology-role
 
-        # 清理旧 CPE 管理网防火墙规则, 不再保留 192.168.71.x 特例
-        while iptables -t nat -D POSTROUTING -d 192.168.71.0/24 -j ACCEPT 2>/dev/null; do :; done
-        while iptables -D FORWARD -d 192.168.71.0/24 -j DROP 2>/dev/null; do :; done
-        while iptables -D OUTPUT -d 192.168.71.0/24 -o tgre+ -j DROP 2>/dev/null; do :; done
-
-        # eth0 是下行静态口, 不交给 DHCP; STA 口通过 DHCP 获取唯一业务 IP
-        grep -q '^noipv4ll' /etc/dhcpcd.conf 2>/dev/null || echo 'noipv4ll' >> /etc/dhcpcd.conf
-        grep -q '^denyinterfaces eth0' /etc/dhcpcd.conf 2>/dev/null || echo 'denyinterfaces eth0' >> /etc/dhcpcd.conf
-
-        # 重启 DHCP 客户端 (SIGKILL 强制杀, 防 SIGTERM 杀不掉的僵尸)
-        killall -9 udhcpc dhcpcd 2>/dev/null || true
-        sleep 2
-        rm -f /var/db/dhcpcd/eth1.lease /var/db/dhcpcd/eth2.lease 2>/dev/null || true
-        rm -f /var/lib/dhcpcd/*.lease /var/lib/dhcpcd/*.lease6 2>/dev/null || true
-        rm -f /var/lib/misc/udhcpc*.lease 2>/dev/null || true
-        dhcpcd -4 -L eth1 eth2 >/tmp/dhcpcd-uplink.log 2>&1 &
-        sleep 6
-        if ! pidof dhcpcd >/dev/null 2>&1; then
-            dhcpcd -4 eth1 eth2 >/tmp/dhcpcd-uplink.log 2>&1 &
+        # Remove only the obsolete deployment block. Retain unrelated local
+        # tuning that may already exist in rc.local.
+        if [ -f /etc/rc.local ]; then
+            tmp=/tmp/rc.local.olsrd2
+            sed '/^# BEGIN OLSRD2 TOPOLOGY\$/,/^# END OLSRD2 TOPOLOGY\$/d' /etc/rc.local |
+                sed '/olsrd2-l3-gw-route-watch/d' > \$tmp
+            mv \$tmp /etc/rc.local
+            chmod +x /etc/rc.local
         fi
+    "
+}
 
-        # 防止重复部署后同一个 STA 口残留多个 192.168.10.x, 保留内核第一个地址。
-        for iface in eth1 eth2; do
-            [ -e /sys/class/net/\$iface ] || continue
-            ip addr show \$iface 2>/dev/null | awk '/inet / {print \$2}' > /tmp/olsrd2-\$iface.ips
-            keep=\$(sed -n '1p' /tmp/olsrd2-\$iface.ips)
-            sed -n '2,\$p' /tmp/olsrd2-\$iface.ips | while read ip; do
-                ip addr del \"\$ip\" dev \$iface 2>/dev/null && \
-                    echo \"  删除重复 \$iface IP: \$ip (保留 \$keep)\"
-            done
-            rm -f /tmp/olsrd2-\$iface.ips
-        done
+install_persistent_services() {
+    if [ "$MODE" = "node" ]; then
+        # BusyBox rcS executes S?? scripts but never invokes rc.local. Start
+        # only the requested core daemons after S42 restores interfaces.
+        do_ssh "
+            cat > /etc/init.d/S52olsrd2-mesh <<'EOF'
+#!/bin/sh
+case \$1 in
+    start|restart)
+        # ADB/SSH invocations close their controlling session as soon as this
+        # script returns. Keep the delayed GRE start alive in that case too;
+        # rcS boot execution is unaffected.
+        trap '' HUP
+        pidof olsrd2 >/dev/null 2>&1 || \\
+            nohup /usr/sbin/olsrd2 -l /etc/olsrd2/olsrd2.conf >/var/log/olsrd2.log 2>&1 < /dev/null &
+        nohup sh -c '
+            sleep 8
+            pidof gre-meshd >/dev/null 2>&1 || \\
+                exec /usr/sbin/gre-meshd --debug --topology-role $TOPOLOGY_ROLE --backbone-subnet $BACKBONE_SUBNET
+        ' >/var/log/gre-meshd.log 2>&1 < /dev/null &
+        ;;
+    stop)
+        killall gre-meshd olsrd2 2>/dev/null || true
+        ;;
+esac
+exit 0
+EOF
+            chmod 755 /etc/init.d/S52olsrd2-mesh
+        "
+        return
+    fi
 
+    # GW runs systemd. This avoids relying on rc.local, which is not enabled
+    # on every image, and also brings eth0 up before OLSRd2 starts.
+    do_ssh "
+        if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+            sudo sh -c 'cat > /etc/systemd/system/olsrd2-mesh.service <<EOF
+[Unit]
+Description=OLSRd2 mesh core
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/sbin/ip link set eth0 up
+ExecStartPre=/sbin/ip -4 address flush dev eth0 scope global
+ExecStartPre=/sbin/ip address replace $GW_BACKBONE_CIDR dev eth0
+ExecStartPre=/sbin/ip route replace $BACKBONE_SUBNET dev eth0 src ${GW_BACKBONE_CIDR%/*}
+ExecStart=/usr/sbin/olsrd2 -l /etc/olsrd2/olsrd2.conf
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+cat > /etc/systemd/system/gre-meshd-mesh.service <<EOF
+[Unit]
+Description=GRE mesh topology manager
+After=olsrd2-mesh.service
+Requires=olsrd2-mesh.service
+# GRE interfaces are registered dynamically with olsrd2.  When the routing
+# daemon restarts, restart this manager too so it re-registers them.
+PartOf=olsrd2-mesh.service
+
+[Service]
+Type=simple
+ExecStartPre=/bin/sleep 8
+ExecStartPre=/bin/rm -f /etc/gre-meshd-originator
+ExecStart=/usr/sbin/gre-meshd --debug --topology-role gw --backbone-subnet $BACKBONE_SUBNET
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF'
+            sudo systemctl daemon-reload
+            sudo systemctl enable olsrd2-mesh.service gre-meshd-mesh.service
+
+            # The deployment path starts temporary nohup processes so that
+            # diagnostics are available immediately. Replace them with the
+            # systemd-managed pair before returning; otherwise a later daemon
+            # exit leaves the enabled units inactive until the next reboot.
+            sudo systemctl stop gre-meshd-mesh.service olsrd2-mesh.service 2>/dev/null || true
+            sudo killall gre-meshd olsrd2 2>/dev/null || true
+            sudo systemctl start olsrd2-mesh.service
+            sudo systemctl start gre-meshd-mesh.service
+        fi
     "
 }
 
 main() {
+    resolve_topology_role
+    resolve_adb_target
+
     echo ""
     say "============================================"
     if [ -n "$ADB_USB" ]; then
@@ -883,11 +1270,13 @@ main() {
     fi
 
     check_connectivity
+    configure_gw_backbone
     stop_old_service
     remove_auto_start
     deploy_files
     configure_downlink
-    configure_sta_dhcp    # 清理旧管理网并启动 DHCP, 不登录 CPE HTTP 页面
+    configure_topology_uplinks
+    install_persistent_topology
     start_service          # olsrd2 启动时接口已稳定
     if [ "$CORE_ONLY" = false ]; then
         deploy_linkd       # linkd 仅监控, 不登录 CPE HTTP, 不切换 AP
@@ -895,6 +1284,7 @@ main() {
         say "core-only: 跳过 linkd 部署"
     fi
     deploy_gre_meshd       # gre-meshd 后启动, NHDP 就绪后自动建隧道
+    install_persistent_services
     save_subnet
 
     echo ""

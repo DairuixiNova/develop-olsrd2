@@ -53,7 +53,10 @@ const (
 	maxDownlinkProbePeer      = 4                // 下行口最多探测的租约/邻居数
 )
 
-var wapiSubnet = netip.MustParsePrefix("192.168.10.0/24") // WAPI AP 骨干网
+var (
+	wapiSubnet   = netip.MustParsePrefix("192.168.10.0/24") // WAPI AP backbone
+	topologyRole = "legacy"
+)
 
 // ============================================================
 // 日志
@@ -131,6 +134,104 @@ type tunnelInfo struct {
 	missCount      int    // 连续丢失次数
 	changedCount   int    // IP 变化/跨级检测稳定化计数
 	changedIP      string // 待确认的新 IP
+}
+
+const fixedRouteProtocol = "99"
+
+// fixedRoutePlan pins the end-to-end data path to L2A while it is healthy and
+// switches both ends to L2B only when the direct L2A tunnel disappears.
+type fixedRoutePlan struct {
+	destination  string
+	primaryPeer  string
+	fallbackPeer string
+}
+
+type fixedRouteState struct {
+	initialized bool
+	nextHop     string
+	device      string
+}
+
+func fixedRoutePlanForRole(role string) (fixedRoutePlan, bool) {
+	switch role {
+	case "gw":
+		return fixedRoutePlan{
+			destination:  "10.0.2.0/24",
+			primaryPeer:  "10.0.0.1", // L2A
+			fallbackPeer: "10.0.1.1", // L2B
+		}, true
+	case "l3":
+		return fixedRoutePlan{
+			destination:  "192.168.10.0/24",
+			primaryPeer:  "10.0.0.1", // L2A
+			fallbackPeer: "10.0.1.1", // L2B
+		}, true
+	default:
+		return fixedRoutePlan{}, false
+	}
+}
+
+func selectFixedRouteTunnel(plan fixedRoutePlan, active map[string]neighborInfo, tunnels map[string]*tunnelInfo) *tunnelInfo {
+	for _, peer := range []string{plan.primaryPeer, plan.fallbackPeer} {
+		if _, present := active[peer]; !present {
+			continue
+		}
+		tun := tunnels[peer]
+		if tun != nil && tun.name != "" && tun.peerTunIP != "" {
+			return tun
+		}
+	}
+	return nil
+}
+
+func clearFixedRoute(plan fixedRoutePlan) {
+	run(3*time.Second, "ip", "-4", "route", "del", plan.destination,
+		"proto", fixedRouteProtocol, "metric", "1")
+}
+
+func clearBlockedOriginators(blocked map[string]bool) {
+	for originator := range blocked {
+		delete(blocked, originator)
+	}
+}
+
+func syncFixedRoute(active map[string]neighborInfo, tunnels map[string]*tunnelInfo, state *fixedRouteState, log *logger) {
+	plan, ok := fixedRoutePlanForRole(topologyRole)
+	if !ok {
+		return
+	}
+
+	tun := selectFixedRouteTunnel(plan, active, tunnels)
+	if tun == nil {
+		if !state.initialized || state.nextHop != "" {
+			clearFixedRoute(plan)
+			log.info("FIXED ROUTE removed %s: neither L2A nor L2B GRE is live", plan.destination)
+		}
+		state.initialized = true
+		state.nextHop = ""
+		state.device = ""
+		return
+	}
+
+	if state.initialized && state.nextHop == tun.peerTunIP && state.device == tun.name {
+		return
+	}
+
+	ok, _, errOut := run(5*time.Second, "ip", "-4", "route", "replace", plan.destination,
+		"via", tun.peerTunIP, "dev", tun.name, "metric", "1", "proto", fixedRouteProtocol)
+	if !ok {
+		log.warn("FIXED ROUTE %s via %s (%s) failed: %s", plan.destination, tun.peerTunIP, tun.name, errOut)
+		return
+	}
+
+	state.initialized = true
+	state.nextHop = tun.peerTunIP
+	state.device = tun.name
+	selected := "L2B"
+	if tun.peerOriginator == plan.primaryPeer {
+		selected = "L2A"
+	}
+	log.info("FIXED ROUTE %s via %s (%s, %s)", plan.destination, selected, tun.name, tun.peerTunIP)
 }
 
 // httpCommand 向 olsrd2 HTTP server 发送 telnet 命令, 用 wget 执行
@@ -554,7 +655,7 @@ func queryAndCacheNhdpJSON(log *logger, pt *persistentTelnet) (map[string]interf
 // 返回 map[iface]gateway, 仅包含有有效 /24 子网的接口
 func getUplinkGateways(log *logger) map[string]string {
 	gateways := make(map[string]string)
-	for _, iface := range []string{"eth1", "eth2"} {
+	for _, iface := range uplinkIfaces() {
 		if gw := getDefaultGatewayForIface(iface); gw != "" {
 			gateways[iface] = gw
 			log.debug("getUplinkGateways: %s -> %s (default route)", iface, gw)
@@ -635,7 +736,19 @@ func (h *linkSelfHealer) reset(key string) {
 }
 
 func uplinkIfaces() []string {
-	return []string{"eth1", "eth2"}
+	switch topologyRole {
+	case "l2a":
+		// L2A has only its static GW backbone on eth1.
+		return nil
+	case "l2b":
+		// L2B's eth1 is the static STA into the GW AP, same as L2A.
+		// There is no extra L2B eth2 uplink in the fixed topology.
+		return nil
+	case "l3", "legacy":
+		return []string{"eth1", "eth2"}
+	default:
+		return nil
+	}
 }
 
 func (h *linkSelfHealer) check(active map[string]neighborInfo, uplinkGWs map[string]string, log *logger) {
@@ -1246,6 +1359,30 @@ type neighborInfo struct {
 	linkBindto string
 }
 
+// isExpectedNativeNeighbor limits a fixed-role deployment to the five
+// physical adjacencies in the declared topology.  It keeps a stale OLSR
+// configuration or an unintended cable/STA association from creating an
+// extra GRE tunnel or influencing the primary/fallback route decision.
+func isExpectedNativeNeighbor(role, iface, originator string) bool {
+	switch role {
+	case "legacy":
+		return true
+	case "gw":
+		return iface == "eth0" && (originator == "10.0.0.1" || originator == "10.0.1.1")
+	case "l2a":
+		return (iface == "eth1" && (originator == "192.168.10.1" || originator == "192.168.10.145")) ||
+			(iface == "eth0" && originator == "10.0.2.1")
+	case "l2b":
+		return (iface == "eth1" && (originator == "192.168.10.1" || originator == "192.168.10.193")) ||
+			(iface == "eth0" && originator == "10.0.2.1")
+	case "l3":
+		return (iface == "eth1" && originator == "10.0.0.1") ||
+			(iface == "eth2" && originator == "10.0.1.1")
+	default:
+		return false
+	}
+}
+
 func filterNeighbors(nhdpData map[string]interface{}) map[string]neighborInfo {
 	active := make(map[string]neighborInfo)
 
@@ -1288,6 +1425,9 @@ func filterNeighbors(nhdpData map[string]interface{}) map[string]neighborInfo {
 		if originator == "" || originator == "-" {
 			continue
 		}
+		if !isExpectedNativeNeighbor(topologyRole, iface, originator) {
+			continue
+		}
 
 		// 如果链路地址是 link-local, 改用 originator 作为隧道目标
 		if strings.HasPrefix(bindto, "169.254.") {
@@ -1304,8 +1444,7 @@ func filterNeighbors(nhdpData map[string]interface{}) map[string]neighborInfo {
 
 		if existing, exists := active[originator]; exists {
 			// 已有条目: 如果现有是 GRE MAC 而新条目不是, 替换
-			existingIsGre := len(existing.linkBindto) >= 7 &&
-				strings.HasPrefix(existing.linkBindto, "192.168.10.")
+			existingIsGre := isBackboneIP(existing.linkBindto)
 			if existingIsGre && !isGreMAC {
 				active[originator] = neighborInfo{iface: iface, linkBindto: bindto}
 			}
@@ -1348,7 +1487,7 @@ func getLocalIPForPeer(peerIP string) string {
 			continue
 		}
 		// 优先 WAPI 骨干网
-		if strings.HasPrefix(ipStr, "192.168.10.") {
+		if isBackboneIP(ipStr) {
 			return ipStr
 		}
 		if strings.HasPrefix(ipStr, "10.") && bestMatch == "" {
@@ -1467,18 +1606,34 @@ func getNextTunnelName() string {
 	return fmt.Sprintf("%s%d", tunnelPrefix, _tunnelSeq)
 }
 
+func isBackboneIP(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	return err == nil && wapiSubnet.Contains(addr)
+}
+
 func shouldSkipTunnel(localOriginator, peerOriginator, localPhysIP, peerPhysIP string, log *logger) bool {
+	// The fixed topology has one L2A<->L2B native adjacency.  Identify it by
+	// role rather than its transient DHCP/static endpoint addresses: after a
+	// cold boot either side can acquire a different physical address, while
+	// its stable OLSR originator remains the role's downlink gateway.
+	if (topologyRole == "l2a" && peerOriginator == "10.0.1.1") ||
+		(topologyRole == "l2b" && peerOriginator == "10.0.0.1") {
+		log.info("SKIP %s: fixed L2 sibling adjacency remains native OLSRv2", peerOriginator)
+		return true
+	}
+
 	localPhysAddr, localPhysErr := netip.ParseAddr(localPhysIP)
 	peerPhysAddr, peerPhysErr := netip.ParseAddr(peerPhysIP)
 	localOrigAddr, localOrigErr := netip.ParseAddr(localOriginator)
 	peerOrigAddr, peerOrigErr := netip.ParseAddr(peerOriginator)
 
-	// L2A/L2B 同挂在 WAPI 骨干网时应该互为 NHDP 邻居, 但不需要 GRE 隧道。
-	// GW 的 originator 也是 192.168.10.1, 因此 GW<->L2 不会被这条规则跳过。
+	// L2A and L2B share the physical backbone and remain direct NHDP
+	// neighbors. Their originators are downlink addresses, unlike GW's
+	// backbone originator, so only this sibling pair skips GRE.
 	if localPhysErr == nil && peerPhysErr == nil && localOrigErr == nil && peerOrigErr == nil &&
 		wapiSubnet.Contains(localPhysAddr) && wapiSubnet.Contains(peerPhysAddr) &&
 		!wapiSubnet.Contains(localOrigAddr) && !wapiSubnet.Contains(peerOrigAddr) {
-		log.info("SKIP %s: same WAPI sibling link %s <-> %s, keeping NHDP neighbor without GRE",
+		log.info("SKIP %s: L2 sibling link %s <-> %s remains native OLSRv2",
 			peerOriginator, localPhysIP, peerPhysIP)
 		return true
 	}
@@ -1773,6 +1928,22 @@ func registerRecoveredTunnels(pt *persistentTelnet, tunnels map[string]*tunnelIn
 	}
 }
 
+func olsrd2PID() string {
+	ok, out, _ := run(3*time.Second, "pidof", "olsrd2")
+	if !ok {
+		return ""
+	}
+	return firstPID(out)
+}
+
+func firstPID(pidofOutput string) string {
+	fields := strings.Fields(pidofOutput)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
+}
+
 // ============================================================
 // TCP 拥塞控制
 // ============================================================
@@ -1885,6 +2056,10 @@ func setupDownlink(log *logger) {
 // ============================================================
 
 func fixDhcpcdConfig(log *logger) {
+	if topologyRole != "legacy" && topologyRole != "l3" {
+		return
+	}
+
 	conf := "/etc/dhcpcd.conf"
 	content, err := os.ReadFile(conf)
 	if err != nil {
@@ -1963,11 +2138,13 @@ func mainLoop(log *logger) {
 	// 导致 olsrd2 接口 refcount>1, del_iface 删不干净, 残留旧 IP 配置)
 	knownTunnels := scanExistingTunnels(localOriginator, log)
 	log.info("startup recovery: %d tunnel(s) found", len(knownTunnels))
+	fixedRoute := fixedRouteState{}
 
 	// 持久 telnet 连接 (复用, 避免会话耗尽+JSON解析问题)
 	pt := newPersistentTelnet(log)
 	defer pt.close()
 	registerRecoveredTunnels(pt, knownTunnels, log)
+	lastOlsrd2PID := olsrd2PID()
 
 	selfHealer := newLinkSelfHealer()
 
@@ -2004,6 +2181,23 @@ func mainLoop(log *logger) {
 			}
 		}
 
+		// OLSRd2 does not preserve dynamically added GRE interfaces across a
+		// restart. Re-register each known tunnel exactly once for every new
+		// OLSRd2 process; repeatedly issuing /add_iface to a live process can
+		// otherwise leave an extra reference behind.
+		if pollCount%5 == 0 {
+			if pid := olsrd2PID(); pid != "" && pid != lastOlsrd2PID {
+				if lastOlsrd2PID == "" {
+					log.info("olsrd2 became available (PID %s), registering recovered GRE interfaces", pid)
+				} else {
+					log.info("olsrd2 restarted (PID %s -> %s), registering recovered GRE interfaces", lastOlsrd2PID, pid)
+				}
+				pt.close()
+				registerRecoveredTunnels(pt, knownTunnels, log)
+				lastOlsrd2PID = pid
+			}
+		}
+
 		nhdpData, err := queryAndCacheNhdpJSON(log, pt)
 		if err != nil || nhdpData == nil {
 			goto sleep
@@ -2017,12 +2211,17 @@ func mainLoop(log *logger) {
 			// 每 5 轮(10s)重新推导网关, 从接口子网计算不受路由波动干扰
 			if pollCount%5 == 0 {
 				_cachedUplinkGWs = getUplinkGateways(log)
-				// 清空阻塞列表, 允许之前被误判的邻居重新尝试建隧道
-				if len(_cachedUplinkGWs) > 0 {
-					for k := range blockedOriginators {
-						delete(blockedOriginators, k)
-					}
+				// Keep STA gateway endpoints on their physical interface before
+				// NHDP can establish the GRE. This prevents an already-active
+				// branch from routing the other branch's HELLO replies away.
+				for iface, gateway := range _cachedUplinkGWs {
+					ensureEndpointRoute(gateway, iface, log)
 				}
+				// A tunnel can be removed while a peer is rebooting or its DHCP
+				// address is changing.  Retry it after a bounded cooldown.  GW and
+				// L2A have no DHCP uplink gateways, so tying this reset to
+				// _cachedUplinkGWs made their missing tunnels permanent.
+				clearBlockedOriginators(blockedOriginators)
 			}
 			uplinkGWs := _cachedUplinkGWs
 
@@ -2126,6 +2325,8 @@ func mainLoop(log *logger) {
 					}
 				}
 			}
+
+			syncFixedRoute(active, knownTunnels, &fixedRoute, log)
 		}
 
 	sleep:
@@ -2181,7 +2382,23 @@ func main() {
 	showVersion := flag.Bool("v", false, "输出版本号后退出")
 	debug := flag.Bool("debug", false, "同时输出日志到 stderr")
 	once := flag.Bool("once", false, "单次运行打印邻居信息后退出")
+	backboneCIDR := flag.String("backbone-subnet", "192.168.10.0/24", "GW/L2 backbone CIDR")
+	role := flag.String("topology-role", "legacy", "topology role: gw, l2a, l2b, l3")
 	flag.Parse()
+
+	parsedBackbone, err := netip.ParsePrefix(*backboneCIDR)
+	if err != nil || !parsedBackbone.Addr().Is4() {
+		fmt.Fprintf(os.Stderr, "ERROR: invalid --backbone-subnet %q\n", *backboneCIDR)
+		os.Exit(2)
+	}
+	wapiSubnet = parsedBackbone
+	topologyRole = strings.ToLower(strings.TrimSpace(*role))
+	switch topologyRole {
+	case "legacy", "gw", "l2a", "l2b", "l3":
+	default:
+		fmt.Fprintf(os.Stderr, "ERROR: invalid --topology-role %q\n", *role)
+		os.Exit(2)
+	}
 
 	if *showVersion {
 		fmt.Println(version)

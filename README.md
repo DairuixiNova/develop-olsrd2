@@ -25,8 +25,8 @@ OLSRv2 路由协议嵌入式部署，基于 OONF 框架。
        ┌──────────────────┐
        │  L3              │  T153, armv7l
        │ eth0 AP          │  下行子网
-       │ eth1 STA         │  → L2B
-       │ eth2 STA         │  → L2A
+       │ eth1 STA         │  → L2A
+       │ eth2 STA         │  → L2B
        └──────────────────┘
 ```
 
@@ -145,29 +145,34 @@ git clone git@github.com:yuukang/olsrd2.git
 # L3+ 首次部署 (GW→VIA→TARGET 双跳板)
 ./deploy/deploy.sh node --ip <target-ip> --via root@192.168.10.194
 
-# === ADB 直连部署 (USB 直连节点, 无需 GW) ===
-# L2A (自动检测 IP + 子网)
-./deploy/deploy.sh node --adb usb:2-2
+# === 固定四节点冷启动部署 ===
+# 先恢复 GW，再以持久角色识别 ADB 节点。USB 总线路径会在重启后变化，不能写死。
+./deploy/deploy.sh gw --core-only
+./deploy/deploy.sh node --adb auto --role l2a --core-only
+./deploy/deploy.sh node --adb auto --role l2b --core-only
+./deploy/deploy.sh node --adb auto --role l3 --core-only
 
-# L2B (指定下行子网 + 初始 AP)
-./deploy/deploy.sh node --adb usb:2-1 --subnet 10.0.1.0/24 --sta-eth1 <ssid-5g>
+# 四节点全部启动后验收：5 个原生 NHDP 邻居、4 条 GRE、L2A 主回程。
+./scripts/verify-fixed-topology.sh
 
-# L3 (无 WAPI IP, 必须指定子网, 双上行初始 AP)
-./deploy/deploy.sh node --adb usb:2-3 --subnet 10.0.2.0/24 --sta-eth1 <ssid-5g-a> --sta-eth2 <ssid-5g-b>
+# 隔离或关闭 L2A 分支后验收双向备回程，再恢复 L2A 并重复上一条命令。
+./scripts/verify-fixed-topology.sh --route-via l2b
 ```
 
-ADB 模式自动检测设备 IP，无需密码和跳板。USB 路径通过 `adb devices -l` 确认，每次拔插后需重新识别路径对应的节点身份。
+ADB 模式按 `/etc/olsrd2-topology-role` 识别节点，并在该标识尚未写入时通过固定 `eth0` 地址推断角色。显式 USB 路径仅用于首次写入角色标识；之后应使用 `--adb auto`。
 
-`--via` 用于 L3+ 节点首次部署：GW 无法直接到达目标时，通过已入网节点作为第二跳板。`--sta-eth1`/`--sta-eth2` 指定 linkd 冷启动时的初始 AP SSID，避免 CPE 无目标随机连接。
+此固定拓扑只部署 `olsrd2` 和 `gre-meshd`；不部署 `linkd`。L3 的 `eth1` 固定连接 L2A（`10.0.0.1`），`eth2` 固定连接 L2B（`10.0.1.1`）。
 
 部署脚本自动完成以下操作：
 - 停止旧服务、强制清理僵尸进程 (udhcpc/dhcpcd)
 - 清理残留 IP/路由/旧 GRE 隧道
-- 推送二进制和配置 (`olsrd2` `gre-meshd` `linkd`)
-- 配置 WAPI CPE 管理 IP (eth1=231, eth2=232, 本地=230)
+- 推送二进制和配置 (`olsrd2`、`gre-meshd`)
+- 写入角色化的静态骨干地址、L3 双 STA DHCP IAID 和端点路由
 - 配置 eth/STA 接口性能参数 (ring buffer/EEE/flow control/RPS)
-- 启动服务链: olsrd2 → linkd → gre-meshd（monitor.sh 随 olsrd2 一起启动）
-- gre-meshd/linkd `--debug` 日志输出到 `/var/log/`
+- 在 BusyBox 节点安装启动链: 接口恢复 → `olsrd2` → `gre-meshd`
+- `gre-meshd --debug` 日志输出到 `/var/log/`
+
+验收脚本会检查每条 NHDP 邻居所在的原生接口、四个固定 GRE 对端、L3 STA 端点路由，以及 GW/L3 双向的 `proto 99` 固定主备路由。默认要求 L2A 主路径；`--route-via l2b` 用于 L2A 分支故障期间的验收。
 
 部署参数通过 `deploy/deploy.conf` 配置（模板: `deploy.conf.example`）。
 
