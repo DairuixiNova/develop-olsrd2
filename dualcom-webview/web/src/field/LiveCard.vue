@@ -38,7 +38,7 @@
             @click="selectable ? $emit('select') : $emit('fullscreen')"
           />
           <div v-else class="lc-placeholder" @click="selectable ? $emit('select') : $emit('fullscreen')">
-            <span v-if="snap?.failed" class="lc-snap-failed">画面抓取失败</span>
+            <span v-if="snap?.failed" class="lc-snap-failed" :title="snap?.error || '画面抓取失败'">画面抓取失败</span>
             <span v-else class="lc-snap-loading">正在抓取画面…</span>
             <el-button v-if="snap?.failed" size="small" plain @click.stop="$emit('snap')">重试</el-button>
           </div>

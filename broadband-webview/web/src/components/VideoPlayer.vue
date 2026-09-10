@@ -26,6 +26,25 @@
 import { ref, watch, onMounted, onUnmounted, onActivated } from 'vue';
 import Hls from 'hls.js';
 import flvjs from 'flv.js';
+import { sanitizeWebrtcAnswerSdp } from './webrtcSdp.js';
+
+/**
+ * 会话级「WebRTC 在本浏览器不可用」缓存（模块作用域，同页面所有实例共享）。
+ * 现场直播页每张卡片、每次离屏抽帧都会新建一个 VideoPlayer 实例；若不缓存，
+ * 每个实例都要先花 webrtcTimeoutMs 等 WebRTC 超时才开始降级（5 张卡片 ≈ 25s）。
+ * 首次 WebRTC 失败即置位，后续实例直接从 FLV 起步；WebRTC 真正出流后清除。
+ */
+const WEBRTC_UNAVAILABLE_TTL_MS = 10 * 60 * 1000;
+let webrtcUnavailableUntil = 0;
+function markWebrtcUnavailable() {
+  webrtcUnavailableUntil = Date.now() + WEBRTC_UNAVAILABLE_TTL_MS;
+}
+function clearWebrtcUnavailable() {
+  webrtcUnavailableUntil = 0;
+}
+function isWebrtcUnavailable() {
+  return Date.now() < webrtcUnavailableUntil;
+}
 
 const props = defineProps({
   url: { type: String, required: true },
@@ -37,7 +56,13 @@ const props = defineProps({
   fit: { type: String, default: 'cover' },
   // 自动周期重连（秒）：>0 时播放中每 N 秒静默重建会话，消除长时间观看累积的延迟。
   // 默认 0 = 关闭（宽带页不受影响）；现场直播页传 600。
-  autoRefreshSec: { type: Number, default: 0 }
+  autoRefreshSec: { type: Number, default: 0 },
+  // WebRTC 建连看门狗（毫秒）：起播后该时间内未收到远端媒体即判定 WebRTC 失败，
+  // 立即降级到下一协议（FLV/HLS）。0 = 关闭看门狗。默认 5000。
+  webrtcTimeoutMs: { type: Number, default: 5000 },
+  // 协议偏好：把指定协议（'webrtc' | 'flv' | 'hls' | 'direct'）提到降级链最前。
+  // 现场直播页的离屏抽帧传 'flv'，不让每张卡片都为 WebRTC 握手白等看门狗超时。
+  preferProtocol: { type: String, default: '' }
 });
 
 const emit = defineEmits(['status-change']);
@@ -61,41 +86,105 @@ let loadedMetadataHandler = null;
 let attemptId = 0;           // monotonic attempt counter to discard stale handlers
 let isDestroying = false;    // prevents onVideoError from interfering with destroy
 let protocolIdx = 0;         // 当前协议在 protocolList 中的下标（webrtc→flv→hls→direct）
-let protocolStartTs = 0;     // 首协议开始时间戳（协议降级链总超时保护）
+let protocolStartTs = 0;     // 首协议开始时间戳（仅用于日志诊断）
+let chainRounds = 0;         // 降级链已完整走完的轮数（防同一会话内无限换协议）
+const MAX_CHAIN_ROUNDS = 2;
+let webrtcWatchdog = null;   // WebRTC 建连看门狗定时器
+
+/**
+ * 重连风暴保护（同一次会话内滑动窗口计数）。
+ *
+ * 背景：FLV 元数据到达后会把 retryCount 归零，若「能收到元数据、但随即解码失败」
+ * （典型场景：离屏抽帧容器浏览器不解码），就会形成
+ *   元数据 → retryCount=0 → 报错 → 延迟 0 立即重连 → destroyPlayer 中断旧请求
+ *   → 再拉一条新连接 → 元数据又到 …
+ * 的无上限紧密循环。实测每秒可发起 45 次 FLV 拉流，每次都在服务端留下一条
+ * 未释放的连接，最终吃满 Windows 仅 16384 个动态端口并让整个平台报 ENOBUFS。
+ *
+ * 这里用「30 秒内最多重建 N 次」替代单纯的重试计数：正常抖动足够用，
+ * 紧密循环会被立刻掐断并转入协议降级。
+ */
+const RETRY_WINDOW_MS = 30000;
+const MAX_RETRY_IN_WINDOW = 6;
+let retryStamps = [];
+
+function allowRetry() {
+  const now = Date.now();
+  retryStamps = retryStamps.filter((t) => now - t < RETRY_WINDOW_MS);
+  if (retryStamps.length >= MAX_RETRY_IN_WINDOW) {
+    console.warn('[VideoPlayer] 30s 内重连次数已达上限 %d，判定为循环并停止重连', MAX_RETRY_IN_WINDOW);
+    return false;
+  }
+  retryStamps.push(now);
+  return true;
+}
+
+/** 仅「全新会话」时清空重连窗口；健康播放时由追帧检查顺带清空 */
+function resetRetryWindow() {
+  retryStamps = [];
+}
+let webrtcMediaReady = false;// 本次 WebRTC 会话是否已拿到远端媒体（区分「从未连上」与「播放中掉线」）
 const lagSec = ref(0);       // 当前播放延迟（秒，仅 FLV 可测；WebRTC/HLS 恒为 0）
 const protoName = ref('');   // 当前使用协议：webrtc | flv | hls | direct（诊断用）
 
 /**
  * 可用协议降级链：WebRTC（最低延迟）→ HTTP-FLV → HLS → 直连。
  * 与 initPlayer 的选择顺序一致；失败耗尽后按此顺序降级（advanceProtocol）。
+ *  - WebRTC 在本浏览器已被判定不可用（本会话内）时不再排入链首；
+ *  - preferProtocol 可把指定协议提到最前（现场直播抽帧传 'flv'）。
  */
 function getProtocolList() {
   const list = [];
-  if (props.webrtcUrl && typeof ZLMRTCClient !== 'undefined') list.push('webrtc');
+  if (props.webrtcUrl && typeof ZLMRTCClient !== 'undefined' && !isWebrtcUnavailable()) {
+    list.push('webrtc');
+  }
   if (props.flvUrl && flvjs.isSupported()) list.push('flv');
   if (props.url.includes('.m3u8')) list.push('hls');
   if (props.url && !props.url.includes('.m3u8')) list.push('direct');
+  if (props.preferProtocol) {
+    const i = list.indexOf(props.preferProtocol);
+    if (i > 0) list.unshift(list.splice(i, 1)[0]);
+  }
   return list;
 }
 
 /**
  * 当前协议重试耗尽 → 降级到下一协议并立即重建。
  * 返回 true 表示已降级（调用方应直接 return，不再走自身的终止 UI）；
- * 返回 false 表示无可降级（或总超时保护触发），调用方按原逻辑终止。
+ * 返回 false 表示无可降级，调用方按原逻辑终止。
+ *
+ * 注意：这里**不再**用「累计 60s 总超时」作为闸门。WebRTC 单次失败约需 15s
+ * （ZLM 侧 timeoutSec=15，浏览器侧 ICE 超时同量级），4 次重试叠加必然越过 60s，
+ * 于是降级链会在真正尝试 FLV/HLS 之前被整体关死——这正是「现场直播加载不出
+ * 画面」的直接原因：日志统计 14 次 WebRTC 请求 / 0 次 .live.flv 请求。
  */
 function advanceProtocol() {
   const list = getProtocolList();
-  // 总超时保护：整个降级链累计超过 60s 仍失败则停止，避免无限换协议
-  if (protocolStartTs && Date.now() - protocolStartTs > 60000) return false;
-  if (protocolIdx + 1 < list.length) {
-    protocolIdx += 1;
+  // 按「当前正在用的协议名」定位，而不是直接用 protocolIdx：
+  // 降级途中链本身可能变短（例如 WebRTC 刚被判定不可用而被移出链），
+  // 沿用旧下标会直接跳过 FLV 落到 HLS。
+  const currentIdx = list.indexOf(protoName.value);
+  if (currentIdx + 1 < list.length) {
+    protocolIdx = currentIdx + 1;
     retryCount.value = 0;
-    console.log('[VideoPlayer] 降级到协议:', list[protocolIdx]);
+    console.log('[VideoPlayer] 降级到协议:', list[protocolIdx], '(当前:', protoName.value || '无', ')');
     initPlayer(true);
     return true;
   }
+  // 已到链尾：整轮结束。累计轮次超限说明本会话内反复换协议也无济于事，终止。
   protocolIdx = 0;
+  chainRounds += 1;
+  if (chainRounds >= MAX_CHAIN_ROUNDS) {
+    console.warn('[VideoPlayer] 协议降级链已走完', chainRounds, '轮，终止重试');
+  }
   return false;
+}
+
+function clearWebrtcWatchdog() {
+  if (webrtcWatchdog) {
+    clearTimeout(webrtcWatchdog);
+    webrtcWatchdog = null;
+  }
 }
 
 function clearAutoRefresh() {
@@ -128,9 +217,11 @@ function initPlayer(isRetry = false, keepProtocol = false) {
 
   if (!isRetry) {
     if (!keepProtocol) {
-      // 全新会话：回到协议链起点，并重置降级总超时
+      // 全新会话：回到协议链起点，重置降级链轮次与重连窗口
       protocolIdx = 0;
       protocolStartTs = Date.now();
+      chainRounds = 0;
+      resetRetryWindow();
     }
     errorMsg.value = '';
     retryMessage.value = '';
@@ -237,7 +328,7 @@ function initFlvPlayer(myAttempt) {
     playing.value = false;
     status.value = 'error';
 
-    if (retryCount.value <= maxRetries) {
+    if (retryCount.value <= maxRetries && allowRetry()) {
       const delay = retryCount.value ? Math.pow(2, retryCount.value) * 1000 : 0;
       const currentAttempt = retryCount.value;
       const delayText = delay === 0 ? '立即' : `${delay / 1000}`;
@@ -280,7 +371,7 @@ function initFlvPlayer(myAttempt) {
     });
     playing.value = false;
 
-    if (retryCount.value <= maxRetries) {
+    if (retryCount.value <= maxRetries && allowRetry()) {
       const delay = retryCount.value ? Math.pow(2, retryCount.value) * 1000 : 0;
       const currentAttempt = retryCount.value;
       const delayText = delay === 0 ? '立即' : `${delay / 1000}`;
@@ -306,7 +397,10 @@ function initFlvPlayer(myAttempt) {
     status.value = 'online';
     reconnecting.value = false;
     isConnecting.value = false;
-    retryCount.value = 0;  // 重置重试计数
+    // 注意：这里曾经 retryCount.value = 0。那会让重试上限形同虚设——
+    // 只要流能出元数据但随即解码失败，就会形成无上限的紧密重连循环
+    // （实测 45 次/秒的 FLV 拉流，最终耗尽系统端口）。重连额度改为由
+    // allowRetry() 的时间窗口统一控制，健康播放的额度由追帧检查回收。
     emit('status-change', 'online');
     if (props.autoplay) {
       playing.value = true;
@@ -344,6 +438,8 @@ function initFlvPlayer(myAttempt) {
       chaseCount += 1;
     } else if (lag <= 1) {
       chaseCount = 0; // 追帧成功，计数衰减
+      // 播放健康（延迟正常且已出画面）→ 回收重连额度，避免长时间运行后误判为循环
+      resetRetryWindow();
     }
     // 连续两次追帧后仍严重落后（如 SourceBuffer append 排队导致 seek 无效）→ 重建
     if (chaseCount >= 2) {
@@ -380,7 +476,17 @@ function startCountdown(delaySeconds, myAttempt, currentAttempt) {
       console.log('[VideoPlayer] immediate retry, calling initPlayer(true), retryCount before:', retryCount.value);
       retryCount.value++;
       initPlayer(true);
+      return;
     }
+    // 无法再重试：此前这里直接 return，既不重连也不降级，播放器会永久卡在错误态
+    // （降级链因此走不下去）。改为推进降级链；已是链尾则明确落到终止态。
+    console.warn('[VideoPlayer] startCountdown: 已无重试额度，转入协议降级');
+    retryMessage.value = '';
+    reconnecting.value = false;
+    status.value = 'error';
+    if (attemptId === myAttempt && advanceProtocol()) return;
+    errorMsg.value = '播放失败，已无可用的备用协议';
+    emit('status-change', 'error');
     return;
   }
 
@@ -519,9 +625,25 @@ function initWebrtcPlayer(myAttempt) {
   // 清理函数（destroyPlayer 调用）
   const cleanupVideoLog = () => videoEvents.forEach(evt => videoEl.removeEventListener(evt, videoLog));
 
+  // 每一次 WebRTC 会话都从「未拿到媒体」开始
+  webrtcMediaReady = false;
+
   // 跟踪 ICECandidate 收集
   let iceGatherStart = 0;
   let iceCandidates = 0;
+
+  // WebRTC 建连看门狗：ZLM 侧 ICE 超时约 15s；若信令协商失败被静默吞掉，浏览器
+  // 侧可能一直停在 connecting 且永不报错。超时即判定失败 → 立即降级 FLV/HLS。
+  clearWebrtcWatchdog();
+  const webrtcTimeoutMs = Number(props.webrtcTimeoutMs) || 0;
+  if (webrtcTimeoutMs > 0) {
+    webrtcWatchdog = setTimeout(() => {
+      webrtcWatchdog = null;
+      if (attemptId !== myAttempt || webrtcMediaReady) return;
+      log(`WebRTC ${webrtcTimeoutMs}ms 内未建立媒体通道，判定失败并降级`);
+      handleWebrtcError('WebRTC 建连超时', myAttempt);
+    }, webrtcTimeoutMs);
+  }
 
   webrtcPlayer = new ZLMRTCClient.Endpoint({
     element: videoEl,
@@ -539,6 +661,28 @@ function initWebrtcPlayer(myAttempt) {
   // 挂接 PC 原生事件获取详细调试信息
   const pc = webrtcPlayer.pc;
   if (pc) {
+    // 包装 setRemoteDescription（两步，缺一不可）：
+    //  1) ZLM 的 externIP 含多个 IP 时，answer SDP 的 o=/c=/a=rtcp/a=candidate 会写成
+    //     逗号拼接的地址串，浏览器无法解析 → 候选全废 → ICE 永不连通。这里在交给
+    //     浏览器前把地址列表展开成合法 SDP（单 IP 部署时原样返回，零影响）。
+    //  2) ZLMRTCClient 的 receive() 里 setRemoteDescription 只 .catch(e => 打日志)，
+    //     不派发 WEBRTC_OFFER_ANWSER_EXCHANGE_FAILED，上层因此永远不知道协商失败、
+    //     也就永远不会降级（现场直播黑屏的直接原因）。这里补上失败回调。
+    const nativeSetRemoteDescription = pc.setRemoteDescription.bind(pc);
+    pc.setRemoteDescription = (desc) => {
+      let next = desc;
+      try {
+        next = { ...desc, sdp: sanitizeWebrtcAnswerSdp((desc && desc.sdp) || '') };
+      } catch (e) {
+        console.warn('[VideoPlayer] answer SDP 规整失败，按原样提交:', e && e.message);
+      }
+      return nativeSetRemoteDescription(next).catch((e) => {
+        console.warn('[VideoPlayer] setRemoteDescription 失败:', (e && e.message) || e);
+        if (attemptId === myAttempt) handleWebrtcError('信令协商失败', myAttempt);
+        throw e;
+      });
+    };
+
     pc.addEventListener('icecandidate', (e) => {
       if (!iceGatherStart) iceGatherStart = performance.now();
       if (e.candidate) {
@@ -575,6 +719,10 @@ function initWebrtcPlayer(myAttempt) {
     isConnecting.value = false;
     retryCount.value = 0;
     playing.value = true;
+    // 远端媒体已到达：撤销看门狗，并清除「WebRTC 不可用」会话缓存
+    webrtcMediaReady = true;
+    clearWebrtcWatchdog();
+    clearWebrtcUnavailable();
 
     // 最小化播放缓冲，加速首帧渲染 (Chrome)
     try {
@@ -602,7 +750,8 @@ function initWebrtcPlayer(myAttempt) {
           videoRef.value?.removeEventListener('timeupdate', onFirstFrame);
         };
         videoRef.value.addEventListener('timeupdate', onFirstFrame, { once: false });
-        // 兜底：3s 后还没首帧也报 online，并输出详细诊断
+        // 兜底：3s 后还没首帧也不再无条件谎报 online（会掩盖黑屏）。
+        // 有下一协议就降级重试；已是链尾才退回原兜底，保证 UI 不卡在 connecting。
         setTimeout(async () => {
           if (attemptId === myAttempt && status.value !== 'online') {
             log('WARN: 3s timeout, no first frame yet!');
@@ -630,6 +779,9 @@ function initWebrtcPlayer(myAttempt) {
                 });
               }
             } catch (e) { log('  stats error:', e.message); }
+            log('WARN: 3s 内无可渲染首帧，尝试降级到下一协议');
+            if (attemptId !== myAttempt) return;
+            if (advanceProtocol()) return;
             status.value = 'online';
             reconnecting.value = false;
             emit('status-change', 'online');
@@ -668,12 +820,33 @@ function initWebrtcPlayer(myAttempt) {
 }
 
 function handleWebrtcError(reason, myAttempt) {
-  console.log('[VideoPlayer] handleWebrtcError', { reason, myAttempt, retryCount: retryCount.value });
+  console.log('[VideoPlayer] handleWebrtcError', {
+    reason, myAttempt, retryCount: retryCount.value, mediaReady: webrtcMediaReady
+  });
   if (attemptId !== myAttempt) return;
   isConnecting.value = false;
   playing.value = false;
   status.value = 'error';
+  clearWebrtcWatchdog();
 
+  // 「从未拿到过远端媒体」= WebRTC 在本环境不可用（SDP 候选不可达、UDP 8000 被拦、
+  // 跨子网等）。这类失败基本不会自愈，而原逻辑要等 15s/次 × 4 次 ≈ 1 分钟才降级，
+  // 期间用户一直盯着黑屏。这里立即降级，把重试预算留给 FLV/HLS，并记入会话级缓存，
+  // 后续新建的播放器/抽帧实例直接从 FLV 起步。
+  if (!webrtcMediaReady) {
+    markWebrtcUnavailable();
+    retryMessage.value = '';
+    if (advanceProtocol()) return;
+    errorMsg.value = `${reason} (重试次数已用完)`;
+    retryCount.value = 0;
+    reconnecting.value = false;
+    destroyPlayer();
+    status.value = 'offline';
+    emit('status-change', 'ended');
+    return;
+  }
+
+  // 播放中掉线：连接曾经建立过，沿用原有重试逻辑（短暂抖动可自愈）
   if (retryCount.value <= maxRetries) {
     const delay = retryCount.value ? Math.pow(2, retryCount.value) * 1000 : 0;
     const currentAttempt = retryCount.value;
@@ -715,6 +888,8 @@ function destroyPlayer() {
   clearCountdown();
   clearLagCheck();
   clearAutoRefresh();
+  clearWebrtcWatchdog();
+  webrtcMediaReady = false;
   lagSec.value = 0;
 
   // 先重置 video 元素状态
@@ -749,6 +924,7 @@ function retry() {
   retryCount.value = 0;
   protocolIdx = 0;          // 手动重试回到协议链起点（优先 WebRTC）
   protocolStartTs = Date.now();
+  chainRounds = 0;          // 手动重试重置降级链轮次上限
   initPlayer();
 }
 

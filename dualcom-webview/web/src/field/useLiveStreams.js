@@ -210,11 +210,18 @@ export function useLiveStreams() {
     const streamId = stream.streamId;
     const cur = snapshotMap.value[streamId];
     if (cur?.loading) return Promise.resolve(null);
+    // loading 必须在「入队前」就置位：此前它是在 run() 里才置位，而 run 要等队列
+    // 轮到自己才执行，于是这段去重判断形同虚设——连续触发（IntersectionObserver
+    // 回调、点击、可见性变化）会把任务无上限地堆进 snapChain，每一项都会新建一个
+    // 播放器并向后端拉起一条直播连接。这里提前置位，队列天然被去重。
+    snapshotMap.value = {
+      ...snapshotMap.value,
+      [streamId]: { ...(cur || {}), loading: true, failed: false },
+    };
     const run = async () => {
-      snapshotMap.value = { ...snapshotMap.value, [streamId]: { ...(snapshotMap.value[streamId] || {}), loading: true, failed: false } };
       try {
         const dataUrl = await captureLiveFrame(stream);
-        if (!dataUrl) throw new Error('capture returned null');
+        if (!dataUrl) throw new Error('播放链路未能在超时时间内解码出画面（WebRTC/FLV/HLS 均失败）');
         const old = snapshotMap.value[streamId];
         if (old?.dataUrl) URL.revokeObjectURL(old.dataUrl);
         snapshotMap.value = {
@@ -224,7 +231,10 @@ export function useLiveStreams() {
         return dataUrl;
       } catch (e) {
         console.warn('[useLiveStreams] 截图失败:', streamId, e.message);
-        snapshotMap.value = { ...snapshotMap.value, [streamId]: { ...(snapshotMap.value[streamId] || {}), loading: false, failed: true } };
+        snapshotMap.value = {
+          ...snapshotMap.value,
+          [streamId]: { ...(snapshotMap.value[streamId] || {}), loading: false, failed: true, error: e.message },
+        };
         return null;
       }
     };

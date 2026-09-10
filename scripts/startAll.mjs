@@ -263,6 +263,37 @@ function getLanIps() {
   return [...new Set(ips)];
 }
 
+// 虚拟/隧道网卡识别：这些网卡的 IP 对 rtc 客户端不可达，不能进入 EXTERN_IP。
+// ZLMediaKit 会把 externIP 原样写进 WebRTC answer SDP 的 o= / c= / a=candidate，
+// 逗号拼接的多地址在 SDP 里非法 → 浏览器候选地址全部失效 → ICE 永不连通。
+const VIRTUAL_IF_RE = new RegExp([
+  "vmnet", "vmware", "virtualbox", "vbox", "hyper-v", "vethernet",
+  "default switch", "wsl", "docker", "br-", "^veth", "tap", "tun",
+  "openvpn", "wireguard", "^wg\\d", "tailscale", "zerotier", "^zt",
+  "bluetooth", "蓝牙", "npcap", "loopback", "^lo$",
+  "^local area connection\\*", "本地连接\\*",
+].join("|"), "i");
+
+/**
+ * rtc 对外可见 IP：仅为 WebRTC 使用，故排除虚拟/隧道网卡与 169.254 链路本地地址。
+ * 过滤后为空（板子上网卡名不匹配等）时回退到 getLanIps()，绝不把唯一网卡滤掉。
+ * 注意：SSL 证书 SAN 校验仍用 getLanIps()，保持原语义不变。
+ */
+function getRtcExternIps() {
+  const interfaces = os.networkInterfaces();
+  const ips = [];
+  for (const [name, infos] of Object.entries(interfaces)) {
+    if (!infos || VIRTUAL_IF_RE.test(name)) continue;
+    for (const info of infos) {
+      if (info.family !== "IPv4" || info.internal) continue;
+      if (info.address.startsWith("169.254.")) continue; // APIPA 链路本地地址不可路由
+      ips.push(info.address);
+    }
+  }
+  const filtered = [...new Set(ips)];
+  return filtered.length ? filtered : getLanIps();
+}
+
 function formatLine(key, line) {
   return `[${key}] ${line}`;
 }
@@ -494,10 +525,12 @@ function startZLMediaKit() {
   const zlmPath = getZlMediaKitPath();
   const zlmConfig = getZlMediaKitConfigPath();
 
-  // 动态注入所有 LAN IP 到 EXTERN_IP 环境变量（config.ini 中 externIP=$EXTERN_IP，
+  // 动态注入 rtc 可见 IP 到 EXTERN_IP 环境变量（config.ini 中 externIP=$EXTERN_IP，
   // ZLMediaKit 启动/会话时按环境变量扩展），确保各子网设备都能连上 WebRTC。
   // 不再改写 config.ini：启动全程（含强杀/异常退出）都不会产生 git diff。
-  const allIps = ['127.0.0.1', ...getLanIps()];
+  // 注意：用 getRtcExternIps() 而非 getLanIps()——VMware/VirtualBox/Hyper-V/WSL 等
+  // 虚拟网卡地址对 rtc 客户端不可达，出现在 SDP 里只会浪费 ICE 时间。
+  const allIps = ['127.0.0.1', ...getRtcExternIps()];
   const zlmEnv = { ...process.env, EXTERN_IP: allIps.join(',') };
 
   if (!existsSync(zlmPath)) {
