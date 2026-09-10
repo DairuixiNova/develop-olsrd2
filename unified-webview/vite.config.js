@@ -2,6 +2,7 @@ import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import fs from "fs";
 import path from "path";
+import http from "node:http";
 
 // 注意：本文件为 ESM（package.json type: module），不能用 __dirname，
 // 使用 import.meta.dirname（Node >= 20.11）以兼容 Vite 8 原生配置加载器
@@ -11,6 +12,44 @@ const sslKey = path.resolve(import.meta.dirname, "../ssl/key.pem");
 const httpsOptions = fs.existsSync(sslCert)
   ? { cert: fs.readFileSync(sslCert), key: fs.readFileSync(sslKey) }
   : false;
+
+// ---- 播放类转发（/live、/hls、/index/api → ZLMediaKit）统一处理 ----
+// 1) 客户端中断时必须主动销毁上游请求。http-proxy 在浏览器中断「长连接流式响应」
+//    （HTTP-FLV / HLS / WebRTC 信令）时不会自动释放上游 socket：实测每一次中断都
+//    会留下一条到 ZLM 的 ESTABLISHED 连接且永不回收，每秒几十条时迅速吃满
+//    Windows 仅 16384 个动态端口，全平台代理开始报 connect ENOBUFS。
+// 2) 给上游配一个有上限的 keep-alive 连接池作为兜底硬约束：即使再出现异常重连，
+//    占用的上游连接数也不会超过 maxSockets，不可能再拖垮整个系统。
+const zlmAgent = new http.Agent({
+  keepAlive: true,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+  timeout: 60000
+});
+
+const PLAY_RE = /\.flv|\.m3u8|\.ts(\?|$)|webrtc/;
+// 诊断日志默认关闭（生产/板载环境不需要每次播放都打日志）。
+// 排查播放链路时用 PROXY_DEBUG=1 npm start 打开，可看到每次 /live、/hls、
+// /index/api 转发与客户端中断，是定位「重连风暴 / 连接泄漏」最快的入口。
+const PROXY_DEBUG = process.env.PROXY_DEBUG === "1";
+
+function playbackProxy(name) {
+  return {
+    agent: zlmAgent,
+    configure(proxyServer) {
+      proxyServer.on("proxyReq", (proxyReq, req, res) => {
+        const u = req.url || "";
+        const isPlayback = PLAY_RE.test(u);
+        if (PROXY_DEBUG && isPlayback) console.log(`[proxy:${name}] → ${req.method} ${u}`);
+        req.on("close", () => {
+          if (res.writableEnded) return; // 正常结束（流下线/响应完成），无需处理
+          if (PROXY_DEBUG && isPlayback) console.log(`[proxy:${name}] ✗ 客户端中断 ${u}`);
+          try { proxyReq.destroy(); } catch (_) { /* ignore */ }
+        });
+      });
+    }
+  };
+}
 
 // 代理表：dev server 与 preview（嵌入式/生产模式）共用同一份配置，行为保持一致
 const proxy = {
@@ -38,15 +77,18 @@ const proxy = {
   },
   "/live": {
     target: "http://127.0.0.1:8082",
-    changeOrigin: true
+    changeOrigin: true,
+    ...playbackProxy("live")
   },
   "/hls": {
     target: "http://127.0.0.1:8082",
-    changeOrigin: true
+    changeOrigin: true,
+    ...playbackProxy("hls")
   },
   "/index/api": {
     target: "http://127.0.0.1:8082",
-    changeOrigin: true
+    changeOrigin: true,
+    ...playbackProxy("api")
   },
   "/api/v4": {
     target: "http://127.0.0.1:8085",

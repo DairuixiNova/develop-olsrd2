@@ -241,6 +241,7 @@ npm audit --registry=https://registry.npmjs.org   # 官方源兜底（腾讯云�
   - 现场直播：流名搜索与排序、卡片进入可视区自动抓取首帧画面（浏览器端经 WebRTC/FLV 链路解码抽帧，不依赖板载 ffmpeg；周期刷新由"自动画面预览"开关控制）、"自动播放"开关（获取到流即自动播放，新流出现也会自动播）、一键"全部录制/全部停止录制"（顺序执行 + 结果汇总）、一键录制单路（ZLM startRecord/stopRecord，停止后点击「录制文件」即可查看/下载/播放历史录制，文件存于 ZLM 录制目录）、单路放大与全屏、网格/列表视图、画面旋转兜底（FLV/WebRTC 无旋转元数据时手动 0°/90°/180°/270°）；后端不可达时显示中文异常提示（横幅 + 统计卡"直播服务异常" + "数据可能已过期"徽标）
   - 竖屏适配：照片/录像卡片按真实宽高比（EXIF/MP4 旋转矩阵已由缩略图管线与浏览器扶正）自适应容器 + 完整显示不裁剪；直播按推流宽高自适应，播放与快照均 contain 显示
   - 直播鉴权：所有 ZLM 管理调用（截图/录制/录制文件）经宽带后端 `/api/stream/live/:id/*` 中转，`secret` 只存在服务端；统一前端 `/index/api` 代理仅放行 WebRTC 播放端点
+  - 播放协议降级链：`WebRTC → HTTP-FLV → HLS → 直连`，由 `broadband-webview/web/src/components/VideoPlayer.vue` 统一实现（宽带视频网格与现场直播页共用）。WebRTC 建连有 **5s 看门狗**（`webrtcTimeoutMs`），超时即判定失败并立即降级；判定失败后会记入会话级缓存（10 分钟），后续新建的播放器/抽帧实例直接从 FLV 起步。卡片首帧抽帧显式传 `preferProtocol: 'flv'`（FLV 走同源 Vite 代理，不依赖 UDP/ICE，确定性优先于低延迟）
   - 注意：录像已统一为 type=1 体系（www/record/live），宽带与直播页共用同一录制文件视图；`dc_record`（现场采集显式录制）与 `live`（自动/手动录制）互不干扰
   - 统计区：6 项统计卡（可点击跳转并套用快捷筛选）+ 近 7 日上传趋势图；5s 增量自动刷新，选择/编辑期间改为浮标提示
 - **接口摘要**：`GET/POST/DELETE /api/v1/images|videos`、`PUT /:id`（备注/标签）、`GET /:id/download`、`POST /batch-delete|batch-tag|export`（ZIP 流式，限额+单并发）、`GET /api/v1/devices|tags`、`POST/DELETE /api/v1/tags`、`GET /api/v1/stats`、`GET /api/v1/stats/daily`
@@ -337,6 +338,8 @@ npm run build        # 生产构建
 
 - 统一前端 (`unified-webview`) **只做引用和代理**，开发新功能请在对应子项目中修改，统一前端会自动引用。
 - ZLMediaKit 的 `externIP` 通过环境变量注入：`config.ini` 固定为 `externIP=$EXTERN_IP`（ZLMediaKit 原生支持 `$` 环境变量扩展），`startAll.mjs` 启动 MediaServer 时注入 `EXTERN_IP=127.0.0.1,<全部局域网 IP>`，确保各子网设备 WebRTC 连通性。运行时**不改写 `config.ini`**（任何时刻、含强杀退出，均不产生 git diff）；替换 MediaServer 二进制时请保持支持 `$` 环境变量扩展（>= 2023-04，PR #1786）。
+  - 网卡筛选：注入用 `getRtcExternIps()`，会排除 VMware/VirtualBox/Hyper-V/WSL/Docker 等**虚拟与隧道网卡**（这些地址对 rtc 客户端不可达，出现在候选里只会浪费 ICE 时间）；过滤后为空则回退到全部局域网 IP，绝不把唯一网卡滤掉。SSL 证书 SAN 校验仍用 `getLanIps()`（不筛选）。
+  - WebRTC SDP 兜底：2026-04 版 ZLM 会把多 IP 的 `externIP` **原样**写进 answer SDP（`c=IN IP4 a,b,c` / `a=candidate:... a,b,c 8000 typ host`），这是**非法 SDP**，浏览器无法使用导致 ICE 永不连通。统一前端在 `setRemoteDescription` 前用 `broadband-webview/web/src/components/webrtcSdp.js` 把地址列表展开成合法 SDP（单 IP 部署时原样返回，零影响）。
 - **级联停机设计（有意为之）**：`startAll.mjs` 中任一受管 Node 服务（宽带/窄带/mqtt-collector/dualcom/统一前端）异常退出，会整体停止全平台，防止个别服务静默半挂。注意 ZLM/NanoMQ 为 detached 启动、不在该保护范围内。生产/嵌入式部署若需要单服务自愈，请改用进程守护（systemd `Restart=on-failure` / pm2），或改造为"每服务带退避自动拉起、连续 N 次失败才整体停机"。
 - HTTPS 证书有效期为一年，`startAll.mjs` 会在到期前 7 天自动续签。也可手动运行 `npm run ssl` 强制续签（mkcert 的 CAROOT 默认为系统目录 `~/.local/share/mkcert`，可用环境变量 `CAROOT` 覆盖；Linux 下脚本会自动给随仓库的 mkcert 二进制补可执行权限）。
 - 窄带项目使用 TypeScript，开发时自动通过 `tsx watch` 热重载；宽带/dualcom 后端使用 nodemon 监听文件变化。

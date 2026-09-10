@@ -31,6 +31,11 @@ export function captureLiveFrame(stream, { timeoutMs = 12000, maxWidth = 640 } =
       name: stream.name || '',
       autoplay: true,
       fit: 'contain',
+      // 抽帧确定性优先：FLV 经同源代理、不依赖 UDP/ICE，首帧最稳；WebRTC 留给
+      // 用户主动播放的卡片（那里才需要低延迟）。避免每张卡片都为 WebRTC 握手
+      // 白等看门狗超时（5 张卡片串行抽帧 ≈ 25s）。
+      preferProtocol: stream.flvUrl ? 'flv' : '',
+      webrtcTimeoutMs: 3000,
     });
     let inst = null;
     try {
