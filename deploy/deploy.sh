@@ -662,13 +662,10 @@ deploy_files() {
         # A cold boot can leave an intended STA port carrier-down while the
         # peer starts. Keep the complete topology in the OLSR configuration:
         # deleting eth2 here made a transient boot race permanently remove the
-        # L2B-L3 adjacency until the next manual deployment.  L3 is the leaf
-        # in this fixed four-node topology, so its eth0 is strictly a downlink
-        # LAN: lan_import advertises it, but NHDP must not form an upstream
-        # adjacency there.
-        if [ "$TOPOLOGY_ROLE" = "l3" ]; then
-            sed -i '/^\[interface=eth0\]$/d' $REMOTE_CONF
-        elif [ "$TOPOLOGY_ROLE" = "l2a" ] || [ "$TOPOLOGY_ROLE" = "l2b" ]; then
+        # L2B-L3 adjacency until the next manual deployment. Keep L3 eth0 too:
+        # it provides the stable 10.0.2.1 originator. lan_import still handles
+        # its downlink advertisement; it does not create an upstream peer.
+        if [ "$TOPOLOGY_ROLE" = "l2a" ] || [ "$TOPOLOGY_ROLE" = "l2b" ]; then
             sed -i '/^\[interface=eth2\]$/d' $REMOTE_CONF
         fi
 

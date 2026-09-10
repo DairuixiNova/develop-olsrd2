@@ -183,14 +183,17 @@ L3=$(find_adb_role l3 || true)
 if [ -n "$L2A" ]; then
     require_processes L2A "$L2A"
     require_native_neighbor L2A "$L2A" '192.168.10.1' eth1
-    require_native_neighbor L2A "$L2A" '192.168.10.145' eth1
+    # NHDP reports the peer's stable OLSR originator, not its eth1
+    # backbone address.  The latter is validated separately as the GRE
+    # endpoint, while L2B's originator is its downlink address.
+    require_native_neighbor L2A "$L2A" '10.0.1.1' eth1
     require_native_neighbor L2A "$L2A" '10.0.2.1' eth0
     require_tunnel_count L2A "$L2A"
 fi
 if [ -n "$L2B" ]; then
     require_processes L2B "$L2B"
     require_native_neighbor L2B "$L2B" '192.168.10.1' eth1
-    require_native_neighbor L2B "$L2B" '192.168.10.193' eth1
+    require_native_neighbor L2B "$L2B" '10.0.0.1' eth1
     require_native_neighbor L2B "$L2B" '10.0.2.1' eth0
     require_tunnel_count L2B "$L2B"
 fi

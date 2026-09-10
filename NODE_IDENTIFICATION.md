@@ -24,6 +24,35 @@ L3's own AP SSID is `TP-LINK_3107_5G`. Before deployment verification,
 confirm each STA is associated with the AP in this table. Do not treat a
 carrier-up Ethernet/CPE port as proof of the required wireless association.
 
+## Topology Acceptance Baseline
+
+All of these native NHDP adjacencies must be `symmetric` before accepting a
+deployment. The endpoint addresses shown are each node's OLSR originator.
+
+| Native link | Required local interface |
+| --- | --- |
+| GW (`192.168.10.1`) <-> L2A (`10.0.0.1`) | GW eth0, L2A eth1 |
+| GW (`192.168.10.1`) <-> L2B (`10.0.1.1`) | GW eth0, L2B eth1 |
+| L2A (`10.0.0.1`) <-> L2B (`10.0.1.1`) | eth1 on both nodes |
+| L2A (`10.0.0.1`) <-> L3 (`10.0.2.1`) | L2A eth0, L3 eth1 |
+| L2B (`10.0.1.1`) <-> L3 (`10.0.2.1`) | L2B eth0, L3 eth2 |
+
+Exactly four GRE tunnel pairs are expected. Interface names (`tgreN`) are
+allocated dynamically and can change after a restart, so validate the
+`remote` endpoint instead of the interface number.
+
+| Tunnel pair | Endpoint on first node | Endpoint on second node |
+| --- | --- | --- |
+| GW <-> L2A | GW remote `192.168.10.193` | L2A remote `192.168.10.1` |
+| GW <-> L2B | GW remote `192.168.10.145` | L2B remote `192.168.10.1` |
+| L2A <-> L3 | L2A remote `10.0.0.119` | L3 remote `10.0.0.1` |
+| L2B <-> L3 | L2B remote `10.0.1.109` | L3 remote `10.0.1.1` |
+
+Normal-path acceptance also requires the fixed routes to prefer L2A:
+GW's `10.0.2.0/24` route and L3's `192.168.10.0/24` route must both use the
+GRE tunnel whose peer is L2A. During an L2A branch outage, both routes must
+instead use L2B, then return to L2A after recovery.
+
 ## Pre-deployment verification
 
 For each selected ADB device, verify the suffix before making changes:
