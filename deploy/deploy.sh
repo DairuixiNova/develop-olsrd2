@@ -437,8 +437,15 @@ do_ssh() {
     fi
     if [ -n "$VIA_HOST" ]; then
         # GW → VIA → TARGET: cat 管道直接传命令, 比 base64 更可靠
-        echo "$1" | sshpass -p "$GW_PASS" ssh -T $SSH_OPTS "${GW_USER}@${GW_IP}" \
-            "cat | ssh -T $SSH_OPTS -J $VIA_HOST ${TARGET_USER}@${TARGET_IP} sh"
+        local via_cmd
+        if [ -n "$TARGET_PASS" ]; then
+            via_cmd="cat | sshpass -p '$TARGET_PASS' ssh -T $SSH_OPTS -J $VIA_HOST ${TARGET_USER}@${TARGET_IP} sh"
+        else
+            # The GW image does not ship sshpass.  Node deployments normally
+            # use key-based root SSH, so keep the second hop dependency-free.
+            via_cmd="cat | ssh -T $SSH_OPTS -J $VIA_HOST ${TARGET_USER}@${TARGET_IP} sh"
+        fi
+        echo "$1" | sshpass -p "$GW_PASS" ssh -T $SSH_OPTS "${GW_USER}@${GW_IP}" "$via_cmd"
         return
     fi
     local ssh_cmd
@@ -477,8 +484,14 @@ do_scp() {
         say "    管道传输: \$(basename "$src") → $remote"
         local remote_dir
         remote_dir="$(dirname "$remote")"
-        sshpass -p "$GW_PASS" ssh -T $SSH_OPTS "${GW_USER}@${GW_IP}" \
-            "cat | sshpass -p '' ssh -T $SSH_OPTS -J $VIA_HOST ${TARGET_USER}@${TARGET_IP} \"mkdir -p $remote_dir && cat > $remote\"" < "$src"
+        local via_scp_cmd
+        if [ -n "$TARGET_PASS" ]; then
+            via_scp_cmd="cat | sshpass -p '$TARGET_PASS' ssh -T $SSH_OPTS -J $VIA_HOST ${TARGET_USER}@${TARGET_IP} \"mkdir -p $remote_dir && cat > $remote\""
+        else
+            # See the corresponding do_ssh branch above.
+            via_scp_cmd="cat | ssh -T $SSH_OPTS -J $VIA_HOST ${TARGET_USER}@${TARGET_IP} \"mkdir -p $remote_dir && cat > $remote\""
+        fi
+        sshpass -p "$GW_PASS" ssh -T $SSH_OPTS "${GW_USER}@${GW_IP}" "$via_scp_cmd" < "$src"
     else
         local scp_cmd
         scp_cmd=$(_scp_cmd)
