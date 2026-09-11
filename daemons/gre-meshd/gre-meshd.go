@@ -1370,10 +1370,13 @@ func isExpectedNativeNeighbor(role, iface, originator string) bool {
 	case "gw":
 		return iface == "eth0" && (originator == "10.0.0.1" || originator == "10.0.1.1")
 	case "l2a":
-		return (iface == "eth1" && (originator == "192.168.10.1" || originator == "192.168.10.145")) ||
+		// NHDP reports the peer's stable OLSR originator, not its eth1
+		// backbone address.  L2B therefore appears here as 10.0.1.1.
+		return (iface == "eth1" && (originator == "192.168.10.1" || originator == "10.0.1.1")) ||
 			(iface == "eth0" && originator == "10.0.2.1")
 	case "l2b":
-		return (iface == "eth1" && (originator == "192.168.10.1" || originator == "192.168.10.193")) ||
+		// L2A's stable originator is likewise its downlink gateway.
+		return (iface == "eth1" && (originator == "192.168.10.1" || originator == "10.0.0.1")) ||
 			(iface == "eth0" && originator == "10.0.2.1")
 	case "l3":
 		return (iface == "eth1" && originator == "10.0.0.1") ||

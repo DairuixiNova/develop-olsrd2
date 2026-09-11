@@ -87,11 +87,13 @@ func TestExpectedNativeNeighbors(t *testing.T) {
 		{"gw", "eth0", "10.0.1.1", true},
 		{"gw", "eth1", "10.0.0.1", false},
 		{"l2a", "eth1", "192.168.10.1", true},
-		{"l2a", "eth1", "192.168.10.145", true},
+		{"l2a", "eth1", "10.0.1.1", true},
+		{"l2a", "eth1", "192.168.10.145", false},
 		{"l2a", "eth0", "10.0.2.1", true},
 		{"l2a", "eth2", "10.0.2.1", false},
 		{"l2b", "eth1", "192.168.10.1", true},
-		{"l2b", "eth1", "192.168.10.193", true},
+		{"l2b", "eth1", "10.0.0.1", true},
+		{"l2b", "eth1", "192.168.10.193", false},
 		{"l2b", "eth0", "10.0.2.1", true},
 		{"l2b", "eth1", "10.0.2.1", false},
 		{"l3", "eth1", "10.0.0.1", true},
@@ -103,6 +105,31 @@ func TestExpectedNativeNeighbors(t *testing.T) {
 		if got := isExpectedNativeNeighbor(test.role, test.iface, test.originator); got != test.want {
 			t.Errorf("%s %s -> %s: got %v, want %v", test.role, test.iface, test.originator, got, test.want)
 		}
+	}
+}
+
+func TestFilterNeighborsKeepsL2SiblingOriginator(t *testing.T) {
+	previousRole := topologyRole
+	topologyRole = "l2a"
+	t.Cleanup(func() { topologyRole = previousRole })
+
+	active := filterNeighbors(map[string]interface{}{
+		"link": []interface{}{
+			map[string]interface{}{
+				"link_status":         "symmetric",
+				"if":                  "eth1",
+				"link_bindto":         "192.168.10.145",
+				"neighbor_originator": "10.0.1.1",
+			},
+		},
+	})
+
+	got, ok := active["10.0.1.1"]
+	if !ok {
+		t.Fatalf("L2A discarded L2B symmetric native neighbor: %#v", active)
+	}
+	if got.iface != "eth1" || got.linkBindto != "192.168.10.145" {
+		t.Fatalf("L2A neighbor = %#v, want eth1/192.168.10.145", got)
 	}
 }
 
