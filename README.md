@@ -227,7 +227,7 @@ ADB 模式按 `/etc/olsrd2-topology-role` 识别节点，并在该标识尚未�
 - 在 BusyBox 节点安装启动链: 接口恢复 → `olsrd2` → `gre-meshd`
 - `gre-meshd --debug` 日志输出到 `/var/log/`
 
-验收脚本会检查每条 NHDP 邻居所在的原生接口、四个固定 GRE 对端、L3 STA 端点路由，以及 GW/L3 双向的 `proto 99` 固定主备路由。默认要求 L2A 主路径；`--route-via l2b` 用于 L2A 分支故障期间的验收。
+验收脚本会检查每条 NHDP 邻居所在的原生接口、四个固定 GRE 对端、L2A/L2B 到 L3 的 `/24` 与 `/32` GRE 固定路由、L3 STA 端点路由，以及 GW/L3 双向的 `proto 99` 固定主备路由和实际 ping 数据面。默认要求 L2A 主路径；`--route-via l2b` 用于 L2A 分支故障期间的验收。
 
 部署参数通过 `deploy/deploy.conf` 配置（模板: `deploy.conf.example`）。
 

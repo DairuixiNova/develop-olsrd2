@@ -19,14 +19,14 @@ func TestOlsrd2PIDFromPidofOutput(t *testing.T) {
 
 func TestFixedRoutePlanForRole(t *testing.T) {
 	tests := []struct {
-		role        string
-		destination string
-		present     bool
+		role         string
+		destinations []string
+		present      bool
 	}{
-		{role: "gw", destination: "10.0.2.0/24", present: true},
-		{role: "l3", destination: "192.168.10.0/24", present: true},
-		{role: "l2a", present: false},
-		{role: "l2b", present: false},
+		{role: "gw", destinations: []string{"10.0.2.0/24"}, present: true},
+		{role: "l2a", destinations: []string{"10.0.2.0/24", "10.0.2.1/32"}, present: true},
+		{role: "l2b", destinations: []string{"10.0.2.0/24", "10.0.2.1/32"}, present: true},
+		{role: "l3", destinations: []string{"192.168.10.0/24"}, present: true},
 	}
 
 	for _, test := range tests {
@@ -34,9 +34,32 @@ func TestFixedRoutePlanForRole(t *testing.T) {
 		if ok != test.present {
 			t.Fatalf("role %s: plan present=%v, want %v", test.role, ok, test.present)
 		}
-		if ok && plan.destination != test.destination {
-			t.Fatalf("role %s: destination=%s, want %s", test.role, plan.destination, test.destination)
+		if !ok {
+			continue
 		}
+		if len(plan.destinations) != len(test.destinations) {
+			t.Fatalf("role %s: destinations=%v, want %v", test.role, plan.destinations, test.destinations)
+		}
+		for i := range test.destinations {
+			if plan.destinations[i] != test.destinations[i] {
+				t.Fatalf("role %s: destinations=%v, want %v", test.role, plan.destinations, test.destinations)
+			}
+		}
+	}
+}
+
+func TestSelectFixedRouteTunnelForL2UsesL3(t *testing.T) {
+	plan, ok := fixedRoutePlanForRole("l2b")
+	if !ok {
+		t.Fatal("missing L2B route plan")
+	}
+	tunnels := map[string]*tunnelInfo{
+		"10.0.2.1": {name: "tgre4", peerOriginator: "10.0.2.1", peerTunIP: "10.254.10.5"},
+	}
+	active := map[string]neighborInfo{"10.0.2.1": {}}
+
+	if got := selectFixedRouteTunnel(plan, active, tunnels); got != tunnels["10.0.2.1"] {
+		t.Fatalf("selected %#v, want L3 tunnel", got)
 	}
 }
 

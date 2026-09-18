@@ -48,22 +48,22 @@ fail() {
 }
 
 find_adb_role() {
-    local wanted="$1" serial role
-    while IFS= read -r serial; do
-        [ -n "$serial" ] || continue
+    local wanted="$1" transport role
+    while IFS= read -r transport; do
+        [ -n "$transport" ] || continue
         # Keep adb shell from consuming the process-substitution stream that
         # supplies the remaining device selectors.
-        role=$(adb -s "$serial" shell 'cat /etc/olsrd2-topology-role 2>/dev/null' </dev/null 2>/dev/null | tr -d '\r\n')
+        role=$(adb -t "$transport" shell 'cat /etc/olsrd2-topology-role 2>/dev/null' </dev/null 2>/dev/null | tr -d '\r\n')
         if [ "$role" = "$wanted" ]; then
-            printf '%s\n' "$serial"
+            printf '%s\n' "$transport"
             return 0
         fi
-    done < <(adb devices -l | awk '$2=="device" { for (i=1; i<=NF; i++) if ($i ~ /^usb:/) { print $i; next } print $1 }')
+    done < <(adb devices -l | awk '$2=="device" { for (i=1; i<=NF; i++) if ($i ~ /^transport_id:/) { sub(/^transport_id:/, "", $i); print $i } }')
     return 1
 }
 
 run_adb() {
-    adb -s "$1" shell "$2" 2>/dev/null | tr -d '\r'
+    adb -t "$1" shell "$2" 2>/dev/null | tr -d '\r'
 }
 
 run_gw() {
@@ -90,9 +90,9 @@ require_native_neighbor() {
 }
 
 require_tunnel_count() {
-    local name="$1" serial="$2" count
+    local name="$1" serial="$2" expected="${3:-2}" count
     count=$(run_adb "$serial" 'ip tunnel show | awk "\$1 ~ /^tgre[0-9]+:/ { n++ } END { print n+0 }"')
-    [ "$count" = 2 ] || fail "$name: expected 2 GRE interfaces, found ${count:-0}"
+    [ "$count" = "$expected" ] || fail "$name: expected $expected GRE interfaces, found ${count:-0}"
 }
 
 require_tunnel_remote() {
@@ -100,6 +100,27 @@ require_tunnel_remote() {
     output=$(run_adb "$serial" 'ip tunnel show')
     printf '%s\n' "$output" | grep -Eq "^tgre[0-9]+:.*remote $remote( |$)" ||
         fail "$name: missing GRE tunnel to $remote"
+}
+
+require_l2_l3_routes() {
+    local name="$1" serial="$2" remote_prefix="$3" destination output dev tunnel
+    for destination in 10.0.2.0/24 10.0.2.1/32; do
+        output=$(run_adb "$serial" "ip -4 route show $destination proto 99 metric 1 2>/dev/null || true")
+        dev=$(printf '%s\n' "$output" | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+        case "$dev" in
+            tgre[0-9]*) ;;
+            *) fail "$name: no fixed GRE route for $destination (route: $output)"; continue ;;
+        esac
+        tunnel=$(run_adb "$serial" "ip tunnel show $dev 2>/dev/null || true")
+        printf '%s' "$tunnel" | grep -Eq "remote ${remote_prefix}[0-9]+( |$)" ||
+            fail "$name: $destination does not use its L3 GRE (device: $dev, tunnel: $tunnel)"
+    done
+}
+
+require_adb_ping() {
+    local name="$1" serial="$2" target="$3"
+    run_adb "$serial" "ping -c 3 -W 2 $target >/dev/null 2>&1" >/dev/null ||
+        fail "$name: cannot ping $target over the selected data path"
 }
 
 require_l3_endpoint_routes() {
@@ -145,19 +166,27 @@ require_gw() {
     }
 
     output=$(run_gw 'wget -qO- http://127.0.0.1:1980/telnet/nhdpinfo%20json%20link 2>/dev/null || true')
-    printf '%s' "$output" | tr -d '[:space:]' | tr '{' '\n' |
-        grep -F '"neighbor_originator":"10.0.0.1"' | grep -F '"link_status":"symmetric"' | grep -F '"if":"eth0"' >/dev/null ||
-        fail 'GW: missing native symmetric NHDP neighbor L2A on eth0'
+    if [ "$ROUTE_BRANCH" = l2a ]; then
+        printf '%s' "$output" | tr -d '[:space:]' | tr '{' '\n' |
+            grep -F '"neighbor_originator":"10.0.0.1"' | grep -F '"link_status":"symmetric"' | grep -F '"if":"eth0"' >/dev/null ||
+            fail 'GW: missing native symmetric NHDP neighbor L2A on eth0'
+    fi
     printf '%s' "$output" | tr -d '[:space:]' | tr '{' '\n' |
         grep -F '"neighbor_originator":"10.0.1.1"' | grep -F '"link_status":"symmetric"' | grep -F '"if":"eth0"' >/dev/null ||
         fail 'GW: missing native symmetric NHDP neighbor L2B on eth0'
 
     count=$(run_gw 'ip tunnel show | awk "\$1 ~ /^tgre[0-9]+:/ { n++ } END { print n+0 }"')
-    [ "$count" = 2 ] || fail "GW: expected 2 GRE interfaces, found ${count:-0}"
+    if [ "$ROUTE_BRANCH" = l2a ]; then
+        [ "$count" = 2 ] || fail "GW: expected 2 GRE interfaces, found ${count:-0}"
+    else
+        [ "$count" = 1 ] || fail "GW: expected 1 GRE interface during L2A outage, found ${count:-0}"
+    fi
 
     output=$(run_gw 'ip tunnel show')
-    printf '%s\n' "$output" | grep -Eq '^tgre[0-9]+:.*remote 192\.168\.10\.193( |$)' ||
-        fail 'GW: missing GRE tunnel to L2A'
+    if [ "$ROUTE_BRANCH" = l2a ]; then
+        printf '%s\n' "$output" | grep -Eq '^tgre[0-9]+:.*remote 192\.168\.10\.193( |$)' ||
+            fail 'GW: missing GRE tunnel to L2A'
+    fi
     printf '%s\n' "$output" | grep -Eq '^tgre[0-9]+:.*remote 192\.168\.10\.145( |$)' ||
         fail 'GW: missing GRE tunnel to L2B'
 
@@ -170,6 +199,9 @@ require_gw() {
     tunnel=$(run_gw "ip tunnel show $dev 2>/dev/null || true")
     printf '%s' "$tunnel" | grep -Fq "remote $remote" ||
         fail "GW: route to L3 is not via $ROUTE_BRANCH (device: $dev, tunnel: $tunnel)"
+
+    run_gw 'ping -c 3 -W 2 10.0.2.1 >/dev/null 2>&1' >/dev/null ||
+        fail 'GW: cannot ping L3 10.0.2.1 over the selected data path'
 }
 
 L2A=$(find_adb_role l2a || true)
@@ -180,7 +212,7 @@ L3=$(find_adb_role l3 || true)
 [ -n "$L2B" ] || fail 'L2B is not visible through ADB'
 [ -n "$L3" ] || fail 'L3 is not visible through ADB'
 
-if [ -n "$L2A" ]; then
+if [ -n "$L2A" ] && [ "$ROUTE_BRANCH" = l2a ]; then
     require_processes L2A "$L2A"
     require_native_neighbor L2A "$L2A" '192.168.10.1' eth1
     # NHDP reports the peer's stable OLSR originator, not its eth1
@@ -189,23 +221,34 @@ if [ -n "$L2A" ]; then
     require_native_neighbor L2A "$L2A" '10.0.1.1' eth1
     require_native_neighbor L2A "$L2A" '10.0.2.1' eth0
     require_tunnel_count L2A "$L2A"
+    require_l2_l3_routes L2A "$L2A" '10\.0\.0\.'
 fi
 if [ -n "$L2B" ]; then
     require_processes L2B "$L2B"
     require_native_neighbor L2B "$L2B" '192.168.10.1' eth1
-    require_native_neighbor L2B "$L2B" '10.0.0.1' eth1
+    if [ "$ROUTE_BRANCH" = l2a ]; then
+        require_native_neighbor L2B "$L2B" '10.0.0.1' eth1
+    fi
     require_native_neighbor L2B "$L2B" '10.0.2.1' eth0
     require_tunnel_count L2B "$L2B"
+    require_l2_l3_routes L2B "$L2B" '10\.0\.1\.'
 fi
 if [ -n "$L3" ]; then
     require_processes L3 "$L3"
-    require_native_neighbor L3 "$L3" '10.0.0.1' eth1
+    if [ "$ROUTE_BRANCH" = l2a ]; then
+        require_native_neighbor L3 "$L3" '10.0.0.1' eth1
+    fi
     require_native_neighbor L3 "$L3" '10.0.1.1' eth2
-    require_tunnel_count L3 "$L3"
-    require_tunnel_remote L3 "$L3" '10.0.0.1'
+    if [ "$ROUTE_BRANCH" = l2a ]; then
+        require_tunnel_count L3 "$L3" 2
+        require_tunnel_remote L3 "$L3" '10.0.0.1'
+    else
+        require_tunnel_count L3 "$L3" 1
+    fi
     require_tunnel_remote L3 "$L3" '10.0.1.1'
     require_l3_endpoint_routes "$L3"
     require_l3_return "$L3"
+    require_adb_ping L3 "$L3" '192.168.10.1'
 fi
 
 if ! "$SKIP_GW"; then
@@ -217,4 +260,8 @@ if [ "$FAILURES" -gt 0 ]; then
     exit 1
 fi
 
-echo "Topology verification passed: 5 native NHDP adjacencies, 4 GRE tunnel pairs, $ROUTE_BRANCH route branch."
+if [ "$ROUTE_BRANCH" = l2a ]; then
+    echo 'Topology verification passed: 5 native NHDP adjacencies, 4 GRE tunnel pairs, L2A route branch, bidirectional data path.'
+else
+    echo 'Failover verification passed: L2B route branch and bidirectional data path.'
+fi

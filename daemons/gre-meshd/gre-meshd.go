@@ -138,10 +138,11 @@ type tunnelInfo struct {
 
 const fixedRouteProtocol = "99"
 
-// fixedRoutePlan pins the end-to-end data path to L2A while it is healthy and
-// switches both ends to L2B only when the direct L2A tunnel disappears.
+// fixedRoutePlan pins traffic to the GRE data plane. GW and L3 prefer L2A and
+// fall back to L2B; each L2 also pins both the L3 subnet and its originator /32
+// to the local L2-L3 tunnel so OLSR's native-link /32 cannot bypass GRE.
 type fixedRoutePlan struct {
-	destination  string
+	destinations []string
 	primaryPeer  string
 	fallbackPeer string
 }
@@ -156,13 +157,18 @@ func fixedRoutePlanForRole(role string) (fixedRoutePlan, bool) {
 	switch role {
 	case "gw":
 		return fixedRoutePlan{
-			destination:  "10.0.2.0/24",
+			destinations: []string{"10.0.2.0/24"},
 			primaryPeer:  "10.0.0.1", // L2A
 			fallbackPeer: "10.0.1.1", // L2B
 		}, true
+	case "l2a", "l2b":
+		return fixedRoutePlan{
+			destinations: []string{"10.0.2.0/24", "10.0.2.1/32"},
+			primaryPeer:  "10.0.2.1", // L3
+		}, true
 	case "l3":
 		return fixedRoutePlan{
-			destination:  "192.168.10.0/24",
+			destinations: []string{"192.168.10.0/24"},
 			primaryPeer:  "10.0.0.1", // L2A
 			fallbackPeer: "10.0.1.1", // L2B
 		}, true
@@ -185,8 +191,10 @@ func selectFixedRouteTunnel(plan fixedRoutePlan, active map[string]neighborInfo,
 }
 
 func clearFixedRoute(plan fixedRoutePlan) {
-	run(3*time.Second, "ip", "-4", "route", "del", plan.destination,
-		"proto", fixedRouteProtocol, "metric", "1")
+	for _, destination := range plan.destinations {
+		run(3*time.Second, "ip", "-4", "route", "del", destination,
+			"proto", fixedRouteProtocol, "metric", "1")
+	}
 }
 
 func clearBlockedOriginators(blocked map[string]bool) {
@@ -205,7 +213,7 @@ func syncFixedRoute(active map[string]neighborInfo, tunnels map[string]*tunnelIn
 	if tun == nil {
 		if !state.initialized || state.nextHop != "" {
 			clearFixedRoute(plan)
-			log.info("FIXED ROUTE removed %s: neither L2A nor L2B GRE is live", plan.destination)
+			log.info("FIXED ROUTE removed %s: no eligible GRE peer is live", strings.Join(plan.destinations, ","))
 		}
 		state.initialized = true
 		state.nextHop = ""
@@ -217,21 +225,27 @@ func syncFixedRoute(active map[string]neighborInfo, tunnels map[string]*tunnelIn
 		return
 	}
 
-	ok, _, errOut := run(5*time.Second, "ip", "-4", "route", "replace", plan.destination,
-		"via", tun.peerTunIP, "dev", tun.name, "metric", "1", "proto", fixedRouteProtocol)
-	if !ok {
-		log.warn("FIXED ROUTE %s via %s (%s) failed: %s", plan.destination, tun.peerTunIP, tun.name, errOut)
-		return
+	for _, destination := range plan.destinations {
+		ok, _, errOut := run(5*time.Second, "ip", "-4", "route", "replace", destination,
+			"via", tun.peerTunIP, "dev", tun.name, "metric", "1", "proto", fixedRouteProtocol)
+		if !ok {
+			log.warn("FIXED ROUTE %s via %s (%s) failed: %s", destination, tun.peerTunIP, tun.name, errOut)
+			return
+		}
 	}
 
 	state.initialized = true
 	state.nextHop = tun.peerTunIP
 	state.device = tun.name
-	selected := "L2B"
-	if tun.peerOriginator == plan.primaryPeer {
+	selected := tun.peerOriginator
+	if topologyRole == "l2a" || topologyRole == "l2b" {
+		selected = "L3"
+	} else if tun.peerOriginator == plan.primaryPeer {
 		selected = "L2A"
+	} else if tun.peerOriginator == plan.fallbackPeer {
+		selected = "L2B"
 	}
-	log.info("FIXED ROUTE %s via %s (%s, %s)", plan.destination, selected, tun.name, tun.peerTunIP)
+	log.info("FIXED ROUTE %s via %s (%s, %s)", strings.Join(plan.destinations, ","), selected, tun.name, tun.peerTunIP)
 }
 
 // httpCommand 向 olsrd2 HTTP server 发送 telnet 命令, 用 wget 执行
