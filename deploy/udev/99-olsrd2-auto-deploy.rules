@@ -1,0 +1,6 @@
+# Start the systemd oneshot when a USB serial console appears. Multiple serial
+# add events are coalesced while the oneshot is active; auto-deploy.sh also
+# holds an exclusive lock to reject concurrent manual runs.
+ACTION=="add", SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="olsrd2-auto-deploy.service"
+ACTION=="add", SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="olsrd2-auto-deploy.service"
+

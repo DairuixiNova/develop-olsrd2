@@ -159,6 +159,61 @@ git clone git@github.com:yuukang/olsrd2.git
 ./scripts/verify-fixed-topology.sh --route-via l2b
 ```
 
+也可以使用总控脚本完成整套顺序部署。它只发现一次 GW 管理 IP，等待每个目标和
+核心服务就绪后，再继续下一个节点：
+
+```bash
+# 自动发现 GW；三台节点 ADB 都可见时使用 ADB，否则经 GW SSH 部署
+./deploy/auto-deploy.sh
+
+# 明确指定节点通道
+./deploy/auto-deploy.sh --node-transport adb
+./deploy/auto-deploy.sh --node-transport ssh
+
+# 不访问串口，使用已知的 GW 管理 IP
+./deploy/auto-deploy.sh --gw-ip 172.30.154.222
+
+# 仅检查将执行的顺序和参数，不修改设备
+./deploy/auto-deploy.sh --gw-ip 172.30.154.222 --dry-run
+```
+
+固定顺序为 `GW → L2A → L2B → L3`。默认只部署 `olsrd2` 和 `gre-meshd`；
+使用 `--with-linkd` 可额外部署 linkd。完整验收依赖三台节点可通过 ADB 识别；
+SSH 回退模式下如果 ADB 不可见，脚本会完成部署并明确提示跳过现有验收脚本。
+SSH 模式部署 L3 时不会使用依赖 Mesh 的 `10.0.2.1` 管理路径；脚本会按 L3 MAC
+从 L2A 的 dnsmasq lease 自动找出 `10.0.0.x` 地址，并使用
+`GW → L2A → L3` 双跳路径，确保停止 L3 olsrd2 后部署连接仍然存在。
+
+### 串口出现后自动运行
+
+安装主机侧 systemd unit 和 udev 规则后，`ttyUSB*` 或 `ttyACM*` 串口出现时会自动
+启动总控脚本：
+
+```bash
+sudo ./deploy/install-auto-deploy-service.sh
+```
+
+安装动作本身不会开始部署。重新插入串口或重启主机后触发。查看执行状态和日志：
+
+```bash
+systemctl status olsrd2-auto-deploy.service
+journalctl -u olsrd2-auto-deploy.service -f
+```
+
+如需安装后立刻运行一次：
+
+```bash
+sudo ./deploy/install-auto-deploy-service.sh --start-now
+```
+
+systemd 服务以执行 `sudo` 的普通用户运行，并显式附加 `dialout` 组，因此无需等待
+重新登录来获得串口权限。若仓库被移动到其他目录，重新运行安装脚本以更新 unit
+中的绝对路径。卸载命令为：
+
+```bash
+sudo ./deploy/install-auto-deploy-service.sh --uninstall
+```
+
 ADB 模式按 `/etc/olsrd2-topology-role` 识别节点，并在该标识尚未写入时通过固定 `eth0` 地址推断角色。显式 USB 路径仅用于首次写入角色标识；之后应使用 `--adb auto`。
 
 此固定拓扑只部署 `olsrd2` 和 `gre-meshd`；不部署 `linkd`。L3 的 `eth1` 固定连接 L2A（`10.0.0.1`），`eth2` 固定连接 L2B（`10.0.1.1`）。
@@ -175,6 +230,35 @@ ADB 模式按 `/etc/olsrd2-topology-role` 识别节点，并在该标识尚未�
 验收脚本会检查每条 NHDP 邻居所在的原生接口、四个固定 GRE 对端、L3 STA 端点路由，以及 GW/L3 双向的 `proto 99` 固定主备路由。默认要求 L2A 主路径；`--route-via l2b` 用于 L2A 分支故障期间的验收。
 
 部署参数通过 `deploy/deploy.conf` 配置（模板: `deploy.conf.example`）。
+
+### 通过串口发现 GW 管理 IP
+
+GW 管理地址由 DHCP 分配、断电后可能变化时，可以先轮询串口，再继续原有 SSH 部署：
+
+```bash
+# 指定串口设备
+./deploy/deploy.sh gw --gw-serial /dev/ttyUSB0
+
+# 并行扫描 /dev/serial/by-id/*、/dev/ttyUSB* 和 /dev/ttyACM*
+# 只接受默认管理网段 172.30.154.0/24 内的 eth1 地址，因此不会误选 L2/L3。
+./deploy/deploy.sh gw --gw-serial auto
+
+# 节点使用同一个动态发现的 GW 作为 SSH ProxyJump
+./deploy/deploy.sh node --gw-serial auto --ip 192.168.10.193 --role l2a
+```
+
+GW 的 RK3568 控制台默认串口参数为 `1500000 8N1`，管理接口为 `eth1`，轮询超时
+90 秒。T153 节点串口为 115200；本功能只查找 GW，因此自动扫描统一使用 GW 的
+1500000 波特率。可通过
+`--gw-serial-baud`、`--gw-serial-timeout`、`--gw-serial-interface` 和
+`--gw-management-subnet` 调整。串口登录账号默认复用 `GW_USER/GW_PASS`，也可设置
+`GW_SERIAL_USER`、`GW_SERIAL_PASS`。
+
+`deploy.conf` 中使用 `${GW_IP:-默认值}`，因此环境变量也可以直接覆盖配置：
+
+```bash
+GW_IP=172.30.154.31 ./deploy/deploy.sh gw
+```
 
 ## 监控
 

@@ -1,0 +1,21 @@
+[Unit]
+Description=OLSRd2 automatic four-node deployment after serial discovery
+Documentation=file://@PROJECT_DIR@/README.md
+Wants=network-online.target
+After=network-online.target
+ConditionFileIsExecutable=@PROJECT_DIR@/deploy/auto-deploy.sh
+
+[Service]
+Type=oneshot
+User=@SERVICE_USER@
+Group=@SERVICE_GROUP@
+SupplementaryGroups=dialout
+WorkingDirectory=@PROJECT_DIR@
+Environment=HOME=@SERVICE_HOME@
+Environment=PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=@PROJECT_DIR@/deploy/auto-deploy.sh
+TimeoutStartSec=infinity
+Nice=5
+
+# Keep builds and generated deployment artifacts owned by the service user.
+UMask=0022

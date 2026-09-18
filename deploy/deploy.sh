@@ -20,14 +20,25 @@ if [ -f "$DEPLOY_CONF" ]; then
     source "$DEPLOY_CONF"
 else
     echo "[deploy] 警告: 未找到 $DEPLOY_CONF, 使用默认值"
-    GW_IP="${GW_IP:-172.30.154.63}"
-    GW_USER="${GW_USER:-cat}"
-    GW_PASS="${GW_PASS:-temppwd}"
 fi
+
+# All settings keep an environment-provided value. deploy.conf.example uses
+# the same pattern so a serial discovery wrapper can export GW_IP directly.
+GW_IP="${GW_IP:-172.30.154.63}"
+GW_USER="${GW_USER:-cat}"
+GW_PASS="${GW_PASS:-temppwd}"
+GW_SERIAL_PORT="${GW_SERIAL_PORT:-}"
+GW_SERIAL_BAUD="${GW_SERIAL_BAUD:-1500000}"
+GW_SERIAL_TIMEOUT="${GW_SERIAL_TIMEOUT:-90}"
+GW_SERIAL_INTERFACE="${GW_SERIAL_INTERFACE:-eth1}"
+GW_MANAGEMENT_SUBNET="${GW_MANAGEMENT_SUBNET:-172.30.154.0/24}"
+GW_SERIAL_USER="${GW_SERIAL_USER:-$GW_USER}"
+GW_SERIAL_PASS="${GW_SERIAL_PASS:-$GW_PASS}"
 
 print_usage() {
     echo "用法:"
     echo "  SSH 跳板: $0 <gw|node> --ip <ip> [--role <l2a|l2b|l3>] [--subnet <net>] [--via <host>] [--dry-run]"
+    echo "  串口发现: $0 gw --gw-serial <device|auto>"
     echo "  ADB 直连: $0 node --adb <usb|auto> --role <l2a|l2b|l3> [--subnet <net>] [--dry-run]"
     echo ""
     echo "  gw      Gateway 模式 (SSH 部署, 默认 cat@172.30.154.63)"
@@ -35,6 +46,12 @@ print_usage() {
     echo ""
     echo "选项:"
     echo "  --ip      目标 IP (SSH 模式必填; ADB 模式可选, 自动检测)"
+    echo "  --gw-ip   显式指定 GW 管理 IP（覆盖 deploy.conf）"
+    echo "  --gw-serial  通过串口发现 GW 管理 IP；设备路径或 auto"
+    echo "  --gw-serial-baud  串口波特率 (RK3568 默认: 1500000)"
+    echo "  --gw-serial-timeout  串口轮询超时秒数 (默认: 90)"
+    echo "  --gw-serial-interface  GW 管理接口 (默认: eth1)"
+    echo "  --gw-management-subnet  GW 管理网段过滤 (默认: 172.30.154.0/24)"
     echo "  --adb     ADB USB 路径，或 auto 按持久角色/eth0 地址自动发现节点"
     echo "  --role    固定拓扑角色: l2a, l2b 或 l3"
     echo "  --subnet  下行子网 (如 10.0.2.0/24), 覆盖自动分配"
@@ -75,6 +92,30 @@ while [[ $# -gt 0 ]]; do
             ;;
         --ip)
             TARGET_IP="$2"
+            shift 2
+            ;;
+        --gw-ip)
+            GW_IP="$2"
+            shift 2
+            ;;
+        --gw-serial)
+            GW_SERIAL_PORT="$2"
+            shift 2
+            ;;
+        --gw-serial-baud)
+            GW_SERIAL_BAUD="$2"
+            shift 2
+            ;;
+        --gw-serial-timeout)
+            GW_SERIAL_TIMEOUT="$2"
+            shift 2
+            ;;
+        --gw-serial-interface)
+            GW_SERIAL_INTERFACE="$2"
+            shift 2
+            ;;
+        --gw-management-subnet)
+            GW_MANAGEMENT_SUBNET="$2"
             shift 2
             ;;
         --user)
@@ -141,6 +182,31 @@ done
 
 if [ -z "$MODE" ]; then
     print_usage
+fi
+
+# Serial discovery runs before any build or remote mutation. stdout from the
+# helper contains only the address; progress and errors stay on stderr.
+if [ -n "$GW_SERIAL_PORT" ]; then
+    DISCOVER_GW="$PROJECT_DIR/scripts/discover-gw-ip.py"
+    if [ ! -x "$DISCOVER_GW" ]; then
+        echo "[deploy] 错误: 串口发现器不存在或不可执行: $DISCOVER_GW" >&2
+        exit 1
+    fi
+    echo "[deploy] 通过串口发现 GW 管理 IP: $GW_SERIAL_PORT" >&2
+    if ! DISCOVERED_GW_IP=$(
+        GW_SERIAL_USER="$GW_SERIAL_USER" GW_SERIAL_PASS="$GW_SERIAL_PASS" \
+            "$DISCOVER_GW" \
+            --port "$GW_SERIAL_PORT" \
+            --baud "$GW_SERIAL_BAUD" \
+            --timeout "$GW_SERIAL_TIMEOUT" \
+            --interface "$GW_SERIAL_INTERFACE" \
+            --network "$GW_MANAGEMENT_SUBNET"
+    ); then
+        echo "[deploy] 错误: 无法通过串口发现 GW 管理 IP" >&2
+        exit 1
+    fi
+    GW_IP="$DISCOVERED_GW_IP"
+    echo "[deploy] GW 管理 IP: $GW_IP" >&2
 fi
 
 # ---- 默认值 ----
@@ -1168,8 +1234,7 @@ install_persistent_services() {
         do_ssh "
             cat > /etc/init.d/S52olsrd2-mesh <<'EOF'
 #!/bin/sh
-case \$1 in
-    start|restart)
+start_mesh() {
         # ADB/SSH invocations close their controlling session as soon as this
         # script returns. Keep the delayed GRE start alive in that case too;
         # rcS boot execution is unaffected.
@@ -1181,6 +1246,18 @@ case \$1 in
             pidof gre-meshd >/dev/null 2>&1 || \\
                 exec /usr/sbin/gre-meshd --debug --topology-role $TOPOLOGY_ROLE --backbone-subnet $BACKBONE_SUBNET
         ' >/var/log/gre-meshd.log 2>&1 < /dev/null &
+}
+case \$1 in
+    start)
+        start_mesh
+        ;;
+    restart)
+        # A forced stop makes restart deterministic on BusyBox. Graceful
+        # olsrd2 shutdown can outlive the delay and still satisfy pidof,
+        # causing start_mesh to skip the replacement process.
+        killall -9 gre-meshd olsrd2 2>/dev/null || true
+        sleep 2
+        start_mesh
         ;;
     stop)
         killall gre-meshd olsrd2 2>/dev/null || true
