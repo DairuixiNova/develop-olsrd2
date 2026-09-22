@@ -60,6 +60,24 @@ export async function queryWithCache(command, cacheFile, validate) {
   return { data, via: "http" };
 }
 
+// queryLiveWithCacheFallback — 关键状态优先 HTTP 直查，只有直查失败或响应结构
+// 无效时才读取 gre-meshd 缓存。用于高频链路/路由采样，避免每秒重复读取由
+// gre-meshd 每 2 秒才刷新的同一份缓存。
+export async function queryLiveWithCacheFallback(command, cacheFile, validate) {
+  let liveError = null;
+  try {
+    const { data } = await queryJson(command);
+    if (!validate || validate(data)) return { data, via: "http" };
+    liveError = new Error(`invalid live response for ${command}`);
+  } catch (error) {
+    liveError = error;
+  }
+
+  const cached = await readFreshJson(cacheFile, config.cacheFreshMs, validate);
+  if (cached) return { data: cached, via: "cache" };
+  throw liveError ?? new Error(`no live or cached data for ${command}`);
+}
+
 // queryOriginator — 本机 originator：HTTP 查询 → /etc/gre-meshd-originator 文件兜底
 export async function queryOriginator() {
   try {

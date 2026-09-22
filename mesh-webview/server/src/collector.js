@@ -1,10 +1,14 @@
-// collector.js — 2s 轮询主循环：拉取 olsrd2 各查询 → 组装快照 → 缓存最近一次
+// collector.js — 1s 关键状态轮询：拉取 olsrd2 各查询 → 组装快照 → 缓存最近一次
 import { config } from "./config.js";
-import { queryJson, queryWithCache, queryOriginator } from "./olsrd2Client.js";
+import { queryJson, queryLiveWithCacheFallback, queryOriginator } from "./olsrd2Client.js";
 import { buildSnapshot, mergeKnownNodes, DETECTOR_VERSION } from "./snapshot.js";
 
-const isNonEmptyLink = (d) => Array.isArray(d?.link) && d.link.length > 0;
+const isLinkList = (d) => Array.isArray(d?.link);
 const isRouteList = (d) => Array.isArray(d?.route);
+
+export function shouldRefreshTopology(pollCount, every = config.topologyPollEvery) {
+  return pollCount === 1 || (pollCount - 1) % every === 0;
+}
 
 export class MeshCollector {
   constructor(log = console) {
@@ -14,7 +18,13 @@ export class MeshCollector {
     this.olsrd2Alive = false;
     this.startedAt = Date.now();
     this.timer = null;
+    this.pollInFlight = false;
     this.pollCount = 0;
+    this.auxiliary = {
+      originator: { data: {} },
+      node: { data: {} },
+      edge: { data: {} },
+    };
     // 节点记忆：出现过的节点永久保留（即使 TC 完全消失），所有前端共享
     this.knownNodes = new Map();
   }
@@ -23,35 +33,30 @@ export class MeshCollector {
     this.pollCount += 1;
     try {
       const [nhdpR, routeR] = await Promise.all([
-        queryWithCache("nhdpinfo json link", config.nhdpCacheFile, isNonEmptyLink),
-        queryWithCache("olsrv2info json route", config.routeCacheFile, isRouteList),
+        queryLiveWithCacheFallback("nhdpinfo json link", config.nhdpCacheFile, isLinkList),
+        queryLiveWithCacheFallback("olsrv2info json route", config.routeCacheFile, isRouteList),
       ]);
 
-      // originator / node / edge 查询失败不影响主体（置空即可）
-      let originator = { data: {} };
-      let node = { data: {} };
-      let edge = { data: {} };
-      try {
-        originator = await queryOriginator();
-      } catch (e) {
-        this.log.warn?.(`[mesh] originator query failed: ${e.message}`);
-      }
-      try {
-        [node, edge] = await Promise.all([
+      // originator / node / edge 是辅助信息，降低刷新频率并在失败时沿用最近成功值。
+      if (shouldRefreshTopology(this.pollCount)) {
+        const [originator, node, edge] = await Promise.allSettled([
+          queryOriginator(),
           queryJson("olsrv2info json node"),
           queryJson("olsrv2info json edge"),
         ]);
-      } catch {
-        /* node/edge 可选 */
+        if (originator.status === "fulfilled") this.auxiliary.originator = originator.value;
+        else this.log.warn?.(`[mesh] originator query failed: ${originator.reason?.message ?? originator.reason}`);
+        if (node.status === "fulfilled") this.auxiliary.node = node.value;
+        if (edge.status === "fulfilled") this.auxiliary.edge = edge.value;
       }
 
       const snap = await buildSnapshot({
         nhdp: nhdpR.data,
         route: routeR.data,
-        originator: originator.data,
-        node: node.data,
-        edge: edge.data,
-        via: nhdpR.via === "cache" ? "cache" : "http",
+        originator: this.auxiliary.originator.data,
+        node: this.auxiliary.node.data,
+        edge: this.auxiliary.edge.data,
+        via: nhdpR.via === "http" && routeR.via === "http" ? "http" : "cache",
       });
       snap.olsrd2Alive = true;
       // 合并节点记忆（含断开状态/断开时间），已消失的节点保留显示
@@ -96,8 +101,14 @@ export class MeshCollector {
 
   start(onSnapshot) {
     const tick = async () => {
-      const snap = await this.pollOnce();
-      if (snap && onSnapshot) onSnapshot(snap);
+      if (this.pollInFlight) return;
+      this.pollInFlight = true;
+      try {
+        const snap = await this.pollOnce();
+        if (snap && onSnapshot) onSnapshot(snap);
+      } finally {
+        this.pollInFlight = false;
+      }
     };
     void tick();
     this.timer = setInterval(tick, config.pollIntervalMs);

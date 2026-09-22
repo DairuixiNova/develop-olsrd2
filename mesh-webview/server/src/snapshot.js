@@ -16,37 +16,7 @@ import { nameFor } from "./nodeNames.js";
 import { isIP } from "node:net";
 
 // 暴露到快照/健康接口，便于确认运行中的 collector 是否已加载远端路由感知修复。
-export const DETECTOR_VERSION = "route-aware-v3.8-preferred-path-hysteresis";
-
-// collector 默认每 2 秒采样一次。远端节点断开、恢复或更换下一跳时，只有连续
-// 两轮观察到相同状态才对外发布，屏蔽 OLSRv2 收敛过程中的一次性路由空窗/临时路由。
-export const REMOTE_ROUTE_CONFIRM_SAMPLES = 2;
-
-// 节点已确认断开后，无论经首选 L2A 还是备用 L2B 恢复都只需两轮确认，
-// 将平台额外恢复延迟统一缩短到约 4 秒。后续路径切换仍按两轮原子更新。
-export const PREFERRED_RECOVERY_CONFIRM_SAMPLES = 2;
-export const FALLBACK_RECOVERY_CONFIRM_SAMPLES = 2;
-export const PREFERRED_UPLINK_MAC_SUFFIX = "09:a3";
-
-// 已稳定使用首选 L2A 且其物理邻接仍健康时，切向 L2B 需要多观察一轮。
-// 这会过滤恢复期间常见的两轮临时 L2B 路由；若 L2A 确实断开，则仍按普通
-// 两轮切换，避免影响真正的主备接管速度。
-export const HEALTHY_PREFERRED_TO_FALLBACK_CONFIRM_SAMPLES = 3;
-
-// 只有当前稳定下一跳自身已经断开、且另一个健康直连邻居可接管时，才给 OLSRv2
-// 四轮主备收敛窗口。稳定下一跳仍健康而远端路由消失时按普通两轮确认处理，
-// 从而将真实 L3 断开的平台确认延迟由约 8 秒缩短至约 4 秒。
-export const REMOTE_FAILOVER_GRACE_SAMPLES = 4;
-
-function normalizedMacSuffix(mac) {
-  return String(mac ?? "").toLowerCase().replace(/[^0-9a-f]/g, "");
-}
-
-function isPreferredUplink(nextHop, known) {
-  const node = known.get(nextHop);
-  return !!node?.direct
-    && normalizedMacSuffix(node.mac).endsWith(normalizedMacSuffix(PREFERRED_UPLINK_MAC_SUFFIX));
-}
+export const DETECTOR_VERSION = "route-aware-v4.1-live-1s";
 
 // ---------- 过滤规则（与 gre-meshd filterNeighbors 一致） ----------
 
@@ -229,7 +199,7 @@ export function buildPaths(localOriginator, routes) {
 //   - 计算断开状态与断开时间：
 //       直连节点：当前无 symmetric 物理链路/隧道时断开
 //       远端节点：本机 OLSR 路由表中无该节点的 originator 主机路由时断开
-//       远端断开/恢复/换路：连续两轮确认后才发布，过滤收敛瞬态
+//       远端断开/恢复/换路：直接发布当前采样中的 OLSR 路由，不做防抖或滞回
 //       brokenSince = 进入断开状态的时刻（秒级时间戳，恢复后置 null）
 // 返回更新后的 known Map
 export function mergeKnownNodes(snap, known) {
@@ -271,12 +241,7 @@ export function mergeKnownNodes(snap, known) {
       mac: physicalMacByOriginator.get(n.originator) ?? prev?.mac ?? "",
       firstSeenAt: prev?.firstSeenAt ?? now,
       brokenSince: prev?.brokenSince ?? null, // 保留既有断开时间，避免每轮重置
-      routeInitialized: prev?.routeInitialized ?? false,
-      routeReachable: prev?.routeReachable ?? false,
-      stableRoute: prev?.stableRoute ?? null,
-      routeCandidate: prev?.routeCandidate ?? null,
-      routeCandidateCount: prev?.routeCandidateCount ?? 0,
-      routeMissingCount: prev?.routeMissingCount ?? 0,
+      currentRoute: prev?.currentRoute ?? null,
     });
   }
 
@@ -286,81 +251,16 @@ export function mergeKnownNodes(snap, known) {
     const current = currentNodes.get(k.originator);
     const observedRoute = routesByOriginator.get(k.originator) ?? null;
     // 直连节点监测本机邻接本身，即使仍可经其他节点绕行，直连链路断开也应告警。
-    // 远端节点则以本机是否仍有其 /32 OLSR 路由为准；这样既能在 L3 路由撤销时
-    // 及时告警，也不会因一次可选的 node/edge 查询失败而误报。远端节点的断开、
-    // 恢复和下一跳切换均需连续两轮一致，避免主备切换空窗把 L3 短暂标红。
+    // 远端节点以本轮本机 OLSR 路由表中是否存在其 /32 主机路由为准。
+    // 不保留上一轮路径，不做候选计数；每份快照都直接反映当轮采样状态。
     let reachable;
     if (k.is_local) {
       reachable = true;
     } else if (k.direct) {
       reachable = symmetricNeighbors.has(k.originator);
-    } else if (!k.routeInitialized) {
-      // collector 冷启动时接受第一份完整路由，避免平台每次启动都先误报一轮。
-      k.routeInitialized = true;
-      k.routeReachable = observedRoute !== null;
-      k.stableRoute = observedRoute;
-      k.routeCandidate = null;
-      k.routeCandidateCount = 0;
-      k.routeMissingCount = 0;
-      reachable = k.routeReachable;
-    } else if (!observedRoute) {
-      k.routeCandidate = null;
-      k.routeCandidateCount = 0;
-      if (k.routeReachable) {
-        k.routeMissingCount += 1;
-        const stableNextHop = routeNextHop(k.stableRoute, k.originator);
-        const stableNextHopHealthy = symmetricNeighbors.has(stableNextHop);
-        const hasHealthyAlternate = [...known.values()].some(
-          (node) => node.direct
-            && node.originator !== stableNextHop
-            && symmetricNeighbors.has(node.originator),
-        );
-        const lossConfirmSamples = !stableNextHopHealthy && hasHealthyAlternate
-          ? REMOTE_FAILOVER_GRACE_SAMPLES
-          : REMOTE_ROUTE_CONFIRM_SAMPLES;
-        if (k.routeMissingCount >= lossConfirmSamples) {
-          k.routeReachable = false;
-          k.routeMissingCount = 0;
-        }
-      } else {
-        k.routeMissingCount = 0;
-      }
-      reachable = k.routeReachable;
     } else {
-      k.routeMissingCount = 0;
-      const observedNextHop = routeNextHop(observedRoute, k.originator);
-      const stableNextHop = routeNextHop(k.stableRoute, k.originator);
-      if (k.routeReachable && observedNextHop === stableNextHop) {
-        // 同一路径的接口、跳数等字段可直接刷新，不属于拓扑切换。
-        k.stableRoute = observedRoute;
-        k.routeCandidate = null;
-        k.routeCandidateCount = 0;
-      } else {
-        if (k.routeCandidate === observedNextHop) {
-          k.routeCandidateCount += 1;
-        } else {
-          k.routeCandidate = observedNextHop;
-          k.routeCandidateCount = 1;
-        }
-        const switchingAwayFromHealthyPreferred = k.routeReachable
-          && isPreferredUplink(stableNextHop, known)
-          && !isPreferredUplink(observedNextHop, known)
-          && symmetricNeighbors.has(stableNextHop);
-        const routeConfirmSamples = k.routeReachable
-          ? switchingAwayFromHealthyPreferred
-            ? HEALTHY_PREFERRED_TO_FALLBACK_CONFIRM_SAMPLES
-            : REMOTE_ROUTE_CONFIRM_SAMPLES
-          : isPreferredUplink(observedNextHop, known)
-            ? PREFERRED_RECOVERY_CONFIRM_SAMPLES
-            : FALLBACK_RECOVERY_CONFIRM_SAMPLES;
-        if (k.routeCandidateCount >= routeConfirmSamples) {
-          k.routeReachable = true;
-          k.stableRoute = observedRoute;
-          k.routeCandidate = null;
-          k.routeCandidateCount = 0;
-        }
-      }
-      reachable = k.routeReachable;
+      k.currentRoute = observedRoute;
+      reachable = observedRoute !== null;
     }
     const broken = !k.is_local && !reachable;
     let brokenSince = k.brokenSince ?? null;
@@ -381,12 +281,11 @@ export function mergeKnownNodes(snap, known) {
   }
   snap.nodes = merged;
 
-  // 前端绘图使用稳定路径，而路由明细仍保留原始实时 routes，便于排障。
-  // 路由空窗、一次性的临时下一跳都不会单独改变 L3 的颜色或连线。
+  // 前端绘图直接使用当前采样路径；节点颜色与链路在同一快照内同步变化。
   snap.paths = [];
   for (const k of known.values()) {
-    if (k.is_local || k.direct || !k.routeReachable || !k.stableRoute) continue;
-    const path = stablePath(snap.local?.originator, k.originator, k.stableRoute);
+    if (k.is_local || k.direct || !k.currentRoute) continue;
+    const path = stablePath(snap.local?.originator, k.originator, k.currentRoute);
     if (path) snap.paths.push(path);
   }
   return known;

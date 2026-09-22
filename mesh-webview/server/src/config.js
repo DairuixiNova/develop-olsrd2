@@ -21,7 +21,10 @@ export const config = {
   // olsrd2 数据源
   olsrd2Base: process.env.MESH_OLSRD2_BASE ?? "http://127.0.0.1:1980",
   httpTimeoutMs: toInt(process.env.MESH_HTTP_TIMEOUT_MS, 3000),
-  pollIntervalMs: toInt(process.env.MESH_POLL_INTERVAL_MS, 2000),
+  // 关键链路/路由每秒直查一次；node/edge/originator 属于辅助拓扑数据，
+  // 默认每 4 轮刷新，避免提高采样频率后给 OLSRd2 带来不必要的查询压力。
+  pollIntervalMs: toInt(process.env.MESH_POLL_INTERVAL_MS, 1000),
+  topologyPollEvery: toInt(process.env.MESH_TOPOLOGY_POLL_EVERY, 4),
 
   // gre-meshd 共享缓存（Linux 真机存在；Windows/无缓存时自动回退 HTTP）
   nhdpCacheFile: process.env.MESH_NHDP_CACHE ?? "/tmp/nhdp.json",

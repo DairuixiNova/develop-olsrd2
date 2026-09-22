@@ -90,7 +90,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import * as echarts from "echarts";
 import * as meshClient from "./services/meshClient.js";
-import { pairKey, sortDirectNodes, stableRemoteEdges } from "./topologyRules.js";
+import { currentPhysicalEdges, currentRemoteEdges, pairKey, sortDirectNodes } from "./topologyRules.js";
 
 // ---------------- 状态 ----------------
 
@@ -334,14 +334,15 @@ function buildGraph(s, width, height) {
   }
 
   const edges = [];
-  // 后端已对断开、恢复和换路做连续采样确认。远端连线直接由稳定路径生成，
-  // 使 L3 图标颜色与连线在同一快照中原子变化，不再等待 TC edge 单独收敛。
-  // 直连物理链路：仅 symmetric 画绿色实线；断开的不画线（节点上显示"已断开"）
-  for (const l of s.links ?? []) {
-    if (l.originator === local || l.status !== "symmetric") continue;
+  // 每轮直接绘制当前采样状态。拓扑规则严格限定为 GW—L2 与 L2—L3，
+  // 同一节点对只允许一条无向边。
+  const addedPairs = new Set();
+  for (const l of currentPhysicalEdges(s)) {
+    if (addedPairs.has(l.key)) continue;
+    addedPairs.add(l.key);
     edges.push({
-      source: local,
-      target: l.originator,
+      source: l.from,
+      target: l.to,
       kind: "link",
       iface: l.iface,
       bindto: l.bindto,
@@ -349,11 +350,9 @@ function buildGraph(s, width, height) {
       lineStyle: { color: "#00c853", width: 3, opacity: 0.9 },
     });
   }
-  // 稳定路由边（远端节点间连接）：不依赖可能提前消失/延后恢复的 TC edge。
-  const directPairs = new Set(edges.map((e) => pairKey(e.source, e.target)));
-  for (const edge of stableRemoteEdges(s)) {
-    if (directPairs.has(edge.key)) continue;
-    directPairs.add(edge.key);
+  for (const edge of currentRemoteEdges(s)) {
+    if (addedPairs.has(edge.key)) continue;
+    addedPairs.add(edge.key);
     edges.push({
       source: edge.from,
       target: edge.to,
