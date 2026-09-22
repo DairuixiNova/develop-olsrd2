@@ -519,7 +519,7 @@ olsrv2_mpr_shall_forwarding(
   /* get NHDP link address corresponding to source */
   laddr = nhdp_interface_get_link_addr(interf, source_address);
   if (laddr == NULL) {
-    OONF_WARN(LOG_OLSRV2, "TC fwd SKIP no link src=%s on if=%s",
+    OONF_DEBUG(LOG_OLSRV2, "TC fwd SKIP no link src=%s on if=%s",
       netaddr_to_string(&buf, source_address), _protocol->input.interface->name);
     return false;
   }
@@ -542,7 +542,7 @@ olsrv2_mpr_shall_forwarding(
 
   /* forward if this neighbor has selected us as a flooding MPR */
   forward = laddr->link->local_is_flooding_mpr && neigh->symmetric > 0;
-  OONF_WARN(LOG_OLSRV2, "TC fwd %s orig=%s seq=%u flood_mpr=%d sym=%u if=%s",
+  OONF_DEBUG(LOG_OLSRV2, "TC fwd %s orig=%s seq=%u flood_mpr=%d sym=%u if=%s",
     forward ? "YES" : "NO", netaddr_to_string(&buf, &context->orig_addr), context->seqno,
     laddr->link->local_is_flooding_mpr, neigh->symmetric,
     _protocol->input.interface->name);

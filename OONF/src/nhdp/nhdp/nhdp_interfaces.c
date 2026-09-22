@@ -283,7 +283,7 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
   struct nhdp_interface_addr *addr, *a_it;
   struct nhdp_link *lnk, *l_it;
 
-  OONF_WARN(LOG_NHDP, "nhdp_if_remove if=%s refcount=%d",
+  OONF_DEBUG(LOG_NHDP, "nhdp_if_remove if=%s refcount=%d",
     nhdp_interface_get_name(interf), interf->_refcount);
 
   if (interf->_refcount > 1) {
@@ -294,27 +294,27 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
 
   /* remove first from tree because we use the interface name as a key.
    * This must come FIRST to prevent lookups while we clean up links/addrs. */
-  OONF_WARN(LOG_NHDP, "nhdp_if_remove step1 tree if=%s", nhdp_interface_get_name(interf));
+  OONF_DEBUG(LOG_NHDP, "nhdp_if_remove step1 tree if=%s", nhdp_interface_get_name(interf));
   avl_remove(&_interface_tree, &interf->_node);
 
-  OONF_WARN(LOG_NHDP, "nhdp_if_remove step2 event if=%s", nhdp_interface_get_name(interf));
+  OONF_DEBUG(LOG_NHDP, "nhdp_if_remove step2 event if=%s", nhdp_interface_get_name(interf));
   /* trigger event */
   oonf_class_event(&_interface_info, interf, OONF_OBJECT_REMOVED);
 
-  OONF_WARN(LOG_NHDP, "nhdp_if_remove step3 free_filter if=%s", nhdp_interface_get_name(interf));
+  OONF_DEBUG(LOG_NHDP, "nhdp_if_remove step3 free_filter if=%s", nhdp_interface_get_name(interf));
   /* free filter */
   netaddr_acl_remove(&interf->ifaddr_filter);
 
-  OONF_WARN(LOG_NHDP, "nhdp_if_remove step4 stop_hello if=%s", nhdp_interface_get_name(interf));
+  OONF_DEBUG(LOG_NHDP, "nhdp_if_remove step4 stop_hello if=%s", nhdp_interface_get_name(interf));
   /* stop Hellos */
   oonf_timer_stop(&interf->_hello_timer);
 
-  OONF_WARN(LOG_NHDP, "nhdp_if_remove step5 addrs if=%s", nhdp_interface_get_name(interf));
+  OONF_DEBUG(LOG_NHDP, "nhdp_if_remove step5 addrs if=%s", nhdp_interface_get_name(interf));
   avl_for_each_element_safe(&interf->_if_addresses, addr, _if_node, a_it) {
     _remove_addr(addr);
   }
 
-  OONF_WARN(LOG_NHDP, "nhdp_if_remove step6 links if=%s", nhdp_interface_get_name(interf));
+  OONF_DEBUG(LOG_NHDP, "nhdp_if_remove step6 links if=%s", nhdp_interface_get_name(interf));
   list_for_each_element_safe(&interf->_links, lnk, _if_node, l_it) {
     /* fully remove link from all lists (interface, neighbor, global)
      * and free it — prevents stale lnk->local_if dangling pointer
@@ -322,7 +322,7 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
     nhdp_db_link_remove(lnk);
   }
 
-  OONF_WARN(LOG_NHDP, "nhdp_if_remove step7 rfc5444 if=%s", nhdp_interface_get_name(interf));
+  OONF_DEBUG(LOG_NHDP, "nhdp_if_remove step7 rfc5444 if=%s", nhdp_interface_get_name(interf));
   /* remove rfc5444 interface FIRST (before os_interface_remove):
    * oonf_rfc5444_remove_interface -> oonf_packet_remove_managed -> os_interface_remove
    * cleans up the packet socket's OS listener. If we remove our OS listener first
@@ -331,11 +331,11 @@ nhdp_interface_remove(struct nhdp_interface *interf) {
    * after the nhdp_interface is freed in step9 → use-after-free → crash. */
   oonf_rfc5444_remove_interface(interf->rfc5444_if.interface, &interf->rfc5444_if);
 
-  OONF_WARN(LOG_NHDP, "nhdp_if_remove step8 os_if if=%s", nhdp_interface_get_name(interf));
+  OONF_DEBUG(LOG_NHDP, "nhdp_if_remove step8 os_if if=%s", nhdp_interface_get_name(interf));
   /* now safe to remove our OS listener */
   os_interface_remove(&interf->os_if_listener);
 
-  OONF_WARN(LOG_NHDP, "nhdp_if_remove step9 free if=%s", nhdp_interface_get_name(interf));
+  OONF_DEBUG(LOG_NHDP, "nhdp_if_remove step9 free if=%s", nhdp_interface_get_name(interf));
   oonf_class_free(&_interface_info, interf);
 }
 
@@ -564,7 +564,7 @@ _cb_os_interface_changed(struct os_interface_listener *listener) {
   struct nhdp_interface *nhdp_if;
 
   nhdp_if = container_of(listener, struct nhdp_interface, os_if_listener);
-  OONF_WARN(LOG_NHDP, "os_if_changed if=%s", nhdp_interface_get_name(nhdp_if));
+  OONF_DEBUG(LOG_NHDP, "os_if_changed if=%s", nhdp_interface_get_name(nhdp_if));
 
   _cb_interface_event(&nhdp_if->rfc5444_if, false);
   return 0;
@@ -591,16 +591,16 @@ _cb_interface_event(struct oonf_rfc5444_interface_listener *ifl, bool changed __
 #endif
 
   if (!ifl->interface) {
-    OONF_WARN(LOG_NHDP, "if_event SKIP null interface");
+    OONF_DEBUG(LOG_NHDP, "if_event SKIP null interface");
     return;
   }
 
   interf = container_of(ifl, struct nhdp_interface, rfc5444_if);
-  OONF_WARN(LOG_NHDP, "if_event if=%s changed=%d registered=%d",
+  OONF_DEBUG(LOG_NHDP, "if_event if=%s changed=%d registered=%d",
     ifl->interface->name, changed, interf->registered);
 
   if (!interf->registered) {
-    OONF_WARN(LOG_NHDP, "if_event SKIP if=%s not registered", ifl->interface->name);
+    OONF_DEBUG(LOG_NHDP, "if_event SKIP if=%s not registered", ifl->interface->name);
     return;
   }
 

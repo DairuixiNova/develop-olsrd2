@@ -358,7 +358,7 @@ _forwarding_selector(struct rfc5444_writer_target *rfc5444_target) {
     flood = interf->use_ipv6_for_flooding || interf->dualstack_af_type == AF_INET6;
   }
 
-  OONF_WARN(LOG_NHDP, "TC flood_target if=%s dst=%s flood=%s v4=%d v6=%d ds=%c",
+  OONF_DEBUG(LOG_NHDP, "TC flood_target if=%s dst=%s flood=%s v4=%d v6=%d ds=%c",
     target->interface->name, netaddr_to_string(&buf, &target->dst), flood ? "yes" : "no",
     interf->use_ipv4_for_flooding, interf->use_ipv6_for_flooding,
     interf->dualstack_af_type == AF_INET ? '4' : (interf->dualstack_af_type == AF_INET6 ? '6' : '-'));

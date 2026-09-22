@@ -616,11 +616,11 @@ _cb_del_iface(struct oonf_telnet_data *con) {
 
   nhdp_interface_remove(nhdp_if);
 
-  OONF_WARN(LOG_NHDPINFO, "del_iface after_remove if=%s", ifname);
+  OONF_DEBUG(LOG_NHDPINFO, "del_iface after_remove if=%s", ifname);
 
   abuf_appendf(con->out, "Removed interface %s\n", ifname);
 
-  OONF_WARN(LOG_NHDPINFO, "del_iface after_response if=%s", ifname);
+  OONF_DEBUG(LOG_NHDPINFO, "del_iface after_response if=%s", ifname);
 
   return TELNET_RESULT_ACTIVE;
 }

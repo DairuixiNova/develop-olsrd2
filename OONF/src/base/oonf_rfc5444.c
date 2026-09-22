@@ -1494,7 +1494,7 @@ _cb_interface_changed(struct oonf_packet_managed *managed, bool changed) {
     return;
   }
 
-  OONF_WARN(LOG_RFC5444, "rfc5444_if_change if=%s changed=%d",
+  OONF_DEBUG(LOG_RFC5444, "rfc5444_if_change if=%s changed=%d",
     managed->_managed_config.interface, changed);
 
   if (changed) {
@@ -1506,5 +1506,5 @@ _cb_interface_changed(struct oonf_packet_managed *managed, bool changed) {
       l->cb_interface_changed(l, changed);
     }
   }
-  OONF_WARN(LOG_RFC5444, "rfc5444_if_change done if=%s", managed->_managed_config.interface);
+  OONF_DEBUG(LOG_RFC5444, "rfc5444_if_change done if=%s", managed->_managed_config.interface);
 }

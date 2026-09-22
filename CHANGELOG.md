@@ -1,5 +1,12 @@
 # 版本更新历史
 
+## Unreleased
+
+### 修复
+
+- **阻止 olsrd2 高频诊断日志写满系统盘** — 将逐 HELLO、NHDP reader、MPR TLV、TC 转发、socket 和接口生命周期等正常状态日志从 `WARN` 降为 `DEBUG`，仅保留实际发送失败等异常为 `WARN`。默认配置下不再持续写入 journald/syslog，HTTP 1980 NHDP JSON 和路由处理逻辑不变。
+- **日志级别回归检查** — 构建前运行 `scripts/check-log-severity.sh`，禁止已知高频诊断点再次使用 `OONF_WARN`。
+
 ## v0.3.0 (2026-06-17)
 
 **架构迁移 + 冷启动稳定性 + 劣化检测增强 + 智能 AP 选择 + olsrd2 HTTP Server + 全链路可靠性**

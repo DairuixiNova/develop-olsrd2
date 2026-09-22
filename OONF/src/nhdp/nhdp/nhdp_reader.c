@@ -432,7 +432,7 @@ _cb_messagetlvs(struct rfc5444_reader_tlvblock_context *context) {
   }
 
   if (!oonf_rfc5444_is_interface_active(_protocol->input.interface, af_type)) {
-    OONF_WARN(LOG_NHDP_R, "DIAG: drop msg, iface %s not active for addrlen=%u src=%s",
+    OONF_DEBUG(LOG_NHDP_R, "DIAG: drop msg, iface %s not active for addrlen=%u src=%s",
       _protocol->input.interface->name, context->addr_len,
       netaddr_socket_to_string(&buf, _protocol->input.src_socket));
     return RFC5444_DROP_MESSAGE;
@@ -442,7 +442,7 @@ _cb_messagetlvs(struct rfc5444_reader_tlvblock_context *context) {
   _current.localif = nhdp_interface_get(_protocol->input.interface->name);
   if (!_current.localif) {
     /* incoming message through an interface unspecific socket, ignore it */
-    OONF_WARN(LOG_NHDP_R, "DIAG: drop msg, no localif for iface=%s src=%s",
+    OONF_DEBUG(LOG_NHDP_R, "DIAG: drop msg, no localif for iface=%s src=%s",
       _protocol->input.interface->name,
       netaddr_socket_to_string(&buf, _protocol->input.src_socket));
     return RFC5444_DROP_MESSAGE;
@@ -515,7 +515,7 @@ _cb_failed_constraints(struct rfc5444_reader_tlvblock_context *context __attribu
   struct netaddr_str nbuf;
 #endif
 
-  OONF_WARN(LOG_NHDP_R, "DIAG: constraints_failed msg_type=%d src=%s if=%s addrlen=%u",
+  OONF_DEBUG(LOG_NHDP_R, "DIAG: constraints_failed msg_type=%d src=%s if=%s addrlen=%u",
     context->msg_type, netaddr_socket_to_string(&nbuf, _protocol->input.src_socket), _protocol->input.interface->name,
     context->addr_len);
   return RFC5444_DROP_MESSAGE;
@@ -666,7 +666,7 @@ _cb_addresstlvs_pass1_end(struct rfc5444_reader_tlvblock_context *context, bool 
       _protocol->input.src_address, own_addr, _global_node);
     if (own_addr) {
       struct netaddr_str _nbs;
-      OONF_WARN(LOG_NHDP_R, "DIAG: skip own reflected Hello src=%s on if=%s",
+      OONF_DEBUG(LOG_NHDP_R, "DIAG: skip own reflected Hello src=%s on if=%s",
         netaddr_to_string(&_nbs, _protocol->input.src_address),
         nhdp_interface_get_name(_current.localif));
       return RFC5444_OKAY;
@@ -702,7 +702,7 @@ _cb_addresstlvs_pass1_end(struct rfc5444_reader_tlvblock_context *context, bool 
     memcpy(&_current.link->remote_mac, &_current.mac, sizeof(_current.mac));
   }
 
-  OONF_WARN(LOG_NHDP_R, "Link pre_pass2 if=%s has_thisif=%d", nhdp_interface_get_name(_current.localif), _current.has_thisif);
+  OONF_DEBUG(LOG_NHDP_R, "Link pre_pass2 if=%s has_thisif=%d", nhdp_interface_get_name(_current.localif), _current.has_thisif);
 
   if (!_current.has_thisif) {
     struct netaddr addr;
@@ -721,12 +721,12 @@ _cb_addresstlvs_pass1_end(struct rfc5444_reader_tlvblock_context *context, bool 
   _current.link->vtime_value = _current.vtime;
   _current.link->itime_value = _current.itime;
 
-  OONF_WARN(LOG_NHDP_R, "Link post_vtime if=%s", nhdp_interface_get_name(_current.localif));
+  OONF_DEBUG(LOG_NHDP_R, "Link post_vtime if=%s", nhdp_interface_get_name(_current.localif));
 
   /* update hysteresis */
   nhdp_hysteresis_update(_current.link, context);
 
-  OONF_WARN(LOG_NHDP_R, "Link post_hysteresis if=%s", nhdp_interface_get_name(_current.localif));
+  OONF_DEBUG(LOG_NHDP_R, "Link post_hysteresis if=%s", nhdp_interface_get_name(_current.localif));
 
   /* handle dualstack information */
   if (context->has_origaddr) {

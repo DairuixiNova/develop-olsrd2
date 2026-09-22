@@ -7,6 +7,8 @@ TOOLCHAIN_DIR="$PROJECT_DIR/toolchain"
 
 PLATFORM="${1:-native}"
 
+"$SCRIPT_DIR/check-log-severity.sh"
+
 case "$PLATFORM" in
     node)
         BUILD_DIR="$PROJECT_DIR/build/node"

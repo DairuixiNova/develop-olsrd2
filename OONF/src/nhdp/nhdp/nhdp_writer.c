@@ -173,7 +173,7 @@ nhdp_writer_send_hello(struct nhdp_interface *ninterf) {
     struct nhdp_link *lnk;
     uint32_t seq = ++_unicast_seq;
 
-    OONF_WARN(LOG_NHDP_W, "Hello if=%s unicast=%d ptp=%d ipv4=%s any_link=%d",
+    OONF_DEBUG(LOG_NHDP_W, "Hello if=%s unicast=%d ptp=%d ipv4=%s any_link=%d",
       nhdp_interface_get_name(ninterf), use_unicast, interf->data->flags.pointtopoint,
       netaddr_to_string(&buf, &ninterf->local_ipv4), has_any_link);
 
@@ -209,8 +209,14 @@ nhdp_writer_send_hello(struct nhdp_interface *ninterf) {
       if (interf->data->flags.pointtopoint) {
         if (ninterf->rfc5444_if.interface->multicast4) {
           result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast4, RFC6130_MSGTYPE_HELLO);
-          OONF_WARN(LOG_NHDP_W, "P2P mc4 if=%s result=%d (%s)",
-            nhdp_interface_get_name(ninterf), result, result < 0 ? rfc5444_strerror(result) : "ok");
+          if (result < 0) {
+            OONF_WARN(LOG_NHDP_W, "P2P multicast Hello failed on %s: %s (%d)",
+              nhdp_interface_get_name(ninterf), rfc5444_strerror(result), result);
+          }
+          else {
+            OONF_DEBUG(LOG_NHDP_W, "P2P mc4 if=%s result=%d (ok)",
+              nhdp_interface_get_name(ninterf), result);
+          }
         }
         if (ninterf->rfc5444_if.interface->multicast6) {
           result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast6, RFC6130_MSGTYPE_HELLO);
@@ -218,7 +224,7 @@ nhdp_writer_send_hello(struct nhdp_interface *ninterf) {
         has_any_link = true;
       }
 
-      OONF_WARN(LOG_NHDP_W, "Hello unicast_loop if=%s links=%d lost=%d sent=%d any=%d",
+      OONF_DEBUG(LOG_NHDP_W, "Hello unicast_loop if=%s links=%d lost=%d sent=%d any=%d",
         nhdp_interface_get_name(ninterf), _link_count, _lost_count, _sent_count, has_any_link);
     }
 
@@ -235,13 +241,20 @@ nhdp_writer_send_hello(struct nhdp_interface *ninterf) {
     }
     if (need_mc) {
       int mc4_result, mc6_result;
-      OONF_WARN(LOG_NHDP_W, "Hello multicast if=%s mc4=%p has_link=%d",
+      OONF_DEBUG(LOG_NHDP_W, "Hello multicast if=%s mc4=%p has_link=%d",
         nhdp_interface_get_name(ninterf), (void *)ninterf->rfc5444_if.interface->multicast4,
         has_any_link);
       mc4_result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast4, RFC6130_MSGTYPE_HELLO);
       mc6_result = oonf_rfc5444_send_if(ninterf->rfc5444_if.interface->multicast6, RFC6130_MSGTYPE_HELLO);
-      OONF_WARN(LOG_NHDP_W, "Hello multicast send mc4=%d mc6=%d",
-        mc4_result, mc6_result);
+      if (mc4_result < 0) {
+        OONF_WARN(LOG_NHDP_W, "IPv4 multicast Hello failed on %s: %s (%d)",
+          nhdp_interface_get_name(ninterf), rfc5444_strerror(mc4_result), mc4_result);
+      }
+      if (mc6_result < 0) {
+        OONF_WARN(LOG_NHDP_W, "IPv6 multicast Hello failed on %s: %s (%d)",
+          nhdp_interface_get_name(ninterf), rfc5444_strerror(mc6_result), mc6_result);
+      }
+      OONF_DEBUG(LOG_NHDP_W, "Hello multicast send mc4=%d mc6=%d", mc4_result, mc6_result);
     }
   }
 }

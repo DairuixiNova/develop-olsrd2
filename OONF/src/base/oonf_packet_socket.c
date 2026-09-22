@@ -137,7 +137,7 @@ oonf_packet_add(struct oonf_packet_socket *pktsocket, union netaddr_socket *loca
     return -1;
   }
 
-  OONF_WARN(LOG_PACKET, "os_fd_getsocket OK: fd=%d if=%s",
+  OONF_DEBUG(LOG_PACKET, "os_fd_getsocket OK: fd=%d if=%s",
     pktsocket->scheduler_entry.fd.fd,
     os_if ? os_if->name : "?");
 
@@ -204,7 +204,7 @@ void
 oonf_packet_remove(struct oonf_packet_socket *pktsocket, bool force __attribute__((unused))) {
   // TODO: implement non-force behavior for UDP sockets
   if (list_is_node_added(&pktsocket->node)) {
-    OONF_WARN(LOG_PACKET, "Socket remove if=%s fd=%d",
+    OONF_DEBUG(LOG_PACKET, "Socket remove if=%s fd=%d",
       pktsocket->os_if ? pktsocket->os_if->name : pktsocket->socket_name,
       os_fd_get_fd(&pktsocket->scheduler_entry.fd));
     oonf_socket_remove(&pktsocket->scheduler_entry);
@@ -295,7 +295,7 @@ oonf_packet_add_managed(struct oonf_packet_managed *managed) {
  */
 void
 oonf_packet_remove_managed(struct oonf_packet_managed *managed, bool forced) {
-  OONF_WARN(LOG_PACKET, "callback REMOVE1 if=%s ptr=%p",
+  OONF_DEBUG(LOG_PACKET, "callback REMOVE1 if=%s ptr=%p",
     managed->_managed_config.interface, (void *)managed);
   oonf_callback_remove(&managed->_change_callback);
   oonf_packet_remove(&managed->socket_v4, forced);
@@ -306,11 +306,11 @@ oonf_packet_remove_managed(struct oonf_packet_managed *managed, bool forced) {
   os_interface_remove(&managed->_if_listener);
   oonf_packet_free_managed_config(&managed->_managed_config);
 
-  OONF_WARN(LOG_PACKET, "callback REMOVE2 if=%s ptr=%p",
+  OONF_DEBUG(LOG_PACKET, "callback REMOVE2 if=%s ptr=%p",
     managed->_managed_config.interface, (void *)managed);
   /* remove callback again: socket removal above may have re-added it */
   oonf_callback_remove(&managed->_change_callback);
-  OONF_WARN(LOG_PACKET, "callback REMOVE3 if=%s ptr=%p",
+  OONF_DEBUG(LOG_PACKET, "callback REMOVE3 if=%s ptr=%p",
     managed->_managed_config.interface, (void *)managed);
 }
 
@@ -592,7 +592,7 @@ _apply_managed(struct oonf_packet_managed *managed) {
 
   if (managed->cb_settings_change) {
     managed->_change_callback_flag |= changed;
-    OONF_WARN(LOG_PACKET, "callback ADD if=%s changed=%d ptr=%p",
+    OONF_DEBUG(LOG_PACKET, "callback ADD if=%s changed=%d ptr=%p",
       managed->_managed_config.interface, changed, (void *)managed);
     oonf_callback_add(&managed->_change_callback);
   }
@@ -824,7 +824,7 @@ _apply_managed_socket(struct oonf_packet_managed *managed, struct oonf_packet_so
     }
   }
 
-  OONF_WARN(LOG_PACKET, "Socket opened if=%s fd=%d bind=%s",
+  OONF_DEBUG(LOG_PACKET, "Socket opened if=%s fd=%d bind=%s",
     data ? data->name : managed->_managed_config.interface,
     os_fd_get_fd(&packet->scheduler_entry.fd), netaddr_to_string(&buf, bindto));
 

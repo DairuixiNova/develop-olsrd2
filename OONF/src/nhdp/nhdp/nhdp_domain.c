@@ -662,7 +662,7 @@ nhdp_domain_process_mpr_tlv(
   lnk->local_is_flooding_mpr = (tlv->single_value[0] & RFC7181_MPR_FLOODING) != 0;
   {
     struct netaddr_str _nbs;
-    OONF_WARN(LOG_NHDP_R, "MPR TLV if=%s neigh=%s flooding=%d tlv[0]=0x%02x",
+    OONF_DEBUG(LOG_NHDP_R, "MPR TLV if=%s neigh=%s flooding=%d tlv[0]=0x%02x",
       nhdp_interface_get_name(lnk->local_if),
       netaddr_to_string(&_nbs, &lnk->neigh->originator),
       lnk->local_is_flooding_mpr, tlv->single_value[0]);
