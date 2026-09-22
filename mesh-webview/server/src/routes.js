@@ -10,6 +10,7 @@ export function createApiRouter({ collector }) {
   router.get("/health", (req, res) => {
     res.json({
       ok: true,
+      detectorVersion: collector.latest?.detectorVersion ?? null,
       olsrd2Alive: collector.olsrd2Alive,
       generatedAt: collector.latest?.generated_at ?? 0,
       lastError: collector.lastError ?? null,

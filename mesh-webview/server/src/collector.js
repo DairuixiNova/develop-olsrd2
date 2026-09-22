@@ -1,7 +1,7 @@
 // collector.js — 2s 轮询主循环：拉取 olsrd2 各查询 → 组装快照 → 缓存最近一次
 import { config } from "./config.js";
 import { queryJson, queryWithCache, queryOriginator } from "./olsrd2Client.js";
-import { buildSnapshot, mergeKnownNodes } from "./snapshot.js";
+import { buildSnapshot, mergeKnownNodes, DETECTOR_VERSION } from "./snapshot.js";
 
 const isNonEmptyLink = (d) => Array.isArray(d?.link) && d.link.length > 0;
 const isRouteList = (d) => Array.isArray(d?.route);
@@ -77,6 +77,7 @@ export class MeshCollector {
       // 尚无成功快照：推送空状态快照（标记不可用），
       // 让前端显示"数据源不可用"而非一直停留在"连接中"
       const emptySnap = {
+        detectorVersion: DETECTOR_VERSION,
         generated_at: Math.floor(Date.now() / 1000),
         local: { originator: "", name: "" },
         nodes: [],

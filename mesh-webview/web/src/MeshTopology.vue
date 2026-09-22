@@ -90,6 +90,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import * as echarts from "echarts";
 import * as meshClient from "./services/meshClient.js";
+import { pairKey, sortDirectNodes, stableRemoteEdges } from "./topologyRules.js";
 
 // ---------------- 状态 ----------------
 
@@ -183,8 +184,6 @@ const healthyLinks = computed(() => links.value.filter((l) => l.status === "symm
 
 // ---------------- 拓扑图 ----------------
 
-const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
-
 // 选中/悬停节点到本机的路径边集合（只取「本机 → 该节点」这一段，不延伸到该节点之外）
 function pathsOfSelected(s, node) {
   if (!node) return new Set();
@@ -264,7 +263,9 @@ function buildGraph(s, width, height) {
   const sortedLayers = new Map();
   for (const [hop, list] of [...layers.entries()].sort((a, b) => a[0] - b[0])) {
     let sorted = list;
-    if (hop > 0 && sortedLayers.has(hop - 1)) {
+    if (hop === 1) {
+      sorted = sortDirectNodes(list);
+    } else if (hop > 1 && sortedLayers.has(hop - 1)) {
       const prevIndex = new Map(
         [...sortedLayers.get(hop - 1)].map((n, i) => [n.originator, i])
       );
@@ -315,7 +316,9 @@ function buildGraph(s, width, height) {
         label: {
           show: true,
           position: "bottom",
+          distance: 8,
           fontSize: 12,
+          lineHeight: 18,
           color: dimmed ? "rgba(201, 205, 228, 0.3)" : isBroken ? "#ff5252" : "#c9cde4",
           formatter: (p) => {
             const lines = p.data.isLocal ? ["网关", p.data.name] : [p.data.name];
@@ -331,6 +334,8 @@ function buildGraph(s, width, height) {
   }
 
   const edges = [];
+  // 后端已对断开、恢复和换路做连续采样确认。远端连线直接由稳定路径生成，
+  // 使 L3 图标颜色与连线在同一快照中原子变化，不再等待 TC edge 单独收敛。
   // 直连物理链路：仅 symmetric 画绿色实线；断开的不画线（节点上显示"已断开"）
   for (const l of s.links ?? []) {
     if (l.originator === local || l.status !== "symmetric") continue;
@@ -344,15 +349,15 @@ function buildGraph(s, width, height) {
       lineStyle: { color: "#00c853", width: 3, opacity: 0.9 },
     });
   }
-  // TC 边（远端节点间连接）：绿色实线
+  // 稳定路由边（远端节点间连接）：不依赖可能提前消失/延后恢复的 TC edge。
   const directPairs = new Set(edges.map((e) => pairKey(e.source, e.target)));
-  for (const e of s.edges ?? []) {
-    const key = pairKey(e.from, e.to);
-    if (directPairs.has(key) || e.from === local || e.to === local) continue;
+  for (const edge of stableRemoteEdges(s)) {
+    if (directPairs.has(edge.key)) continue;
+    directPairs.add(edge.key);
     edges.push({
-      source: e.from,
-      target: e.to,
-      kind: "tc",
+      source: edge.from,
+      target: edge.to,
+      kind: "route",
       lineStyle: { color: "#00c853", width: 2, opacity: 0.75 },
     });
   }
@@ -401,6 +406,12 @@ function renderChart(s) {
     const height = el?.clientHeight || chart.getHeight() || 480;
     const { nodes, edges } = buildGraph(s, width, height);
     const empty = nodes.length === 0;
+    // 宽屏上限制拓扑的横向绘制范围，避免 GW/L2/L3 被拉成过宽、过扁的形状。
+    // 小屏仍保留足够宽度，防止节点标签互相重叠。
+    const horizontalInset = Math.max(
+      36,
+      Math.round(width * (width >= 1000 ? 0.24 : width >= 700 ? 0.16 : 0.08)),
+    );
 
     chart.setOption({
       backgroundColor: "transparent",
@@ -421,19 +432,28 @@ function renderChart(s) {
             if (d.kind === "link") {
               return `<b>链路</b><br/>${a} ↔ ${b}<br/>接口：${d.iface}<br/>对端IP：${d.bindto}<br/>状态：${statusText(d.status)}`;
             }
-            if (d.kind === "tc") {
+            if (d.kind === "route") {
               return `<b>远端节点间连接</b><br/>${a} ↔ ${b}`;
             }
             return `<b>路径</b><br/>${a} ↔ ${b}`;
           }
           const n = p.data;
-          return `<b>${n.name}</b><br/>节点编号：${n.originator}${n.isLocal ? "<br/>（本机）" : ""}${n.broken ? "<br/>⚠ 链路已断开" : ""}`;
+          const brokenInfo = n.broken
+            ? `<br/>⚠ 链路已断开${n.brokenSince ? `<br/>断开于：${fmtTime(n.brokenSince)}` : ""}`
+            : "";
+          return `<b>${n.name}</b><br/>节点编号：${n.originator}${n.isLocal ? "<br/>（本机）" : ""}${brokenInfo}`;
         },
       },
       series: [
         {
           type: "graph",
           layout: "none",
+          // 为最底层节点的“已断开 + 断开时间”多行标签保留固定空间，
+          // 避免标签超出 graph 视图后被 canvas 裁切。
+          left: horizontalInset,
+          right: horizontalInset,
+          top: 28,
+          bottom: 112,
           roam: false,
           draggable: false,
           data: nodes,
@@ -671,7 +691,7 @@ onBeforeUnmount(() => {
 
 /* 拓扑图容器 */
 .mesh-chart {
-  height: 480px;
+  height: clamp(560px, 68vh, 700px);
   background: rgba(20, 24, 62, 0.45);
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 12px;
@@ -716,7 +736,8 @@ onBeforeUnmount(() => {
     grid-template-columns: repeat(2, 1fr);
   }
   .mesh-chart {
-    height: 360px;
+    /* 小屏允许页面纵向滚动，但不能压缩拓扑到裁掉断开时间。 */
+    height: 520px;
   }
 }
 </style>
