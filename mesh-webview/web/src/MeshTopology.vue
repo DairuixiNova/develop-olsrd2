@@ -33,10 +33,6 @@
         <div class="stat-label">链路</div>
       </div>
       <div class="dashboard-card stat-card">
-        <div class="stat-value">{{ tunnels.length }}</div>
-        <div class="stat-label">隧道</div>
-      </div>
-      <div class="dashboard-card stat-card">
         <div class="stat-value">{{ nodes.length }}</div>
         <div class="stat-label">节点</div>
       </div>
@@ -66,20 +62,6 @@
           </el-table-column>
           <el-table-column prop="hops" label="跳数" width="70" />
           <el-table-column prop="iface" label="接口" width="90" />
-        </el-table>
-      </el-collapse-item>
-      <el-collapse-item title="隧道明细">
-        <el-table :data="tunnels" size="small" stripe>
-          <el-table-column prop="name" label="隧道名" width="100" />
-          <el-table-column label="对端节点" min-width="110">
-            <template #default="{ row }">{{ nameOf(row.originator) }}</template>
-          </el-table-column>
-          <el-table-column label="状态" width="90">
-            <template #default="{ row }">
-              <el-tag size="small" :type="statusTagType(row.status)">{{ statusText(row.status) }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="bindto" label="对端隧道IP" width="120" />
         </el-table>
       </el-collapse-item>
     </el-collapse>
@@ -177,7 +159,6 @@ const summary = computed(() => {
 // ---------------- 统计 ----------------
 
 const links = computed(() => snap.value?.links ?? []);
-const tunnels = computed(() => snap.value?.tunnels ?? []);
 const nodes = computed(() => snap.value?.nodes ?? []);
 const routes = computed(() => snap.value?.routes ?? []);
 const healthyLinks = computed(() => links.value.filter((l) => l.status === "symmetric").length);
@@ -699,13 +680,14 @@ onBeforeUnmount(() => {
 /* 统计卡（复用全局 .dashboard-card） */
 .mesh-stats {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 16px;
-  margin: 16px 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+  margin: 12px auto;
 }
 .stat-card {
   text-align: center;
-  padding: 14px 16px;
+  padding: 12px 16px;
 }
 .stat-value {
   font-size: 26px;
@@ -732,7 +714,7 @@ onBeforeUnmount(() => {
 
 @media (max-width: 768px) {
   .mesh-stats {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: 1fr;
   }
   .mesh-chart {
     /* 小屏允许页面纵向滚动，但不能压缩拓扑到裁掉断开时间。 */
