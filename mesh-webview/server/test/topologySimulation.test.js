@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { mergeKnownNodes } from "../src/snapshot.js";
 import {
+  currentGreenEdges,
   currentPhysicalEdges,
   currentRemoteEdges,
   pairKey,
@@ -134,4 +135,27 @@ test("完整拓扑中任意两个节点之间最多一条链路", () => {
   assert.equal(new Set(keys).size, keys.length);
   assert.equal(keys.includes(pairKey(L2A, L2B)), false);
   assert.equal(keys.includes(pairKey(GW, L3)), false);
+});
+
+test("链路统计只计算拓扑图当前绘制的绿色链路", () => {
+  const snapshot = rawSnapshot(600, { routeVia: L2A });
+  mergeKnownNodes(snapshot, new Map());
+  snapshot.links.push(
+    { originator: L2A, status: "symmetric", iface: "tgre-a", mac: "12:00:66:7c:09:a3" },
+    { originator: L2B, status: "heard", iface: "tgre-b", mac: "12:00:2d:33:9f:2f" },
+    { originator: L3, status: "symmetric", iface: "tgre-l3", mac: "12:00:ff:90:d1:8f" },
+  );
+
+  const green = currentGreenEdges(snapshot);
+  assert.deepEqual(green.map((edge) => edge.key), [
+    pairKey(GW, L2A),
+    pairKey(GW, L2B),
+    pairKey(L2A, L3),
+  ]);
+  assert.equal(green.length, 3);
+  assert.deepEqual(green.map(({ from, to, kind, status }) => ({ from, to, kind, status })), [
+    { from: GW, to: L2A, kind: "link", status: "symmetric" },
+    { from: GW, to: L2B, kind: "link", status: "symmetric" },
+    { from: L2A, to: L3, kind: "route", status: "symmetric" },
+  ]);
 });

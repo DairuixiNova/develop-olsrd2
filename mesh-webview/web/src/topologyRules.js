@@ -62,6 +62,7 @@ export function currentPhysicalEdges(snapshot) {
       from: local,
       to: link.originator,
       key,
+      kind: "link",
       iface: link.iface,
       bindto: link.bindto,
       status: link.status,
@@ -87,8 +88,31 @@ export function currentRemoteEdges(snapshot) {
       if (!allowed || seen.has(key)) continue;
       if (broken.has(from) || broken.has(to)) continue;
       seen.add(key);
-      edges.push({ from, to, key });
+      edges.push({
+        from,
+        to,
+        key,
+        kind: "route",
+        iface: path.iface ?? null,
+        bindto: null,
+        hopsCount: path.hopsCount ?? null,
+        status: "symmetric",
+      });
     }
+  }
+  return edges;
+}
+
+// 图上默认以绿色绘制的实时链路：当前对称的 GW—L2 物理链路，加上
+// 当前路由推导出的 L2—远端节点链路。按无向节点对去重，保证统计值与
+// 拓扑图实际绘制的绿色线条一一对应。
+export function currentGreenEdges(snapshot) {
+  const seen = new Set();
+  const edges = [];
+  for (const edge of [...currentPhysicalEdges(snapshot), ...currentRemoteEdges(snapshot)]) {
+    if (seen.has(edge.key)) continue;
+    seen.add(edge.key);
+    edges.push(edge);
   }
   return edges;
 }

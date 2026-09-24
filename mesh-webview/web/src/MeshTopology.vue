@@ -41,12 +41,19 @@
     <!-- 明细（技术详情，默认折叠） -->
     <el-collapse class="mesh-detail">
       <el-collapse-item title="链路明细">
-        <el-table :data="links" size="small" stripe>
-          <el-table-column prop="iface" label="接口" width="90" />
-          <el-table-column label="对端节点" min-width="110">
-            <template #default="{ row }">{{ nameOf(row.originator) }}</template>
+      <el-table :data="links" size="small" stripe>
+          <el-table-column label="链路两端" min-width="190">
+            <template #default="{ row }">{{ nameOf(row.from) }} ↔ {{ nameOf(row.to) }}</template>
           </el-table-column>
-          <el-table-column prop="bindto" label="对端物理IP" width="130" />
+          <el-table-column label="类型" width="90">
+            <template #default="{ row }">{{ row.kind === "link" ? "直连" : "路由" }}</template>
+          </el-table-column>
+          <el-table-column prop="iface" label="接口" width="100">
+            <template #default="{ row }">{{ row.iface || "—" }}</template>
+          </el-table-column>
+          <el-table-column prop="bindto" label="对端地址" min-width="130">
+            <template #default="{ row }">{{ row.bindto || "—" }}</template>
+          </el-table-column>
           <el-table-column label="状态" width="90">
             <template #default="{ row }">
               <el-tag size="small" :type="statusTagType(row.status)">{{ statusText(row.status) }}</el-tag>
@@ -72,7 +79,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import * as echarts from "echarts";
 import * as meshClient from "./services/meshClient.js";
-import { currentPhysicalEdges, currentRemoteEdges, pairKey, sortDirectNodes } from "./topologyRules.js";
+import { currentGreenEdges, currentPhysicalEdges, currentRemoteEdges, pairKey, sortDirectNodes } from "./topologyRules.js";
 
 // ---------------- 状态 ----------------
 
@@ -158,10 +165,13 @@ const summary = computed(() => {
 
 // ---------------- 统计 ----------------
 
-const links = computed(() => snap.value?.links ?? []);
+// 明细与拓扑图共用同一组绿色边，确保窗口不会显示未绘制或重复的原始记录。
+const links = computed(() => currentGreenEdges(snap.value ?? {}));
 const nodes = computed(() => snap.value?.nodes ?? []);
 const routes = computed(() => snap.value?.routes ?? []);
-const healthyLinks = computed(() => links.value.filter((l) => l.status === "symmetric").length);
+// 统计图上当前实际绘制的绿色链路，而不是原始 NHDP 链路记录数量。
+// 原始 links 可能包含多条接口/隧道记录，且其中部分并不会被拓扑图绘制。
+const healthyLinks = computed(() => currentGreenEdges(snap.value ?? {}).length);
 
 // ---------------- 拓扑图 ----------------
 
