@@ -1,4 +1,4 @@
-# olsrd2 — yuukang/OLSRd2 for Embedded
+# olsrd2 — OLSRd2 for Embedded
 
 OLSRv2 路由协议嵌入式部署，基于 OONF 框架。
 
@@ -81,41 +81,9 @@ Go 实现的守护进程，每 2s 通过 HTTP 轮询 olsrd2 内嵌 HTTP server (
 - 已屏蔽 Originator 定期清理，防内存泄漏
 - 信号优雅退出，SIGTERM 触发隧道清理
 
-## 链路监控 (linkd)
 
-linkd 合并了 link-monitord（链路劣化检测）和 sta-manager（AP 管理），通过 WAPI CPE HTTPS API 实现 AP 扫描/切换。
 
-- 每 2s 优先读取 gre-meshd 共享缓存 (`/tmp/nhdp.json`)，过期或为空时回退 HTTP 查询 olsrd2 NHDP JSON API，滑动窗口检测链路劣化
-- **劣化密度检测**：窗口 15 次内 ≥8 次劣化才触发切换，防瞬时抖动
-- **仅监测上行口**：劣化检测针对 eth1/eth2 上行口（STA 口），tgre 隧道不直接触发切换，其 missed_hello 通过对应 eth 口聚合判断
-- **智能 AP 选择**：逐个尝试、距离比较、冷却机制 + AP 白名单
-- **双 CPE 互斥**：切换时排除另一 STA 口已连 BSSID
-- **冷启动保护**：InitialConnect 后锁 120s + 90s 宽限期，防 NHDP 收敛期误切换
-- **GW 直连保护**：hop=1 邻居劣化锁定所有接口不切换
-- TCP 调试控制台 (`nc 127.0.0.1 <port>`): 手动 scan/switch/lock/unlock
-- lock 模式：固定连接到指定 AP，不自动切换
-- 密码 MD5 哈希: `MD5("R@k" + raw + "WiRe1EsS")`
 
-```bash
-# 调试模式（本地测试 WAPI API）
-./linkd --debug --debug-port 2010 --wapi-pass 12345678
-
-# 连接调试控制台
-nc 127.0.0.1 2010
-> status            # 查看当前连接
-> scan 5g           # 扫描 5G
-> switch <ssid> <enc> <key>  # 手动切换
-> lock <ssid>       # 锁定 AP
-> unlock            # 解锁
-```
-
-配置文件: `/etc/linkd.conf` (key=value 格式，模板见 `daemons/linkd/linkd.conf.example`)
-
-## 首次克隆
-
-```bash
-git clone git@github.com:yuukang/olsrd2.git
-```
 
 ## 编译
 
@@ -321,7 +289,3 @@ unicast_hello   true
 - **Flow Control** — 节点 eth1/eth2 启用 pause frames (ethtool -A)，缓解拥塞丢包
 - **RPS (Receive Packet Steering)** — 启用，多核分发接收中断
 - **防 link flap** — netdev_budget 调大 + ethtool 参数组合，减少链路抖动
-
-## 版本历史
-
-详见 [CHANGELOG.md](CHANGELOG.md)。
