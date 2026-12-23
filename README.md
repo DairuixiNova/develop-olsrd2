@@ -38,19 +38,11 @@ OLSRv2 路由协议嵌入式部署，基于 OONF 框架。
 ├── OONF/              # OLSR.org Network Framework 源码 (vendor, 直接纳入)
 ├── toolchain/         # 交叉编译 CMake 工具链
 ├── daemons/
-│   ├── gre-meshd/     # GRE 隧道自动管理 (Go)
-│   │   ├── gre-meshd.go
-│   │   ├── gre-meshd.service
-│   │   └── go.mod
-│   └── linkd/         # 链路监控守护进程 (Go)
-│       ├── main.go
-│       ├── monitor.go
-│       ├── staman.go
-│       ├── wapi.go
-│       ├── debug.go
-│       ├── linkd.conf.example
-│       ├── linkd.service
-│       └── go.mod
+│   └── gre-meshd/     # GRE 隧道自动管理 (Go)
+│      ├── gre-meshd.go
+│      ├── gre-meshd.service
+│      └── go.mod
+│
 ├── deploy/            # 部署脚本及配置
 │   ├── config/        # gw / node olsrd2 配置文件
 │   ├── deploy.sh      # 一键部署
@@ -80,10 +72,6 @@ Go 实现的守护进程，每 2s 通过 HTTP 轮询 olsrd2 内嵌 HTTP server (
 - 持久化 Telnet 连接，断连自动重试 `/add_iface` 操作
 - 已屏蔽 Originator 定期清理，防内存泄漏
 - 信号优雅退出，SIGTERM 触发隧道清理
-
-
-
-
 
 ## 编译
 
@@ -146,7 +134,6 @@ Go 实现的守护进程，每 2s 通过 HTTP 轮询 olsrd2 内嵌 HTTP server (
 ```
 
 固定顺序为 `GW → L2A → L2B → L3`。默认只部署 `olsrd2` 和 `gre-meshd`；
-使用 `--with-linkd` 可额外部署 linkd。完整验收依赖三台节点可通过 ADB 识别；
 SSH 回退模式下如果 ADB 不可见，脚本会完成部署并明确提示跳过现有验收脚本。
 SSH 模式部署 L3 时不会使用依赖 Mesh 的 `10.0.2.1` 管理路径；脚本会按 L3 MAC
 从 L2A 的 dnsmasq lease 自动找出 `10.0.0.x` 地址，并使用
@@ -232,7 +219,7 @@ GW_IP=172.30.154.31 ./deploy/deploy.sh gw
 
 `deploy/monitor.sh` 在节点上持续运行，提供：
 
-- **进程存活检测** — olsrd2 / gre-meshd / linkd 存活状态
+- **进程存活检测** — olsrd2 / gre-meshd 存活状态
 - **core dump 收集** — 崩溃时自动保存 core 文件
 - **ping 快照** — 定期记录到指定目标（默认 `8.8.8.8`）的连通性，断连时自动收集 core dump + 网络快照
 
